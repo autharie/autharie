@@ -1,7 +1,7 @@
 use aether_auth::Identity;
 use aether_core::{
     action::{
-        ActionFailureReason, ActionId,
+        ActionFailureReason, ActionId, ActionScope,
         commands::{AckActionsCommand, AckFailure},
     },
     dataplane::value_objects::DataPlaneId,
@@ -73,7 +73,7 @@ pub async fn ack_actions_handler(
 ) -> Result<Response<AckActionsResponse>, ApiError> {
     let command = AckActionsCommand {
         dataplane_id,
-        deployment_id,
+        scope: ActionScope::Deployment(deployment_id),
         published: request.published.into_iter().map(ActionId).collect(),
         failed: request
             .failed
