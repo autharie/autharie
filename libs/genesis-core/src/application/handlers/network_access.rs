@@ -54,6 +54,7 @@ impl EventHandler for NetworkAccessEventHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::entities::iam_settings_payload::Branding;
     use crate::domain::entities::identity_instance::DesiredIdentityInstance;
     use chrono::Utc;
     use serde_json::json;
@@ -104,6 +105,14 @@ mod tests {
                 .lock()
                 .expect("not poisoned")
                 .push((reference.clone(), ranges));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_iam<'a>(
+            &'a self,
+            _reference: &'a IdentityInstanceRef,
+            _branding: Option<Branding>,
+        ) -> BoxFuture<'a, Result<(), GenesisError>> {
             Box::pin(async { Ok(()) })
         }
 
