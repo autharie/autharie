@@ -6,6 +6,8 @@ authors.workspace = true
 edition.workspace = true
 
 [dependencies]
+# The provider rustls uses, chosen rather than guessed. See `main.rs`.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 autharie-api = { path = "../../libs/autharie-api" }
 autharie-core = { path = "../../libs/autharie-core" }
 autharie-transit = { path = "../../libs/autharie-transit" }

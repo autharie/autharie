@@ -28,8 +28,19 @@ use customer_cloud::run_customer_cluster_worker;
 use iam_purge::purge_expired_iam_requests;
 use tracing::{error, info};
 
+/// The workspace enables both `ring` and `aws-lc-rs` for rustls, and rustls
+/// panics at the first handshake rather than pick one. For this binary that
+/// happens at startup as soon as the OVH credentials and the certificate
+/// source are configured, before the server listens.
+///
+/// See `apps/operator/src/main.rs`, where this was found first.
+fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    install_crypto_provider();
     dotenvy::dotenv().ok();
 
     let args = Arc::new(Args::parse());

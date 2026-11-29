@@ -590,6 +590,7 @@ dependencies = [
  "autharie-transit",
  "clap",
  "dotenvy",
+ "rustls",
  "sqlx",
  "tokio",
  "tracing",
