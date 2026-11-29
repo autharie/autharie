@@ -13,9 +13,10 @@ use futures::StreamExt;
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
 use k8s_openapi::api::batch::v1::{CronJob, Job, JobSpec};
 use k8s_openapi::api::core::v1::{
-    Affinity, Container, ContainerPort, EnvVar, EnvVarSource, HTTPGetAction, PodAffinityTerm,
-    PodAntiAffinity, PodSpec, PodTemplateSpec, Probe, Secret, SecretKeySelector, Service,
-    ServicePort, ServiceSpec, WeightedPodAffinityTerm,
+    Affinity, Capabilities, Container, ContainerPort, EnvVar, EnvVarSource, HTTPGetAction,
+    PodAffinityTerm, PodAntiAffinity, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
+    SeccompProfile, Secret, SecretKeySelector, SecurityContext, Service, ServicePort, ServiceSpec,
+    WeightedPodAffinityTerm,
 };
 use k8s_openapi::api::networking::v1::Ingress;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
@@ -3148,6 +3149,30 @@ fn replicas_ready(deployment: &Deployment, desired_replicas: i32) -> bool {
         && available_replicas >= desired_replicas
 }
 
+/// What the `restricted` Pod Security Standard asks of a pod. Data planes
+/// enforce it by default, and admission refuses a pod without it.
+fn restricted_pod_security() -> Option<PodSecurityContext> {
+    Some(PodSecurityContext {
+        run_as_non_root: Some(true),
+        seccomp_profile: Some(SeccompProfile {
+            type_: "RuntimeDefault".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+fn restricted_container_security() -> Option<SecurityContext> {
+    Some(SecurityContext {
+        allow_privilege_escalation: Some(false),
+        capabilities: Some(Capabilities {
+            drop: Some(vec!["ALL".to_string()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
 fn build_keycloak_deployment(
     instance: &IdentityInstance,
     name: &str,
@@ -3180,7 +3205,9 @@ fn build_keycloak_deployment(
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    security_context: restricted_pod_security(),
                     containers: vec![Container {
+                        security_context: restricted_container_security(),
                         name: "keycloak".to_string(),
                         image: Some(image),
                         args: Some(vec![
@@ -3644,8 +3671,10 @@ fn build_ferriskey_api_deployment(
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    security_context: restricted_pod_security(),
                     affinity: spread_across_nodes(labels, replicas),
                     containers: vec![Container {
+                        security_context: restricted_container_security(),
                         name: "ferriskey-api".to_string(),
                         image: Some(image.to_string()),
                         ports: Some(vec![ContainerPort {
@@ -3725,8 +3754,10 @@ fn build_ferriskey_webapp_deployment(
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    security_context: restricted_pod_security(),
                     affinity: spread_across_nodes(labels, replicas),
                     containers: vec![Container {
+                        security_context: restricted_container_security(),
                         name: "ferriskey-webapp".to_string(),
                         image: Some(image.to_string()),
                         ports: Some(vec![ContainerPort {
@@ -3804,8 +3835,10 @@ fn build_ferriskey_migration_job(
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    security_context: restricted_pod_security(),
                     restart_policy: Some("OnFailure".to_string()),
                     containers: vec![Container {
+                        security_context: restricted_container_security(),
                         name: "migrations".to_string(),
                         image: Some(image.to_string()),
                         command: Some(vec!["sqlx".to_string()]),
@@ -4662,6 +4695,68 @@ mod tests {
     fn the_ferriskey_api_deployment_runs_the_replicas_it_is_given() {
         assert_eq!(api_deployment_with(2).spec.unwrap().replicas, Some(2));
         assert_eq!(api_deployment_with(1).spec.unwrap().replicas, Some(1));
+    }
+
+    fn assert_restricted(pod: &PodSpec) {
+        let pod_security = pod.security_context.as_ref().expect("pod securityContext");
+        assert_eq!(pod_security.run_as_non_root, Some(true));
+        assert_eq!(
+            pod_security
+                .seccomp_profile
+                .as_ref()
+                .map(|profile| profile.type_.as_str()),
+            Some("RuntimeDefault")
+        );
+        for container in &pod.containers {
+            let security = container.security_context.as_ref().expect(&container.name);
+            assert_eq!(
+                security.allow_privilege_escalation,
+                Some(false),
+                "{}",
+                container.name
+            );
+            assert_eq!(
+                security
+                    .capabilities
+                    .as_ref()
+                    .and_then(|caps| caps.drop.clone()),
+                Some(vec!["ALL".to_string()]),
+                "{}",
+                container.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_instance_pod_passes_the_restricted_pod_security_standard() {
+        let instance = instance();
+        let keycloak = build_keycloak_deployment(
+            &instance,
+            "instance-1",
+            "default",
+            &keycloak_labels(&instance),
+            "instance-1-admin",
+            None,
+        )
+        .unwrap();
+        let migration = build_ferriskey_migration_job(
+            "instance-1-migrate",
+            "default",
+            &BTreeMap::new(),
+            "ghcr.io/ferriskey/ferriskey-api:1.0.0",
+            "instance-1-db-credentials",
+            None,
+        )
+        .unwrap();
+
+        for deployment in [
+            keycloak,
+            api_deployment_with(1),
+            webapp_deployment_with(&BTreeMap::new(), 1),
+        ] {
+            assert_restricted(deployment.spec.unwrap().template.spec.as_ref().unwrap());
+        }
+        assert_restricted(migration.spec.unwrap().template.spec.as_ref().unwrap());
     }
 
     fn webapp_deployment_with(labels: &BTreeMap<String, String>, replicas: i32) -> Deployment {
