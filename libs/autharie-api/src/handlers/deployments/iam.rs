@@ -52,6 +52,8 @@ pub enum IamOperationBody {
     ApplicationsGet { id: Uuid },
     #[serde(rename = "admin_access.issue")]
     AdminAccessIssue {},
+    #[serde(rename = "admin_user.issue")]
+    AdminUserIssue {},
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -109,6 +111,7 @@ fn operation_from(body: IamOperationBody) -> Result<IamOperation, ApiError> {
         }),
         IamOperationBody::ApplicationsGet { id } => Ok(IamOperation::ApplicationsGet { id }),
         IamOperationBody::AdminAccessIssue {} => Ok(IamOperation::AdminAccessIssue),
+        IamOperationBody::AdminUserIssue {} => Ok(IamOperation::AdminUserIssue),
     }
 }
 
@@ -125,7 +128,7 @@ fn input_from(body: IamRequestBody) -> Result<IamInput, ApiError> {
     path = "/{organisation_id}/deployments/{deployment_id}/iam/requests",
     summary = "ask the data plane for one operation on one realm",
     tag = "iam",
-    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. Reads require VIEW_INSTANCES; `admin_access.issue` requires MANAGE_INSTANCES.",
+    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. Reads require VIEW_INSTANCES; `admin_access.issue` and `admin_user.issue` require MANAGE_INSTANCES.",
     params(IamRequestsRoute),
     request_body = IamRequestBody,
     responses(
@@ -287,6 +290,19 @@ mod tests {
         assert!(
             serde_json::from_value::<IamRequestBody>(body(
                 json!({ "type": "admin_access.issue", "client_id": "x" })
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn issuing_an_admin_user_takes_no_parameters() {
+        let input = read(body(json!({ "type": "admin_user.issue" }))).expect("accepted");
+
+        assert_eq!(input.operation, IamOperation::AdminUserIssue);
+        assert!(
+            serde_json::from_value::<IamRequestBody>(body(
+                json!({ "type": "admin_user.issue", "email": "someone@else.test" })
             ))
             .is_err()
         );

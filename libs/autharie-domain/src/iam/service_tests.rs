@@ -575,6 +575,59 @@ async fn admin_access_in_master_is_recorded_with_its_kind() {
 }
 
 #[tokio::test]
+async fn an_admin_user_is_issued_to_the_email_of_the_caller_s_own_account() {
+    let world = ferriskey();
+
+    world
+        .service
+        .ask_iam(
+            caller("alice"),
+            OrganisationId(ORGANISATION),
+            DeploymentId(DEPLOYMENT),
+            input("master", IamOperation::AdminUserIssue),
+        )
+        .await
+        .unwrap();
+
+    let actions = world.written.actions.lock().unwrap().clone();
+    assert_eq!(
+        actions[0].payload.data["operation"],
+        json!({ "type": "admin_user.issue", "email": "member@example.com" })
+    );
+    assert_eq!(
+        world.memory.rows()[0].request.operation,
+        IamOperationKind::AdminUserIssue
+    );
+}
+
+#[tokio::test]
+async fn an_api_client_cannot_be_issued_an_admin_user() {
+    let world = ferriskey();
+    let client = Identity::Client(autharie_auth::Client {
+        id: "svc".to_string(),
+        client_id: "svc".to_string(),
+        roles: vec![],
+        scopes: vec![],
+        act: None,
+    });
+
+    let refused = world
+        .service
+        .ask_iam(
+            client,
+            OrganisationId(ORGANISATION),
+            DeploymentId(DEPLOYMENT),
+            input("master", IamOperation::AdminUserIssue),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(is_iam(refused), IamError::Invalid { .. }));
+    assert!(world.memory.rows().is_empty());
+    assert!(world.written.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn spec_iam_8_the_audit_entry_names_who_what_and_where_but_never_the_search_or_a_result() {
     let world = ferriskey();
     let operation = IamOperation::applications_list(None, None, Some(TERM)).unwrap();

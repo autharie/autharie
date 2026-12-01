@@ -6,7 +6,7 @@ use super::{
     IAM_ACTION_TYPE, IAM_REQUESTED_AUDIT, IamError, MAX_OUTSTANDING_REQUESTS, REQUEST_LIFETIME,
     entities::{IamFetch, IamInput, IamOutcome, IamRealm, IamRequest, IamState},
     operation::{IamAccess, IamOperation},
-    payload::IamActionPayload,
+    payload::{AskedOperation, IamActionPayload},
     ports::{Clock, IamOutcomeService, IamPolicy, IamRepository, IamService, SystemClock},
 };
 use crate::{
@@ -148,11 +148,36 @@ where
         .into())
     }
 
+    async fn requester_email(
+        &self,
+        identity: &Identity,
+        operation: &IamOperation,
+    ) -> Result<Option<String>, CoreError> {
+        if *operation != IamOperation::AdminUserIssue {
+            return Ok(None);
+        }
+        if !identity.is_user() {
+            return Err(IamError::invalid(
+                "an admin user is issued to a person, not an API client",
+            )
+            .into());
+        }
+
+        let user = self
+            .users
+            .find_by_sub(identity.id())
+            .await?
+            .ok_or(CoreError::InvalidIdentity)?;
+
+        Ok(Some(user.email))
+    }
+
     async fn record(
         &self,
         deployment: &Deployment,
         request: &IamRequest,
         operation: &IamOperation,
+        requester: Option<&str>,
         sealing_key: &SealingKey,
     ) -> Result<(), CoreError> {
         let data = serde_json::to_value(IamActionPayload::new(
@@ -160,10 +185,13 @@ where
             &deployment.namespace,
             request.id,
             request.realm.as_str(),
-            operation,
+            AskedOperation {
+                operation,
+                requester,
+            },
             sealing_key.payload(),
             request.expires_at,
-        ))
+        )?)
         .map_err(|error| CoreError::InternalError(error.to_string()))?;
 
         self.actions
@@ -240,6 +268,7 @@ where
             .ferriskey_deployment(organisation_id, deployment_id)
             .await?;
         self.check_realm(deployment_id, &input.realm).await?;
+        let requester = self.requester_email(&identity, &input.operation).await?;
 
         let now = self.clock.now();
         let request = IamRequest {
@@ -260,8 +289,14 @@ where
             .into());
         }
 
-        self.record(&deployment, &request, &input.operation, &input.sealing_key)
-            .await?;
+        self.record(
+            &deployment,
+            &request,
+            &input.operation,
+            requester.as_deref(),
+            &input.sealing_key,
+        )
+        .await?;
         self.write_audit(&identity, organisation_id, &request)
             .await?;
 

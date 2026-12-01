@@ -3,6 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::IamError;
 use super::operation::IamOperation;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -19,11 +20,24 @@ enum OperationPayload<'a> {
     ApplicationsGet { id: Uuid },
     #[serde(rename = "admin_access.issue")]
     AdminAccessIssue,
+    #[serde(rename = "admin_user.issue")]
+    AdminUserIssue { email: &'a str },
 }
 
-impl<'a> From<&'a IamOperation> for OperationPayload<'a> {
-    fn from(operation: &'a IamOperation) -> Self {
-        match operation {
+#[derive(Debug, Clone, Copy)]
+pub struct AskedOperation<'a> {
+    pub operation: &'a IamOperation,
+    pub requester: Option<&'a str>,
+}
+
+impl<'a> OperationPayload<'a> {
+    fn new(asked: AskedOperation<'a>) -> Result<Self, IamError> {
+        let AskedOperation {
+            operation,
+            requester,
+        } = asked;
+
+        Ok(match operation {
             IamOperation::ApplicationsList {
                 page,
                 limit,
@@ -35,7 +49,11 @@ impl<'a> From<&'a IamOperation> for OperationPayload<'a> {
             },
             IamOperation::ApplicationsGet { id } => Self::ApplicationsGet { id: *id },
             IamOperation::AdminAccessIssue => Self::AdminAccessIssue,
-        }
+            IamOperation::AdminUserIssue => Self::AdminUserIssue {
+                email: requester
+                    .ok_or_else(|| IamError::invalid("an admin user is issued to a person"))?,
+            },
+        })
     }
 }
 
@@ -56,19 +74,19 @@ impl<'a> IamActionPayload<'a> {
         namespace: &'a str,
         request_id: Uuid,
         realm: &'a str,
-        operation: &'a IamOperation,
+        operation: AskedOperation<'a>,
         sealing_key: Value,
         expires_at: DateTime<Utc>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, IamError> {
+        Ok(Self {
             deployment_id,
             namespace,
             request_id,
             realm,
-            operation: OperationPayload::from(operation),
+            operation: OperationPayload::new(operation)?,
             sealing_key,
             expires_at,
-        }
+        })
     }
 }
 
@@ -83,17 +101,62 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 10, 24, 10, 5, 0).unwrap()
     }
 
-    fn payload(operation: &IamOperation) -> Value {
-        serde_json::to_value(IamActionPayload::new(
-            Uuid::nil(),
-            "production-auth",
-            Uuid::from_u128(9),
-            "master",
-            operation,
-            json!({ "kty": "RSA", "n": "AQ", "e": "AQAB", "alg": "RSA-OAEP-256" }),
-            at(),
-        ))
+    fn payload_for(operation: &IamOperation, requester: Option<&str>) -> Value {
+        serde_json::to_value(
+            IamActionPayload::new(
+                Uuid::nil(),
+                "production-auth",
+                Uuid::from_u128(9),
+                "master",
+                AskedOperation {
+                    operation,
+                    requester,
+                },
+                json!({ "kty": "RSA", "n": "AQ", "e": "AQAB", "alg": "RSA-OAEP-256" }),
+                at(),
+            )
+            .unwrap(),
+        )
         .unwrap()
+    }
+
+    fn payload(operation: &IamOperation) -> Value {
+        payload_for(operation, None)
+    }
+
+    #[test]
+    fn issuing_an_admin_user_carries_the_requester_email() {
+        assert_eq!(
+            payload_for(&IamOperation::AdminUserIssue, Some("alice@acme.test"))["operation"],
+            json!({ "type": "admin_user.issue", "email": "alice@acme.test" })
+        );
+    }
+
+    #[test]
+    fn an_admin_user_without_a_requester_is_not_recorded() {
+        assert!(
+            IamActionPayload::new(
+                Uuid::nil(),
+                "production-auth",
+                Uuid::from_u128(9),
+                "master",
+                AskedOperation {
+                    operation: &IamOperation::AdminUserIssue,
+                    requester: None,
+                },
+                json!({}),
+                at(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_requester_email_is_carried_by_no_other_operation() {
+        assert_eq!(
+            payload_for(&IamOperation::AdminAccessIssue, Some("alice@acme.test"))["operation"],
+            json!({ "type": "admin_access.issue" })
+        );
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub use envelope::{Envelope, MAX_ENVELOPE_BYTES};
 pub use operation::{
     IamAccess, IamOperation, IamOperationKind, MAX_PAGE_SIZE, Page, PageSize, SearchTerm,
 };
-pub use payload::IamActionPayload;
+pub use payload::{AskedOperation, IamActionPayload};
 
 pub const IAM_ACTION_TYPE: &str = "deployment.iam.request";
 pub const IAM_REQUESTED_AUDIT: &str = "deployment.iam.requested";

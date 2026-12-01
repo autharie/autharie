@@ -20,6 +20,7 @@ pub enum IamOperationKind {
     ApplicationsList,
     ApplicationsGet,
     AdminAccessIssue,
+    AdminUserIssue,
 }
 
 impl IamOperationKind {
@@ -28,6 +29,7 @@ impl IamOperationKind {
             Self::ApplicationsList => "applications.list",
             Self::ApplicationsGet => "applications.get",
             Self::AdminAccessIssue => "admin_access.issue",
+            Self::AdminUserIssue => "admin_user.issue",
         }
     }
 
@@ -36,6 +38,7 @@ impl IamOperationKind {
             "applications.list" => Some(Self::ApplicationsList),
             "applications.get" => Some(Self::ApplicationsGet),
             "admin_access.issue" => Some(Self::AdminAccessIssue),
+            "admin_user.issue" => Some(Self::AdminUserIssue),
             _ => None,
         }
     }
@@ -43,7 +46,7 @@ impl IamOperationKind {
     pub fn access(&self) -> IamAccess {
         match self {
             Self::ApplicationsList | Self::ApplicationsGet => IamAccess::Read,
-            Self::AdminAccessIssue => IamAccess::Write,
+            Self::AdminAccessIssue | Self::AdminUserIssue => IamAccess::Write,
         }
     }
 }
@@ -134,6 +137,7 @@ pub enum IamOperation {
         id: Uuid,
     },
     AdminAccessIssue,
+    AdminUserIssue,
 }
 
 impl IamOperation {
@@ -154,14 +158,17 @@ impl IamOperation {
             Self::ApplicationsList { .. } => IamOperationKind::ApplicationsList,
             Self::ApplicationsGet { .. } => IamOperationKind::ApplicationsGet,
             Self::AdminAccessIssue => IamOperationKind::AdminAccessIssue,
+            Self::AdminUserIssue => IamOperationKind::AdminUserIssue,
         }
     }
 
     pub fn check_realm(&self, realm: &str) -> Result<(), IamError> {
         match self {
-            Self::AdminAccessIssue if realm != ADMIN_ACCESS_REALM => Err(IamError::invalid(
-                format!("admin access is issued in the realm '{ADMIN_ACCESS_REALM}' only"),
-            )),
+            Self::AdminAccessIssue | Self::AdminUserIssue if realm != ADMIN_ACCESS_REALM => {
+                Err(IamError::invalid(format!(
+                    "admin access is issued in the realm '{ADMIN_ACCESS_REALM}' only"
+                )))
+            }
             _ => Ok(()),
         }
     }
@@ -255,6 +262,25 @@ mod tests {
         assert_eq!(
             IamOperation::AdminAccessIssue.kind(),
             IamOperationKind::AdminAccessIssue
+        );
+    }
+
+    #[test]
+    fn issuing_an_admin_user_writes_in_master_only() {
+        assert_eq!(
+            IamOperationKind::parse("admin_user.issue"),
+            Some(IamOperationKind::AdminUserIssue)
+        );
+        assert_eq!(
+            IamOperationKind::AdminUserIssue.as_str(),
+            "admin_user.issue"
+        );
+        assert_eq!(IamOperation::AdminUserIssue.access(), IamAccess::Write);
+        assert!(IamOperation::AdminUserIssue.check_realm("master").is_ok());
+        assert!(
+            IamOperation::AdminUserIssue
+                .check_realm("customers")
+                .is_err()
         );
     }
 
