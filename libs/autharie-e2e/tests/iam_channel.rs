@@ -1,7 +1,7 @@
 use autharie_crds::v1alpha::identity_instance::SealingKeySpec;
 use autharie_domain::iam::{
-    IamActionPayload, IamOperation as ControlPlaneOperation, IamOutcome as ControlPlaneOutcome,
-    IamVerdict,
+    AskedOperation, IamActionPayload, IamOperation as ControlPlaneOperation,
+    IamOutcome as ControlPlaneOutcome, IamVerdict,
 };
 use autharie_operator_core::domain::agents::sealing::SealingKey;
 use autharie_operator_core::domain::iam::IamOperation as OperatorOperation;
@@ -24,16 +24,28 @@ fn public_key_of(fixture: &Value) -> Value {
 }
 
 fn the_action_the_control_plane_records(operation: &ControlPlaneOperation) -> (Uuid, Value) {
+    the_action_asked_by(operation, None, "retail-fr")
+}
+
+fn the_action_asked_by(
+    operation: &ControlPlaneOperation,
+    requester: Option<&str>,
+    realm: &str,
+) -> (Uuid, Value) {
     let request_id = Uuid::new_v4();
     let payload = IamActionPayload::new(
         Uuid::new_v4(),
         "acme",
         request_id,
-        "retail-fr",
-        operation,
+        realm,
+        AskedOperation {
+            operation,
+            requester,
+        },
         public_key_of(&fixture()),
         Utc::now() + Duration::minutes(5),
-    );
+    )
+    .expect("a recordable operation");
 
     (
         request_id,
@@ -66,6 +78,24 @@ fn a_listing_asked_by_the_control_plane_is_read_by_genesis_and_then_by_the_opera
     };
     assert_eq!((page.get(), limit.get()), (2, 40));
     assert_eq!(search.expect("the search term travels").as_str(), "dupont");
+}
+
+#[test]
+fn an_admin_user_asked_by_the_control_plane_reaches_the_operator_with_the_requester_email() {
+    let (_, action) = the_action_asked_by(
+        &ControlPlaneOperation::AdminUserIssue,
+        Some("alice@acme.test"),
+        "master",
+    );
+
+    let payload = IamRequestPayloadV1::from_value(&action).expect("genesis reads the action");
+    let read = OperatorOperation::try_from(payload.entry.operation.as_str())
+        .expect("the operator reads what genesis wrote");
+
+    let OperatorOperation::AdminUserIssue { email } = read else {
+        panic!("an admin user stays an admin user");
+    };
+    assert_eq!(email.as_str(), "alice@acme.test");
 }
 
 #[test]

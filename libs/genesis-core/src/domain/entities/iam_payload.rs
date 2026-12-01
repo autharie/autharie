@@ -29,6 +29,8 @@ enum Operation {
     Get { id: Uuid },
     #[serde(rename = "admin_access.issue")]
     IssueAdminAccess,
+    #[serde(rename = "admin_user.issue")]
+    IssueAdminUser { email: String },
 }
 
 fn first_page() -> u32 {
@@ -195,6 +197,21 @@ mod tests {
 
         let operation: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
         assert_eq!(operation, json!({ "type": "admin_access.issue" }));
+    }
+
+    #[test]
+    fn issuing_an_admin_user_carries_its_email() {
+        let parsed = parse(&payload(
+            json!({ "type": "admin_user.issue", "email": "alice@acme.test" }),
+        ))
+        .expect("valid");
+
+        let operation: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+        assert_eq!(
+            operation,
+            json!({ "type": "admin_user.issue", "email": "alice@acme.test" })
+        );
+        assert!(parse(&payload(json!({ "type": "admin_user.issue" }))).is_err());
     }
 
     #[test]

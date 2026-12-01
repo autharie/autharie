@@ -12,6 +12,7 @@ pub const MAX_PAGE_SIZE: u32 = 50;
 pub const DEFAULT_PAGE_SIZE: u32 = 25;
 pub const MAX_RESULT_BYTES: usize = 512 * 1024;
 const MAX_SEARCH_CHARS: usize = 256;
+const MAX_EMAIL_CHARS: usize = 254;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -89,6 +90,37 @@ impl fmt::Debug for SearchTerm {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct AdminEmail(String);
+
+impl AdminEmail {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let email = raw.trim();
+        let well_formed = email
+            .split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty());
+
+        if !well_formed
+            || email.chars().count() > MAX_EMAIL_CHARS
+            || email.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(IamError::rejected("the admin user needs a valid email"));
+        }
+
+        Ok(Self(email.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AdminEmail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AdminEmail(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
@@ -100,6 +132,9 @@ pub enum IamOperation {
         id: Uuid,
     },
     AdminAccessIssue,
+    AdminUserIssue {
+        email: AdminEmail,
+    },
 }
 
 #[derive(Deserialize)]
@@ -118,6 +153,8 @@ enum RawOperation {
     Get { id: Uuid },
     #[serde(rename = "admin_access.issue")]
     AdminAccessIssue,
+    #[serde(rename = "admin_user.issue")]
+    AdminUserIssue { email: String },
 }
 
 fn first_page() -> u32 {
@@ -152,6 +189,9 @@ impl TryFrom<&str> for IamOperation {
             },
             RawOperation::Get { id } => Self::ApplicationsGet { id },
             RawOperation::AdminAccessIssue => Self::AdminAccessIssue,
+            RawOperation::AdminUserIssue { email } => Self::AdminUserIssue {
+                email: AdminEmail::parse(&email)?,
+            },
         })
     }
 }
@@ -286,6 +326,32 @@ mod tests {
             IamOperation::try_from(r#"{"type":"admin_access.issue"}"#).unwrap(),
             IamOperation::AdminAccessIssue
         );
+    }
+
+    #[test]
+    fn issuing_an_admin_user_carries_a_valid_email() {
+        assert_eq!(
+            IamOperation::try_from(r#"{"type":"admin_user.issue","email":"alice@acme.test"}"#)
+                .unwrap(),
+            IamOperation::AdminUserIssue {
+                email: AdminEmail::parse("alice@acme.test").unwrap()
+            }
+        );
+        for raw in [
+            r#"{"type":"admin_user.issue"}"#,
+            r#"{"type":"admin_user.issue","email":"no-at-sign"}"#,
+            r#"{"type":"admin_user.issue","email":"a b@acme.test"}"#,
+            r#"{"type":"admin_user.issue","email":"@acme.test"}"#,
+        ] {
+            assert!(IamOperation::try_from(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_admin_email_never_reaches_a_log_line() {
+        let email = AdminEmail::parse("alice@acme.test").unwrap();
+
+        assert!(!format!("{email:?}").contains("alice"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::domain::iam::result::{
 use crate::domain::iam::{IamError, IamOperation, PageNumber, PageSize, SearchTerm};
 
 use super::ferriskey_admin_access;
+use super::ferriskey_admin_user;
 use super::ferriskey_agents::{Caller, KubeFerriskeyAgents, segment, send, text};
 use super::ferriskey_clients::next_page;
 use super::ferriskey_webhooks::ApiRequest;
@@ -156,6 +157,12 @@ async fn run<C: Caller>(
             .await
             .map(IamResult::AdminAccess)
             .map_err(into_error),
+        IamOperation::AdminUserIssue { email } => {
+            ferriskey_admin_user::issue(caller, realm, email.as_str())
+                .await
+                .map(IamResult::AdminUser)
+                .map_err(into_error)
+        }
     }
 }
 

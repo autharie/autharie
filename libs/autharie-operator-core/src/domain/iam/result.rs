@@ -57,12 +57,29 @@ impl fmt::Debug for AdminAccess {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct AdminUser {
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for AdminUser {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AdminUser")
+            .field("username", &"<redacted>")
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum IamResult {
     Applications(ApplicationPage),
     Application(Box<ApplicationDetail>),
     AdminAccess(AdminAccess),
+    AdminUser(AdminUser),
 }
 
 impl IamResult {
@@ -209,6 +226,23 @@ mod tests {
             value,
             json!({ "client_id": "autharie-admin", "client_secret": "s3cr3t" })
         );
+    }
+
+    #[test]
+    fn an_admin_user_serialises_to_its_username_and_password_and_never_prints_them() {
+        let result = IamResult::AdminUser(AdminUser {
+            username: "alice@acme.test".to_string(),
+            password: "temp-do-not-print".to_string(),
+        });
+
+        let value = serde_json::from_slice::<Value>(&result.to_json().unwrap()).unwrap();
+        assert_eq!(
+            value,
+            json!({ "username": "alice@acme.test", "password": "temp-do-not-print" })
+        );
+        let shown = format!("{result:?}");
+        assert!(!shown.contains("temp-do-not-print"));
+        assert!(!shown.contains("alice"));
     }
 
     #[test]

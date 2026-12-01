@@ -10,7 +10,7 @@ use super::ferriskey_webhooks::{ApiRequest, PAGE_LIMIT};
 pub const ADMIN_REALM: &str = "master";
 pub const ADMIN_CLIENT_ID: &str = "autharie-admin";
 const ADMIN_CLIENT_NAME: &str = "Autharie admin access";
-const ADMIN_ROLE: &str = "autharie-admin";
+pub(super) const ADMIN_ROLE: &str = "autharie-admin";
 const ADMIN_PERMISSIONS: [&str; 1] = ["manage_realm"];
 
 fn service_account_name() -> String {
@@ -70,7 +70,11 @@ fn find_service_account_request(realm: &str) -> Result<ApiRequest, AgentsError> 
     )
 }
 
-fn assign_role_request(realm: &str, user: &str, role: &str) -> Result<ApiRequest, AgentsError> {
+pub(super) fn assign_role_request(
+    realm: &str,
+    user: &str,
+    role: &str,
+) -> Result<ApiRequest, AgentsError> {
     Ok(ApiRequest::new(
         Method::POST,
         format!(
@@ -109,7 +113,7 @@ async fn remove_previous_client<C: Caller>(caller: &C, realm: &str) -> Result<()
     }
 }
 
-async fn ensure_role<C: Caller>(caller: &C, realm: &str) -> Result<String, AgentsError> {
+pub(super) async fn ensure_role<C: Caller>(caller: &C, realm: &str) -> Result<String, AgentsError> {
     let body = send(caller, find_role_request(realm)?).await?;
     let existing = items(&body)
         .into_iter()
