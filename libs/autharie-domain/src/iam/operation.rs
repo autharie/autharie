@@ -24,6 +24,13 @@ pub enum IamOperationKind {
 }
 
 impl IamOperationKind {
+    pub const ALL: [Self; 4] = [
+        Self::ApplicationsList,
+        Self::ApplicationsGet,
+        Self::AdminAccessIssue,
+        Self::AdminUserIssue,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::ApplicationsList => "applications.list",
@@ -263,6 +270,26 @@ mod tests {
             IamOperation::AdminAccessIssue.kind(),
             IamOperationKind::AdminAccessIssue
         );
+    }
+
+    #[test]
+    fn every_kind_is_listed_once_and_reads_back_from_its_name() {
+        for kind in IamOperationKind::ALL {
+            assert_eq!(IamOperationKind::parse(kind.as_str()), Some(kind));
+            let exhaustive = match kind {
+                IamOperationKind::ApplicationsList
+                | IamOperationKind::ApplicationsGet
+                | IamOperationKind::AdminAccessIssue
+                | IamOperationKind::AdminUserIssue => kind,
+            };
+            assert_eq!(
+                IamOperationKind::ALL
+                    .iter()
+                    .filter(|k| **k == exhaustive)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

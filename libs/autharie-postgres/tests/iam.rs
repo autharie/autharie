@@ -117,6 +117,36 @@ async fn a_request_round_trips_and_is_found_only_under_its_own_deployment() {
 }
 
 #[tokio::test]
+async fn every_operation_kind_can_be_stored() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let read: Result<_, CoreError> = in_scratch_tx(&pool, db, async |tx| {
+        let (deployment, _) = seed(&tx).await?;
+        let repository = PostgresIamRepository::new(&tx);
+        let now = Utc::now();
+        let mut stored = Vec::new();
+        for kind in IamOperationKind::ALL {
+            let mut asked = request(deployment.id, now);
+            asked.operation = kind;
+            assert!(repository.open(&asked, MAX).await?, "{}", kind.as_str());
+            stored.push(repository.get(deployment.id, asked.id, now).await?);
+        }
+
+        Ok(stored)
+    })
+    .await;
+
+    let stored = read.expect("every kind is accepted by the database");
+    let kinds: Vec<_> = stored
+        .into_iter()
+        .map(|found| found.expect("found").operation)
+        .collect();
+    assert_eq!(kinds, IamOperationKind::ALL);
+}
+
+#[tokio::test]
 async fn spec_iam_2_the_stored_value_is_the_envelope_as_received_and_nothing_else() {
     let Some(pool) = pool().await else {
         return;
