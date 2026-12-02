@@ -487,6 +487,9 @@ jobs:
             type=semver,pattern={{major}}
             type=ref,event=pr
             type=sha
+            # The full commit: Kargo (autharie-infra) promotes this tag and
+            # derives the chart commit from it, which a short sha cannot name.
+            type=sha,format=long
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: push manifest
