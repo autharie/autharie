@@ -3,7 +3,7 @@
 # docs/production-deployment.md for how each `existingSecret` below is
 # created directly on the cluster.
 
-# Short, predictable resource names (`autharie`, `autharie-console`, ...)
+# Short, predictable resource names (`autharie`, `autharie-migrations`, ...)
 # rather than `<release>-autharie-control-plane-...` -- every hardcoded
 # in-cluster hostname below assumes this.
 fullnameOverride: autharie
@@ -19,9 +19,6 @@ image:
   # releases -- tracking `latest` in production is a version nobody can
   # state.
   controlPlaneTag: latest
-  consoleTag: latest
-  mcpGatewayTag: latest
-  mcpTag: latest
 
 controlPlane:
   server:
@@ -38,11 +35,6 @@ controlPlane:
 # splits by path, and only /api forwards to its API -- the bare path would
 # hit the webapp's nginx instead. Ferriskey's api.server.rootPath is what
 # puts every one of its own routes under /api in the first place.
-oidc:
-  issuerUrl: https://id.autharie.fr/api/realms/autharie
-  # Created once in Ferriskey as a public (SPA) client -- see the runbook.
-  clientId: autharie-console
-
 auth:
   issuer: https://id.autharie.fr/api/realms/autharie
 
@@ -101,16 +93,6 @@ realm:
   # this namespace once -- see the runbook. Ferriskey cannot hand them out
   # cross-namespace on its own.
   existingSecret: autharie-realm-admin
-
-# https://app.autharie.fr/mcp, behind the MCP gateway. Switch it on after the
-# realm is set up (client `mcp-gateway` with the EvaluateAuthorization permission
-# and a token-exchange policy towards autharie-realm, app.autharie.fr/mcp in the
-# realm's allowed resources, CIMD on) and the Secret below exists, created
-# directly on the cluster: client-secret.
-agents:
-  enabled: false
-  gateway:
-    existingSecret: autharie-mcp-gateway
 
 platform:
   # nathaelb, the only account in the autharie realm -- id.autharie.fr's
