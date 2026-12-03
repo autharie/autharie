@@ -378,17 +378,6 @@ fn the_version_is_pinned_only_when_configured() {
 
 #[tokio::test]
 async fn the_chart_renders_with_exactly_the_values_the_adapter_builds() {
-    // The chart lives in the data plane repository. DATAPLANE_CHART names it,
-    // as a local path or an OCI reference with DATAPLANE_CHART_VERSION; CI
-    // sets both to the version the Dockerfile pins.
-    let Ok(chart) = std::env::var("DATAPLANE_CHART") else {
-        assert!(
-            std::env::var_os("REQUIRE_DATAPLANE_CHART").is_none(),
-            "REQUIRE_DATAPLANE_CHART is set but DATAPLANE_CHART is not"
-        );
-        println!("skipped: DATAPLANE_CHART is not set");
-        return;
-    };
     if std::process::Command::new("helm")
         .arg("version")
         .output()
@@ -419,16 +408,14 @@ async fn the_chart_renders_with_exactly_the_values_the_adapter_builds() {
                 .as_bytes(),
         )
         .unwrap();
-    let mut args = vec![
+    let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../charts/autharie-dataplane");
+    let args = vec![
         "template".to_string(),
         "autharie-dataplane".to_string(),
-        chart,
+        chart.to_string_lossy().into_owned(),
         "--values".to_string(),
         values_file.to_string_lossy().into_owned(),
     ];
-    if let Ok(version) = std::env::var("DATAPLANE_CHART_VERSION") {
-        args.extend(["--version".to_string(), version]);
-    }
 
     let outcome = TokioHelmRunner::new(PathBuf::from("helm"), Duration::from_secs(30))
         .run(&args, workdir.path())

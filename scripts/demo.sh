@@ -20,9 +20,10 @@ export AUTHARIE_POSTGRES_PORT="${AUTHARIE_POSTGRES_PORT:-55435}"
 export AUTHARIE_API_PORT="${AUTHARIE_API_PORT:-7777}"
 export FERRISKEY_API_PORT="${FERRISKEY_API_PORT:-3334}"
 export FERRISKEY_WEBAPP_PORT="${FERRISKEY_WEBAPP_PORT:-5556}"
-# The MCP gateway in front of the Autharie MCP server. The realm's allowed
-# resource is derived from it (bootstrap-ferriskey.sh), so the two must agree.
-export MCP_GATEWAY_PORT="${MCP_GATEWAY_PORT:-9090}"
+# The data plane's agents (an MCP gateway and a FerrisKey MCP server) are built
+# from a checkout of autharie/mcp. Without one, the data plane comes up without
+# agents.
+MCP_REPO="${MCP_REPO:-${REPO_ROOT}/../mcp}"
 # The published port, because the data plane reaches RustFS from outside the
 # compose network. The control plane uses the container port on the inside; the
 # two are the same store and the endpoints are deliberately not.
@@ -304,20 +305,31 @@ step "building the data plane images"
 # path of getting the thing running on a laptop.
 #
 # The layers are shared with the control-plane build above, so this is much
-# cheaper than five Rust builds after the first run.
+# cheaper than separate Rust builds after the first run. The agents come from
+# the autharie/mcp checkout, with a build cache of their own.
 IMAGE_REGISTRY="autharie.local"
 IMAGE_REPO="demo"
 IMAGE_TAG="dev"
 
 BUILD_LOG="$(mktemp -t autharie-demo-build)"
-for component in herald genesis operator mcp-gateway ferriskey-mcp; do
+COMPONENTS=(herald genesis operator)
+AGENTS_ENABLED=false
+if [ -f "${MCP_REPO}/Dockerfile" ]; then
+    COMPONENTS+=(mcp-gateway ferriskey-mcp)
+    AGENTS_ENABLED=true
+else
+    note "no autharie/mcp checkout at ${MCP_REPO}: the data plane runs without agents (set MCP_REPO)"
+fi
+for component in "${COMPONENTS[@]}"; do
     image="${IMAGE_REGISTRY}/${IMAGE_REPO}/autharie-${component}:${IMAGE_TAG}"
+    context="${REPO_ROOT}"
+    case "${component}" in mcp-gateway|ferriskey-mcp) context="${MCP_REPO}" ;; esac
     note "building ${component}"
     # BuildKit writes its progress to stderr, so `>/dev/null` alone leaves a
     # thousand lines of cargo output in whatever is capturing this. Kept in a
     # file and printed only if the build fails, which is the only time anyone
     # wants it.
-    if ! docker build --target "${component}" -t "${image}" . >"${BUILD_LOG}" 2>&1; then
+    if ! docker build --target "${component}" -t "${image}" "${context}" >"${BUILD_LOG}" 2>&1; then
         tail -30 "${BUILD_LOG}" >&2
         die "could not build the ${component} image (full log: ${BUILD_LOG})"
     fi
@@ -325,7 +337,7 @@ for component in herald genesis operator mcp-gateway ferriskey-mcp; do
         || die "could not import ${image} into ${CLUSTER}"
 done
 rm -f "${BUILD_LOG}"
-note "five images imported into ${CLUSTER}"
+note "${#COMPONENTS[@]} images imported into ${CLUSTER}"
 
 # Kubernetes restarts a pod when its *spec* changes, and the tag does not move
 # between runs. So a second run rebuilt three images, imported them, and left
@@ -449,7 +461,7 @@ helm upgrade --install "${RELEASE}" charts/autharie-dataplane \
     --set "herald.otlp.enabled=true" \
     --set "gateway.tls.secretName=autharie-gateway-tls" \
     --set "gateway.publicHttpsPort=${AUTHARIE_HTTPS_PORT}" \
-    --set "agents.enabled=true" \
+    --set "agents.enabled=${AGENTS_ENABLED}" \
     --wait --timeout 5m 2>&1 | tail -4 || die "helm install failed"
 
 # ------------------------------------------------------------------- new images
@@ -498,9 +510,8 @@ $( [ "${status}" = "active" ] && printf '\033[1;32m✅ ready\033[0m' || printf '
    identity     ${ISSUER}
    tenant zone  ${TENANT_ZONE}  (DNS records ${DNS_RECORDS})
 
-   Start the console:
+   Start the console, from a checkout of autharie/console:
 
-     cd apps/console
      printf 'VITE_API_URL=%s\nVITE_OIDC_ISSUER_URL=%s\nVITE_OIDC_CLIENT_ID=console\n' \\
        '${CONTROL_PLANE}' '${ISSUER}' > .env
      pnpm install && pnpm dev -- --port ${CONSOLE_PORT} --host 127.0.0.1
@@ -551,11 +562,10 @@ $( [ "${status}" = "active" ] && printf '\033[1;32m✅ ready\033[0m' || printf '
        -H 'Authorization: Bearer <the operator cli token>' \\
        -H 'Content-Type: application/json' -d '{"status":"available"}'
 
-   Agents (MCP): the Autharie MCP endpoint is http://localhost:${MCP_GATEWAY_PORT}/mcp.
-   Without a token it answers 401 and names its metadata; with one issued by
-   ${ISSUER} for that resource, the tools the realm's policies allow. The
-   data plane runs a gateway and a FerrisKey MCP server of its own
-   (agents.enabled=true); the operator wires a deployment to them.
+   Agents (MCP): with an autharie/mcp checkout at ${MCP_REPO}, the data
+   plane runs a gateway and a FerrisKey MCP server of its own
+   (agents.enabled=${AGENTS_ENABLED}); the operator wires a deployment to them.
+   The Autharie MCP server itself runs from that repository.
 
    Tear down:  ./scripts/demo.sh down
 

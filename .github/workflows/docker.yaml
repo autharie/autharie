@@ -62,16 +62,8 @@ jobs:
       - name: Rust clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # The bootstrapper's values are rendered against the data plane chart
-      # this image ships, so the pin in the Dockerfile is the one tested.
-      - name: Data plane chart version
-        run: echo "DATAPLANE_CHART_VERSION=$(sed -n 's/^ARG DATAPLANE_CHART_VERSION=//p' Dockerfile)" >> "$GITHUB_ENV"
-
       - name: Rust tests
         run: cargo test --workspace --all-features
-        env:
-          DATAPLANE_CHART: oci://ghcr.io/ferrislabs/charts/autharie-dataplane
-          REQUIRE_DATAPLANE_CHART: "1"
   # Every rule that lives in SQL was untested: the repository tests skip
   # themselves when DATABASE_URL is unset, and it was unset here, so they
   # reported success without running.
@@ -128,8 +120,13 @@ jobs:
           SQLX_OFFLINE: "true"
           REQUIRE_DATABASE_URL: "1"
 
-  # Same lesson as integration-postgres, for the object store and the key
-  # manager. These tests skip themselves when their endpoint is unset, so
+      - name: Shared database provisioning
+        run: cargo test -p autharie-operator-core --test shared_database
+        env:
+          REQUIRE_DATABASE_URL: "1"
+
+  # Same lesson as integration-postgres, for the object store, the key
+  # manager and the message bus. These tests skip themselves when their endpoint is unset, so
   # without service containers they would report success having exercised
   # nothing -- and what they cover is exactly what a mock cannot answer: path
   # style addressing, absence of a key, prefix listing, whether the store
@@ -157,12 +154,32 @@ jobs:
           BAO_DEV_ROOT_TOKEN_ID: autharie-root
         ports:
           - 8200:8200
+      # Same settings as the broker in docker-compose.yaml, where each is
+      # explained. No wait step: the clients under test wait for it.
+      iggy:
+        image: apache/iggy:0.9.0
+        options: --security-opt seccomp=unconfined
+        env:
+          IGGY_ROOT_USERNAME: autharie
+          IGGY_ROOT_PASSWORD: autharie
+          IGGY_TCP_ADDRESS: 0.0.0.0:8090
+          IGGY_NODE_ADVERTISED_ADDRESS: localhost
+          IGGY_HTTP_ENABLED: "false"
+          IGGY_QUIC_ENABLED: "false"
+          IGGY_WEBSOCKET_ENABLED: "false"
+          IGGY_SHARDING_CPU_ALLOCATION: "1"
+          IGGY_SHARDING_PIN_CORES: "false"
+          IGGY_MEMORY_POOL_ENABLED: "false"
+          IGGY_LOGGING_FILE_ENABLED: "false"
+        ports:
+          - 8090:8090
     env:
       OBJECT_STORE_ENDPOINT: http://localhost:9000
       OBJECT_STORE_ACCESS_KEY: autharie
       OBJECT_STORE_SECRET_KEY: autharieautharie
       KEY_MANAGER_ADDRESS: http://localhost:8200
       KEY_MANAGER_TOKEN: autharie-root
+      IGGY_URL: iggy://autharie:autharie@localhost:8090
     steps:
       - uses: actions/checkout@v5
 
@@ -213,6 +230,14 @@ jobs:
           SQLX_OFFLINE: "true"
           REQUIRE_KEY_MANAGER_ADDRESS: "1"
 
+      - name: Message bus tests
+        run: |
+          cargo test -p autharie-iggy --test broker
+          cargo test -p genesis-core --test message_bus
+          cargo test -p herald-core --test outcome_inbox
+        env:
+          SQLX_OFFLINE: "true"
+          REQUIRE_IGGY_URL: "1"
 
   coverage-rust:
     runs-on: ubuntu-24.04
@@ -231,8 +256,9 @@ jobs:
             --workspace \
             --exclude autharie-postgres \
             --exclude autharie-control-plane \
+            --exclude autharie-operator \
             --all-features \
-            --ignore-filename-regex '(^|/)(apps/control-plane|libs/autharie-postgres)(/|$)' \
+            --ignore-filename-regex '(^|/)(apps/control-plane|apps/operator|libs/autharie-postgres)(/|$)' \
             --fail-under-lines 50
   security-rust:
     runs-on: ubuntu-24.04
@@ -251,8 +277,6 @@ jobs:
 
       - name: Rust CVE audit
         run: cargo audit
-  # Linting only proves the chart parses. Rendering with the production
-  # values is what catches a template that is valid YAML and wrong Kubernetes.
   chart-lint:
     runs-on: ubuntu-24.04
     steps:
@@ -262,15 +286,75 @@ jobs:
       - name: set up helm
         uses: azure/setup-helm@v4
 
-      - name: lint
+      - name: lint the data plane chart
+        run: helm lint charts/autharie-dataplane
+
+      # Linting only proves the chart parses. Rendering with the values a real
+      # install needs is what catches a template that is valid YAML and wrong
+      # Kubernetes -- and it exercises the guards that refuse to install a data
+      # plane with no id or no control plane.
+      - name: render with required values
+        run: |
+          helm template autharie charts/autharie-dataplane \
+            --set dataplane.id=11111111-1111-1111-1111-111111111111 \
+            --set controlPlane.url=http://control-plane:3333 \
+            --set controlPlane.token=ci \
+            > /tmp/rendered.yaml
+          test -s /tmp/rendered.yaml
+
+      - name: reject an install that cannot work
+        run: |
+          if helm template autharie charts/autharie-dataplane >/dev/null 2>&1; then
+            echo "::error::the chart rendered without a dataplane id or control plane URL"
+            exit 1
+          fi
+
+      - name: lint the control plane chart
         run: helm lint charts/autharie-control-plane -f charts/autharie-control-plane/values-production.yaml
 
-      - name: render with the production values
+      - name: render the control plane chart with the production values
         run: |
           helm template autharie charts/autharie-control-plane \
             -f charts/autharie-control-plane/values-production.yaml \
-            > /tmp/rendered.yaml
-          test -s /tmp/rendered.yaml
+            > /tmp/rendered-control-plane.yaml
+          test -s /tmp/rendered-control-plane.yaml
+
+  # Only on a real release tag, never on an ordinary push to main: a chart
+  # published on every commit would be exactly the floating version #274 was
+  # opened to get rid of. Waits on push-manifest so the herald/genesis/
+  # operator images this version's default `image.tag` points at already
+  # exist by the time the chart pointing at them does.
+  chart-publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - chart-lint
+      - push-manifest
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout
+        uses: actions/checkout@v5
+
+      - name: set up helm
+        uses: azure/setup-helm@v4
+
+      - name: log-in to ghcr
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io \
+            --username ${{ github.actor }} --password-stdin
+
+      # The tag is the version, overriding whatever Chart.yaml says -- one
+      # source of truth for a release rather than two that can disagree.
+      # appVersion moves with it too: image.tag defaults to appVersion, so
+      # installing this chart version pulls the images this same tag push
+      # just published, with nothing to set by hand.
+      - name: package and push
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p /tmp/chart-dist
+          helm package charts/autharie-dataplane \
+            --version "$version" --app-version "$version" \
+            -d /tmp/chart-dist
+          helm push "/tmp/chart-dist/autharie-dataplane-${version}.tgz" oci://ghcr.io/autharie/charts
 
   build:
     needs:
@@ -279,8 +363,8 @@ jobs:
       - security-rust
     runs-on: ${{ matrix.runner.name }}
     strategy:
-      # One failing architecture would otherwise cancel the other before it
-      # finished.
+      # One failing target would otherwise cancel the others before they
+      # finished, and a pull request could never show which ones were green.
       fail-fast: false
       matrix:
         runner:
@@ -290,6 +374,9 @@ jobs:
             platform: linux/arm64
         target:
           - control-plane
+          - genesis
+          - herald
+          - operator
     steps:
       - name: checkout
         uses: actions/checkout@v5
@@ -366,6 +453,9 @@ jobs:
       matrix:
         target:
           - control-plane
+          - genesis
+          - herald
+          - operator
     steps:
       - name: set up builx
         uses: docker/setup-buildx-action@v3

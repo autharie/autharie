@@ -55,28 +55,35 @@ Autharie is a production-ready platform that simplifies the deployment and manag
 
 ## 🏗️ Architecture
 
-This repository is the control plane: the API that places deployments and
-administers organisations and the fleet. The other parts live in their own
-repositories: the web console in [autharie/console](https://github.com/autharie/console),
-and the data plane (operator, Herald, Genesis) separately.
+This repository holds the control plane, the API that places deployments and
+administers organisations and the fleet, and the data plane that runs them in
+each cluster (the operator, Herald and Genesis). The other parts live in their
+own repositories: the web console in [autharie/console](https://github.com/autharie/console),
+the MCP servers in [autharie/mcp](https://github.com/autharie/mcp) and the
+Android client in [autharie/android](https://github.com/autharie/android).
 
 ```
 autharie/
 ├── apps/
-│   └── control-plane/        # The control plane binary
+│   ├── control-plane/        # The control plane binary
+│   ├── operator/             # Reconciles identity instances in a cluster
+│   ├── herald/               # Claims the control plane's actions for its cluster
+│   ├── genesis/              # Carries IAM operations to the deployments
+│   └── aegis/
 ├── libs/
 │   ├── autharie-api/         # HTTP API (axum) and its OpenAPI document
 │   ├── autharie-core/        # Application services, migrations
 │   ├── autharie-domain/      # Domain model
 │   ├── autharie-postgres/    # PostgreSQL repositories
-│   ├── autharie-s3/          # Object store adapter
-│   ├── autharie-transit/     # Key manager adapter
-│   ├── autharie-ovh/         # Cloud provider adapters
-│   ├── autharie-scaleway/
-│   ├── autharie-stripe/      # Billing adapter
-│   └── ...                   # auth, permission, egress, macros, persistence
+│   ├── autharie-crds/        # Kubernetes CRDs
+│   ├── autharie-operator-core/
+│   ├── herald-core/, genesis-core/, aegis-core/
+│   ├── autharie-iggy/        # Message bus between Herald and Genesis
+│   └── ...                   # cloud, billing, auth, permission, egress adapters
 ├── charts/
-│   └── autharie-control-plane/
+│   ├── autharie-control-plane/
+│   └── autharie-dataplane/
+├── k8s/                      # Generated CRDs and examples
 ├── openapi.json              # The contract with the console
 └── Cargo.toml                # Workspace configuration
 ```

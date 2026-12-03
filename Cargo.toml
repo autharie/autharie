@@ -2,12 +2,21 @@
 resolver = "2"
 members = [
     "apps/control-plane",
+    "apps/operator",
+    "apps/aegis",
+    "apps/genesis",
+    "apps/herald",
+    "libs/aegis-core",
     "libs/autharie-api",
     "libs/autharie-auth",
     "libs/autharie-core",
+    "libs/autharie-crds",
     "libs/autharie-domain",
+    "libs/autharie-e2e",
     "libs/autharie-egress",
+    "libs/autharie-iggy",
     "libs/autharie-macros",
+    "libs/autharie-operator-core",
     "libs/autharie-ovh",
     "libs/autharie-permission",
     "libs/autharie-persistence",
@@ -16,6 +25,8 @@ members = [
     "libs/autharie-scaleway",
     "libs/autharie-stripe",
     "libs/autharie-transit",
+    "libs/genesis-core",
+    "libs/herald-core",
 ]
 
 [workspace.package]

@@ -206,7 +206,7 @@ pub struct CustomerCloudArgs {
     #[arg(
         long = "customer-cloud-chart",
         env = "CUSTOMER_CLOUD_CHART",
-        default_value = "oci://ghcr.io/ferrislabs/charts/autharie-dataplane",
+        default_value = "oci://ghcr.io/autharie/charts/autharie-dataplane",
         long_help = "The data plane chart installed in each new cluster"
     )]
     pub chart: String,
@@ -266,7 +266,7 @@ impl Default for CustomerCloudArgs {
             claim_lease_seconds: 2700,
             control_plane_url: String::new(),
             herald_issuer: None,
-            chart: "oci://ghcr.io/ferrislabs/charts/autharie-dataplane".to_string(),
+            chart: "oci://ghcr.io/autharie/charts/autharie-dataplane".to_string(),
             chart_version: None,
             image_registry: None,
             image_tag: None,

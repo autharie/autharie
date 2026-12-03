@@ -72,20 +72,10 @@ RUN \
     tar -xzf /tmp/helm.tar.gz -C /tmp "linux-${TARGETARCH}/helm" && \
     install -m 0755 "/tmp/linux-${TARGETARCH}/helm" /usr/local/bin/helm
 
-# The data plane chart the control plane installs into each new cluster. It
-# lives in its own repository and is published to ghcr on each of its
-# releases; this pin is the version of it this control plane ships, and the
-# one CI renders against the values the bootstrapper builds.
-ARG DATAPLANE_CHART_VERSION=0.0.1
-
-RUN helm pull oci://ghcr.io/ferrislabs/charts/autharie-dataplane \
-    --version "${DATAPLANE_CHART_VERSION}" \
-    --untar --untardir /usr/local/share/autharie/charts
-
 FROM runtime AS control-plane
 
 COPY --from=helm /usr/local/bin/helm /usr/local/bin/helm
-COPY --from=helm /usr/local/share/autharie/charts/autharie-dataplane /usr/local/share/autharie/charts/autharie-dataplane
+COPY charts/autharie-dataplane /usr/local/share/autharie/charts/autharie-dataplane
 COPY --from=builder /usr/local/src/autharie/target/release/autharie-control-plane /usr/local/bin/
 COPY --from=builder --chown=autharie:autharie /usr/local/src/autharie/libs/autharie-core/migrations /usr/local/src/autharie/migrations
 COPY --from=builder /usr/local/cargo/bin/sqlx /usr/local/bin/
@@ -95,3 +85,23 @@ ENV CUSTOMER_CLOUD_CHART=/usr/local/share/autharie/charts/autharie-dataplane
 EXPOSE 80
 
 ENTRYPOINT [ "autharie-control-plane" ]
+
+FROM runtime AS operator
+
+COPY --from=builder /usr/local/src/autharie/target/release/autharie-operator /usr/local/bin/
+
+EXPOSE 80
+
+ENTRYPOINT [ "autharie-operator" ]
+
+FROM runtime AS herald
+
+COPY --from=builder /usr/local/src/autharie/target/release/herald /usr/local/bin/
+
+ENTRYPOINT [ "herald" ]
+
+FROM runtime AS genesis
+
+COPY --from=builder /usr/local/src/autharie/target/release/genesis /usr/local/bin/
+
+ENTRYPOINT [ "genesis" ]

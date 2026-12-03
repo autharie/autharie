@@ -1,15 +1,19 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-This repository is the Autharie control plane. The web console (github.com/autharie/console),
-the data plane (operator, Herald, Genesis), the MCP servers and the Android client live in
-their own repositories.
+This repository is the Autharie control plane and data plane. The web console
+(github.com/autharie/console), the MCP servers (github.com/autharie/mcp) and the Android
+client (github.com/autharie/android) live in their own repositories.
 
 - `apps/control-plane/`: the control plane binary
-- `libs/`: its crates (domain, API, persistence, auth, cloud and billing adapters)
-- `charts/autharie-control-plane/`: its Helm chart
+- `apps/operator/`, `apps/herald/`, `apps/genesis/`, `apps/aegis/`: the data plane binaries
+- `libs/`: shared Rust crates (domain, API, persistence, auth, cloud and billing adapters,
+  CRDs, operator, Herald and Genesis cores, message bus)
+- `charts/autharie-control-plane/`, `charts/autharie-dataplane/`: the Helm charts
+- `k8s/`: generated CRDs and example resources
 - `deploy/`: production manifests and the local FerrisKey realm (Terraform)
-- `scripts/`: helper scripts (`dump-openapi.sh`, `bootstrap-ferriskey.sh`, `invite-user.sh`)
+- `scripts/`: helper scripts (`demo.sh`, `local-cluster.sh`, `generate-crds.sh`,
+  `dump-openapi.sh`, `bootstrap-ferriskey.sh`, `invite-user.sh`)
 - `openapi.json`: the API contract the console generates its client from
 - `.sqlx/`: SQLx query metadata for Rust build/tests
 
@@ -18,7 +22,9 @@ their own repositories.
   - `make build` → `cargo build --workspace`
   - `make test` → runs Rust tests via `cargo nextest run`
   - `make test-integration` → the tests that need a real Postgres
+  - `make test-crds` → CRD-specific tests
   - `make openapi` → refresh `openapi.json` after changing an API handler
+  - `make demo` → the whole stack locally: Compose, FerrisKey, a k3d cluster and a data plane
 
 ## Coding Style & Naming Conventions
 - Rust: `cargo fmt` formatting; follow Rust module conventions in `libs/`.

@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use serde_json::{Value, json};
 
-pub const DEFAULT_CHART: &str = "oci://ghcr.io/ferrislabs/charts/autharie-dataplane";
+pub const DEFAULT_CHART: &str = "oci://ghcr.io/autharie/charts/autharie-dataplane";
 
 pub const CLOUDNATIVE_PG_VERSION: &str = "0.29.1";
 pub const KEDA_VERSION: &str = "2.21.0";

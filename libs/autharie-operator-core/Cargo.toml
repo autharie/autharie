@@ -39,7 +39,7 @@ sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio
 toml = "0.9"
 autharie-egress = { path = "../autharie-egress", features = ["test-support"] }
 axum = "0.8.8"
-mcp-gateway = { path = "../../apps/mcp-gateway" }
+mcp-gateway = { git = "https://github.com/autharie/mcp", rev = "275c07a10ede37fecf5aa61e496dee049299785f" }
 mockall = "0.14.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 http = "1"
