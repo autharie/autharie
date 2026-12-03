@@ -1,0 +1,624 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use autharie_crds::v1alpha::identity_instance::{
+    IdentityInstance, IdentityInstanceStatus, Settled,
+};
+use k8s_openapi::api::core::v1::Secret;
+use kube::runtime::watcher;
+use kube::runtime::watcher::Event;
+use kube::{Api, Client};
+use std::collections::BTreeMap;
+use tokio_stream::StreamExt;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::domain::entities::identity_instance::IdentityInstanceRef;
+use crate::domain::entities::outcome::DeploymentOutcomeReport;
+use crate::domain::error::GenesisError;
+use crate::domain::ports::{
+    AgentsOutcomePublisher, IamOutcomePublisher, IamPort, IamResultsPort, OutcomePublisher,
+    PortalThemeOutcomePublisher, SmtpOutcomePublisher, WebhookOutcomePublisher,
+};
+use crate::infrastructure::kubernetes::agents_status::{
+    AgentsTracker, Observation as AgentsObservation, build_report as build_agents_report,
+};
+use crate::infrastructure::kubernetes::iam_status::{IamTracker, finished, settle};
+use crate::infrastructure::kubernetes::portal_theme_status::{
+    Observation as PortalThemeObservation, PortalThemeTracker,
+    build_report as build_portal_theme_report,
+};
+use crate::infrastructure::kubernetes::smtp_status::{
+    Observation as SmtpObservation, SmtpTracker, build_report as build_smtp_report,
+};
+use crate::infrastructure::kubernetes::webhook_status::{
+    Observation, WebhookTracker, build_report,
+};
+use crate::infrastructure::kubernetes::webhooks::{
+    patch_requests, secrets_secret_name, without_requests,
+};
+
+/// Watches `IdentityInstance` resources and reports what the operator decided.
+///
+/// The operator is the only component that knows whether a deployment came up:
+/// it writes `phase` and `ready` after reconciling a database, a migration, a
+/// Deployment and an Ingress. It has no control plane client, and giving it one
+/// would put credentials in a third component.
+///
+/// So Genesis watches instead. It already holds a Kubernetes client and an
+/// outcome publisher, which makes it the component that can carry this without
+/// gaining anything new -- the same argument that put the outcome path through
+/// the broker in the first place.
+///
+/// How long an unchanged status stays quiet before being reported again.
+///
+/// This is what makes the watcher converge rather than fire once. Publishing a
+/// report is not delivering it, and a status that went missing downstream would
+/// otherwise stay wrong until something else happened to that deployment.
+const REPORT_AGAIN_AFTER: Duration = Duration::from_secs(300);
+
+/// Reports only what the operator wrote. `Running` with `ready` is a deployment
+/// serving traffic; `Failed` is the operator saying it gave up. Neither is
+/// inferred from a timeout, which is why this needs no policy about when to
+/// declare a deployment lost.
+pub struct IdentityInstanceStatusWatcher<W, I> {
+    client: Client,
+    outcomes: Arc<dyn OutcomePublisher>,
+    webhook_outcomes: Arc<W>,
+    iam: Arc<I>,
+}
+
+impl<
+    W: WebhookOutcomePublisher
+        + AgentsOutcomePublisher
+        + SmtpOutcomePublisher
+        + PortalThemeOutcomePublisher
+        + IamOutcomePublisher,
+    I: IamPort + IamResultsPort,
+> IdentityInstanceStatusWatcher<W, I>
+{
+    pub fn new(
+        client: Client,
+        outcomes: Arc<dyn OutcomePublisher>,
+        webhook_outcomes: Arc<W>,
+        iam: Arc<I>,
+    ) -> Self {
+        Self {
+            client,
+            outcomes,
+            webhook_outcomes,
+            iam,
+        }
+    }
+
+    async fn report_iam(
+        &self,
+        instance: &IdentityInstance,
+        deployment_id: Uuid,
+        tracker: &mut IamTracker,
+    ) {
+        let (Some(name), Some(namespace)) = (
+            instance.metadata.name.as_deref(),
+            instance.metadata.namespace.as_deref(),
+        ) else {
+            return;
+        };
+
+        tracker.retain_asked(deployment_id, &instance.spec.iam_requests);
+
+        let ready = finished(&instance.spec.iam_requests, instance.status.as_ref());
+        if ready.is_empty() {
+            return;
+        }
+
+        let reference = IdentityInstanceRef {
+            name: name.to_string(),
+            namespace: namespace.to_string(),
+        };
+        settle(
+            self.iam.as_ref(),
+            self.webhook_outcomes.as_ref(),
+            &reference,
+            deployment_id,
+            &ready,
+            tracker,
+        )
+        .await;
+    }
+
+    async fn report_webhooks(
+        &self,
+        instance: &IdentityInstance,
+        deployment_id: Uuid,
+        tracker: &mut WebhookTracker,
+    ) {
+        let (Some(name), Some(namespace)) = (
+            instance.metadata.name.as_deref(),
+            instance.metadata.namespace.as_deref(),
+        ) else {
+            return;
+        };
+
+        let observation = Observation::of(instance.status.as_ref());
+
+        if tracker.is_due(deployment_id, &observation) {
+            let secret_values = if tracker.needs_secrets(deployment_id, &observation) {
+                self.read_secrets(name, namespace).await
+            } else {
+                BTreeMap::new()
+            };
+
+            let report = build_report(
+                deployment_id,
+                instance.spec.webhooks_revision,
+                &observation,
+                tracker,
+                &secret_values,
+            );
+
+            match self.webhook_outcomes.publish_webhooks(&report).await {
+                Ok(()) => tracker.record(deployment_id, observation, &report),
+                Err(err) => {
+                    warn!(%err, %deployment_id, "failed to publish a webhooks outcome");
+                }
+            }
+        }
+
+        let published = tracker.published_requests(deployment_id);
+        if let Some(kept) = without_requests(&instance.spec.webhook_requests, &published) {
+            let reference = IdentityInstanceRef {
+                name: name.to_string(),
+                namespace: namespace.to_string(),
+            };
+
+            if let Err(err) = patch_requests(&self.client, &reference, instance, &kept).await {
+                warn!(%err, %deployment_id, "failed to prune webhook requests");
+            }
+        }
+    }
+
+    async fn report_agents(
+        &self,
+        instance: &IdentityInstance,
+        deployment_id: Uuid,
+        tracker: &mut AgentsTracker,
+    ) {
+        let observation = AgentsObservation::of(instance.status.as_ref());
+
+        if !tracker.is_due(deployment_id, &observation) {
+            return;
+        }
+        let Some(report) = build_agents_report(deployment_id, &observation) else {
+            return;
+        };
+
+        match self.webhook_outcomes.publish_agents(&report).await {
+            Ok(()) => tracker.record(deployment_id, observation),
+            Err(err) => {
+                warn!(%err, %deployment_id, "failed to publish an agents outcome");
+            }
+        }
+    }
+
+    async fn report_smtp(
+        &self,
+        instance: &IdentityInstance,
+        deployment_id: Uuid,
+        tracker: &mut SmtpTracker,
+    ) {
+        let observation = SmtpObservation::of(instance.status.as_ref());
+
+        tracker.retain_observed(deployment_id, &observation);
+
+        let due: Vec<_> = tracker
+            .due(deployment_id, &observation)
+            .into_iter()
+            .map(|status| (status, build_smtp_report(deployment_id, status)))
+            .collect();
+
+        let mut published = Vec::new();
+        for (status, report) in &due {
+            match self.webhook_outcomes.publish_smtp(report).await {
+                Ok(()) => published.push(*status),
+                Err(err) => {
+                    warn!(%err, %deployment_id, realm = %status.realm, "failed to publish an smtp outcome");
+                }
+            }
+        }
+
+        for status in published {
+            tracker.record(deployment_id, status);
+        }
+    }
+
+    async fn report_portal_themes(
+        &self,
+        instance: &IdentityInstance,
+        deployment_id: Uuid,
+        tracker: &mut PortalThemeTracker,
+    ) {
+        let observation = PortalThemeObservation::of(instance.status.as_ref());
+
+        tracker.retain_observed(deployment_id, &observation);
+
+        let due: Vec<_> = tracker
+            .due(deployment_id, &observation)
+            .into_iter()
+            .map(|status| (status, build_portal_theme_report(deployment_id, status)))
+            .collect();
+
+        let mut published = Vec::new();
+        for (status, report) in &due {
+            match self.webhook_outcomes.publish_portal_theme(report).await {
+                Ok(()) => published.push(*status),
+                Err(err) => {
+                    warn!(%err, %deployment_id, realm = %status.realm, "failed to publish a portal theme outcome");
+                }
+            }
+        }
+
+        for status in published {
+            tracker.record(deployment_id, status);
+        }
+    }
+
+    async fn read_secrets(&self, instance: &str, namespace: &str) -> BTreeMap<String, String> {
+        let api: Api<Secret> = Api::namespaced(self.client.clone(), namespace);
+
+        let secret = match api.get_opt(&secrets_secret_name(instance)).await {
+            Ok(Some(secret)) => secret,
+            Ok(None) => return BTreeMap::new(),
+            Err(err) => {
+                warn!(%err, instance, "failed to read the webhook secrets");
+                return BTreeMap::new();
+            }
+        };
+
+        secret
+            .data
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| String::from_utf8(value.0).ok().map(|text| (key, text)))
+            .collect()
+    }
+
+    /// Runs until the watch stream ends, which it does not do on its own.
+    pub async fn run(&self) -> Result<(), GenesisError> {
+        let api: Api<IdentityInstance> = Api::all(self.client.clone());
+        let mut stream = Box::pin(watcher::watcher(api, watcher::Config::default()));
+
+        // What was last reported, and when. Suppresses the republishing of the
+        // whole cluster on every resync, without suppressing it for ever.
+        //
+        // The expiry is the important half. A report can be lost after it is
+        // published -- a broker restart, a consumer that cannot read it -- and
+        // a watcher that fires once per transition would leave that deployment
+        // wrong until something else happened to it. Re-reporting on a slow
+        // clock makes the status converge instead: whatever went missing is
+        // sent again, and the control plane ignores a report that changes
+        // nothing.
+        let mut reported = Reported::new();
+
+        let mut webhooks = WebhookTracker::default();
+        let mut agents = AgentsTracker::default();
+        let mut smtp = SmtpTracker::default();
+        let mut portal_themes = PortalThemeTracker::default();
+        let mut iam = IamTracker::default();
+
+        info!("watching IdentityInstance status");
+
+        while let Some(event) = stream.next().await {
+            let instance = match event {
+                Ok(Event::Apply(instance)) => instance,
+                Ok(Event::InitApply(instance)) => instance,
+                // Deletion is already reported by the delete handler, which
+                // knows it removed the resource. Reporting it here as well
+                // would race with it for no benefit.
+                Ok(Event::Delete(_)) | Ok(Event::Init) | Ok(Event::InitDone) => continue,
+                Err(err) => {
+                    // The watcher reconnects on its own; failing the loop here
+                    // would take Genesis down over a dropped connection.
+                    warn!(%err, "identity instance watch error");
+                    continue;
+                }
+            };
+
+            let Some(deployment_id) = deployment_id_of(instance.metadata.name.as_deref()) else {
+                // Something else created an IdentityInstance in this cluster.
+                // Not ours to report on.
+                continue;
+            };
+
+            self.report_webhooks(&instance, deployment_id, &mut webhooks)
+                .await;
+            self.report_agents(&instance, deployment_id, &mut agents)
+                .await;
+            self.report_smtp(&instance, deployment_id, &mut smtp).await;
+            self.report_portal_themes(&instance, deployment_id, &mut portal_themes)
+                .await;
+            self.report_iam(&instance, deployment_id, &mut iam).await;
+
+            let Some(outcome) = outcome_for(instance.status.as_ref()) else {
+                forget_unsettled(&mut reported, deployment_id);
+                continue;
+            };
+
+            // Read from the spec rather than the status: the spec is what the
+            // operator was told to run, and it patches it before the rollout
+            // begins, so it moves at the same moment the upgrade does.
+            let version = instance.spec.version.clone();
+
+            let previous = reported
+                .get(&deployment_id)
+                .map(|(last, last_version, at)| (*last, last_version.as_deref(), at.elapsed()));
+
+            if !should_report(previous, outcome, Some(version.as_str())) {
+                continue;
+            }
+
+            let report = DeploymentOutcomeReport {
+                deployment_id,
+                outcome: outcome.to_string(),
+                version: Some(version.clone()),
+                duration_seconds: None,
+                reason: None,
+            };
+
+            match self.outcomes.publish(report).await {
+                Ok(()) => {
+                    reported.insert(deployment_id, (outcome, Some(version), Instant::now()));
+                }
+                Err(err) => {
+                    // Left unrecorded on purpose, so the next event for this
+                    // resource tries again. The watcher resyncs periodically,
+                    // so "the next event" is a matter of minutes at worst.
+                    warn!(%err, %deployment_id, "failed to publish an outcome");
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// What was last published for each deployment: the outcome, the version, and when.
+type Reported = HashMap<Uuid, (&'static str, Option<String>, Instant)>;
+
+/// What was last published for a deployment, and how long ago.
+type LastReport<'a> = (&'a str, Option<&'a str>, Duration);
+
+/// Drops what was last published for a deployment that is not settled.
+///
+/// An instance that stops serving has left the state it was reported in, and
+/// the control plane has moved on with it: a stop is answered at once, and a
+/// start puts the deployment back to `in_progress` until the data plane says
+/// it is serving. If the memory outlived the gap, the instance coming back
+/// would look like an unchanged `running` and stay quiet for the whole window,
+/// and a started deployment would read as starting until something else
+/// happened to it.
+fn forget_unsettled(reported: &mut Reported, deployment_id: Uuid) {
+    reported.remove(&deployment_id);
+}
+
+/// Whether an observation is worth publishing, given what was last published
+/// for this deployment and how long ago.
+///
+/// A change always is. An unchanged one is, once it has gone quiet for long
+/// enough -- which is what turns this from a watcher that fires on transitions
+/// into one that converges. Publishing a report is not delivering it, and
+/// without the second clause a status lost downstream stays wrong until
+/// something else happens to that deployment.
+///
+/// The version counts as part of the observation. An upgrade leaves the
+/// outcome at `running` and moves only the version, so comparing outcomes
+/// alone would hold the news that it landed for as long as the quiet window.
+fn should_report(previous: Option<LastReport<'_>>, outcome: &str, version: Option<&str>) -> bool {
+    match previous {
+        None => true,
+        Some((last, last_version, _)) if last != outcome || last_version != version => true,
+        Some((_, _, since)) => since >= REPORT_AGAIN_AFTER,
+    }
+}
+
+/// The outcome an operator-written status corresponds to, if any.
+///
+/// Every other phase is a deployment still on its way, and reporting one would
+/// replace a truthful `in_progress` with a different kind of "not yet".
+fn outcome_for(status: Option<&IdentityInstanceStatus>) -> Option<&'static str> {
+    match status?.settled()? {
+        Settled::Serving => Some("running"),
+        Settled::Failed => Some("failed"),
+    }
+}
+
+/// Recovers the deployment id from the resource name.
+///
+/// Genesis names these `deployment-{uuid}` when it applies them, so the name is
+/// the link back to the control plane's row. Anything not matching that shape
+/// was created by something else and is not reported on.
+fn deployment_id_of(name: Option<&str>) -> Option<Uuid> {
+    name?
+        .strip_prefix("deployment-")
+        .and_then(|id| Uuid::parse_str(id).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use autharie_crds::common::types::Phase;
+
+    fn status(phase: Phase, ready: bool) -> IdentityInstanceStatus {
+        IdentityInstanceStatus {
+            phase: Some(phase),
+            ready,
+            ..Default::default()
+        }
+    }
+
+    /// The stop and start of a deployment: the instance stops serving, the
+    /// control plane records `stopped`, and on start it records `in_progress`
+    /// and waits to be told. Serving again at the same version is, to a watcher
+    /// that remembered, the `running` it already published.
+    #[test]
+    fn serving_again_after_a_gap_is_reported_at_once() {
+        let id = Uuid::new_v4();
+        let mut reported = Reported::new();
+        reported.insert(id, ("running", Some("26.0.0".to_string()), Instant::now()));
+
+        forget_unsettled(&mut reported, id);
+
+        let previous = reported
+            .get(&id)
+            .map(|(last, version, at)| (*last, version.as_deref(), at.elapsed()));
+        assert!(should_report(previous, "running", Some("26.0.0")));
+    }
+
+    #[test]
+    fn what_is_still_serving_stays_quiet() {
+        let id = Uuid::new_v4();
+        let mut reported = Reported::new();
+        reported.insert(id, ("running", Some("26.0.0".to_string()), Instant::now()));
+
+        let previous = reported
+            .get(&id)
+            .map(|(last, version, at)| (*last, version.as_deref(), at.elapsed()));
+        assert!(!should_report(previous, "running", Some("26.0.0")));
+    }
+
+    #[test]
+    fn forgetting_one_deployment_leaves_the_others_remembered() {
+        let (stopped, running) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut reported = Reported::new();
+        reported.insert(stopped, ("running", None, Instant::now()));
+        reported.insert(running, ("running", None, Instant::now()));
+
+        forget_unsettled(&mut reported, stopped);
+
+        assert!(!reported.contains_key(&stopped));
+        assert!(reported.contains_key(&running));
+    }
+
+    #[test]
+    fn a_deployment_never_reported_on_is_reported() {
+        assert!(should_report(None, "running", Some("26.0.0")));
+    }
+
+    #[test]
+    fn a_changed_outcome_is_reported_immediately() {
+        assert!(should_report(
+            Some(("running", Some("26.0.0"), Duration::from_secs(1))),
+            "failed",
+            Some("26.0.0")
+        ));
+    }
+
+    /// The resync redelivers every resource. Without this, a data plane with a
+    /// hundred deployments would republish all hundred every time the watch
+    /// reconnects.
+    #[test]
+    fn an_unchanged_outcome_stays_quiet_for_a_while() {
+        assert!(!should_report(
+            Some(("running", Some("26.0.0"), Duration::from_secs(1))),
+            "running",
+            Some("26.0.0")
+        ));
+    }
+
+    /// The half that makes this converge, and the one this project needed: a
+    /// report was published, lost downstream, and the deployment stayed wrong.
+    /// Re-reporting on a slow clock repairs that without anyone noticing.
+    #[test]
+    fn an_unchanged_outcome_is_reported_again_once_it_has_gone_stale() {
+        assert!(should_report(
+            Some(("running", Some("26.0.0"), REPORT_AGAIN_AFTER)),
+            "running",
+            Some("26.0.0")
+        ));
+    }
+
+    /// An upgrade never changes the outcome: the instance was running before
+    /// and is running after. Only the version moves, so comparing outcomes
+    /// alone would sit on the news for as long as the quiet window.
+    #[test]
+    fn a_version_that_moved_is_reported_immediately() {
+        assert!(should_report(
+            Some(("running", Some("26.0.0"), Duration::from_secs(1))),
+            "running",
+            Some("26.0.1")
+        ));
+    }
+
+    #[test]
+    fn a_running_and_ready_instance_is_reported_as_running() {
+        assert_eq!(
+            outcome_for(Some(&status(Phase::Running, true))),
+            Some("running")
+        );
+    }
+
+    /// `Running` says the resources exist; `ready` says traffic reaches them.
+    /// Reporting on the phase alone would mark a deployment live while its
+    /// ingress is still coming up.
+    #[test]
+    fn running_without_ready_is_not_reported() {
+        assert_eq!(outcome_for(Some(&status(Phase::Running, false))), None);
+    }
+
+    /// The operator saying it gave up is an observation, not a timeout, which
+    /// is why reporting failure needs no policy about when to declare one.
+    #[test]
+    fn a_failed_instance_is_reported_however_ready_reads() {
+        assert_eq!(
+            outcome_for(Some(&status(Phase::Failed, false))),
+            Some("failed")
+        );
+    }
+
+    /// Every intermediate phase is a deployment still on its way. Reporting one
+    /// would replace a truthful `in_progress` with a different kind of "not
+    /// yet".
+    #[test]
+    fn phases_on_the_way_are_not_reported() {
+        for phase in [
+            Phase::Pending,
+            Phase::DatabaseProvisioning,
+            Phase::Deploying,
+            Phase::Updating,
+            Phase::Upgrading,
+            Phase::Stopped,
+            Phase::Deleting,
+        ] {
+            assert_eq!(
+                outcome_for(Some(&status(phase.clone(), true))),
+                None,
+                "{phase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_instance_with_no_status_yet_is_not_reported() {
+        assert_eq!(outcome_for(None), None);
+    }
+
+    #[test]
+    fn the_deployment_id_is_recovered_from_the_name() {
+        let id = uuid::Uuid::new_v4();
+
+        assert_eq!(
+            deployment_id_of(Some(&format!("deployment-{id}"))),
+            Some(id)
+        );
+    }
+
+    /// A cluster can hold `IdentityInstance` resources nobody here created --
+    /// the local tooling installs one as an example. Reporting on those would
+    /// send the control plane an id it has never seen.
+    #[test]
+    fn an_instance_this_data_plane_did_not_create_is_ignored() {
+        assert_eq!(deployment_id_of(Some("cloud-iam-ferriskey")), None);
+        assert_eq!(deployment_id_of(Some("deployment-not-a-uuid")), None);
+        assert_eq!(deployment_id_of(None), None);
+    }
+}

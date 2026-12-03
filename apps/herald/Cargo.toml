@@ -1,0 +1,16 @@
+[package]
+name = "herald"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+
+[dependencies]
+# The provider rustls uses, chosen rather than guessed. See `main.rs`.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+herald-core = { path = "../../libs/herald-core" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.5.60", features = ["env", "derive"] }
+dotenvy = "0.15.7"
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "signal"] }
+tonic = "0.14.6"
