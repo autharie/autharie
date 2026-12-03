@@ -10,6 +10,8 @@ use crate::domain::error::GenesisError;
 
 const DEFAULT_PAGE: u32 = 1;
 const DEFAULT_LIMIT: u32 = 25;
+const MAX_EMAIL: usize = 254;
+const MAX_NAME: usize = 100;
 const KEY_TYPE: &str = "RSA";
 const KEY_ALGORITHM: &str = "RSA-OAEP-256";
 
@@ -27,10 +29,68 @@ enum Operation {
     },
     #[serde(rename = "applications.get")]
     Get { id: Uuid },
+    #[serde(rename = "users.list")]
+    ListUsers {
+        #[serde(default = "first_page")]
+        page: u32,
+        #[serde(default = "default_limit")]
+        limit: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        search: Option<String>,
+    },
+    #[serde(rename = "users.get")]
+    GetUser { id: Uuid },
+    #[serde(rename = "users.create")]
+    CreateUser {
+        email: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        firstname: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lastname: Option<String>,
+    },
+    #[serde(rename = "users.set_enabled")]
+    SetUserEnabled { id: Uuid, enabled: bool },
+    #[serde(rename = "users.reset_password")]
+    ResetUserPassword { id: Uuid },
+    #[serde(rename = "users.unlock")]
+    UnlockUser { id: Uuid },
+    #[serde(rename = "users.revoke_sessions")]
+    RevokeUserSessions { id: Uuid },
+    #[serde(rename = "users.delete")]
+    DeleteUser { id: Uuid },
     #[serde(rename = "admin_access.issue")]
     IssueAdminAccess,
     #[serde(rename = "admin_user.issue")]
     IssueAdminUser { email: String },
+}
+
+impl Operation {
+    fn validate(&self) -> Result<(), GenesisError> {
+        let Self::CreateUser {
+            email,
+            username,
+            firstname,
+            lastname,
+        } = self
+        else {
+            return Ok(());
+        };
+        let email_ok = email.len() <= MAX_EMAIL && email.matches('@').count() == 1;
+        let username_ok = username
+            .as_deref()
+            .is_none_or(|name| (1..=MAX_NAME).contains(&name.chars().count()));
+        let names_ok = [firstname, lastname]
+            .into_iter()
+            .flatten()
+            .all(|name| name.chars().count() <= MAX_NAME);
+        if email_ok && username_ok && names_ok {
+            Ok(())
+        } else {
+            Err(invalid("the user parameters are out of bounds"))
+        }
+    }
 }
 
 fn first_page() -> u32 {
@@ -91,7 +151,9 @@ pub struct IamRequestPayloadV1 {
 
 impl IamRequestPayloadV1 {
     pub fn from_value(payload: &Value) -> Result<Self, GenesisError> {
-        let raw = RawIamRequest::deserialize(payload).map_err(invalid)?;
+        let raw = RawIamRequest::deserialize(payload)
+            .map_err(|_| invalid("the request is not a valid IAM request"))?;
+        raw.operation.validate()?;
 
         if !is_secret_key(&raw.realm) {
             return Err(invalid("realm must be a non-empty plain name"));
@@ -150,6 +212,17 @@ mod tests {
 
     fn parse(value: &Value) -> Result<IamRequestPayloadV1, GenesisError> {
         IamRequestPayloadV1::from_value(value)
+    }
+
+    #[test]
+    fn a_users_list_request_keeps_its_defaults() {
+        let parsed = parse(&payload(json!({ "type": "users.list" }))).expect("valid");
+
+        let operation: Value = serde_json::from_str(&parsed.entry.operation).expect("json");
+        assert_eq!(
+            operation,
+            json!({ "type": "users.list", "page": 1, "limit": 25 })
+        );
     }
 
     #[test]
@@ -243,7 +316,6 @@ mod tests {
     fn what_is_not_a_named_operation_is_refused() {
         for operation in [
             json!({ "type": "applications.delete", "id": APP }),
-            json!({ "type": "users.list" }),
             json!({ "type": "applications.get" }),
             json!({ "type": "applications.get", "id": "../../admin" }),
             json!({ "path": "/realms/master/clients" }),
@@ -285,6 +357,92 @@ mod tests {
             let mut bad = list();
             bad[field] = value.clone();
             assert!(parse(&bad).is_err(), "{field}={value}");
+        }
+    }
+
+    const USER: &str = "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a33";
+
+    fn stored(operation: Value) -> Value {
+        let parsed = parse(&payload(operation)).expect("valid");
+        serde_json::from_str(&parsed.entry.operation).unwrap()
+    }
+
+    #[test]
+    fn every_user_operation_carries_exactly_its_parameters() {
+        for operation in [
+            json!({ "type": "users.get", "id": USER }),
+            json!({ "type": "users.set_enabled", "id": USER, "enabled": false }),
+            json!({ "type": "users.reset_password", "id": USER }),
+            json!({ "type": "users.unlock", "id": USER }),
+            json!({ "type": "users.revoke_sessions", "id": USER }),
+            json!({ "type": "users.delete", "id": USER }),
+            json!({ "type": "users.create", "email": "a@acme.test" }),
+            json!({
+                "type": "users.create", "email": "a@acme.test", "username": "alice",
+                "firstname": "Alice", "lastname": "Doe"
+            }),
+        ] {
+            assert_eq!(stored(operation.clone()), operation);
+        }
+    }
+
+    #[test]
+    fn user_operations_out_of_bounds_or_malformed_are_refused() {
+        let long = "x".repeat(101);
+        let long_email = format!("{}@acme.test", "x".repeat(250));
+        for operation in [
+            json!({ "type": "users.get" }),
+            json!({ "type": "users.get", "id": "../../admin" }),
+            json!({ "type": "users.delete", "id": "nope" }),
+            json!({ "type": "users.set_enabled", "id": USER }),
+            json!({ "type": "users.set_enabled", "id": USER, "enabled": "yes" }),
+            json!({ "type": "users.create" }),
+            json!({ "type": "users.create", "email": "" }),
+            json!({ "type": "users.create", "email": "no-at" }),
+            json!({ "type": "users.create", "email": "a@b@c" }),
+            json!({ "type": "users.create", "email": long_email }),
+            json!({ "type": "users.create", "email": "a@b", "username": "" }),
+            json!({ "type": "users.create", "email": "a@b", "username": long }),
+            json!({ "type": "users.create", "email": "a@b", "firstname": long }),
+            json!({ "type": "users.create", "email": "a@b", "lastname": long }),
+            json!({ "type": "users.purge", "id": USER }),
+        ] {
+            assert!(
+                matches!(
+                    parse(&payload(operation.clone())),
+                    Err(GenesisError::InvalidPayload { .. })
+                ),
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_parameters_never_reach_a_log_line_or_an_error() {
+        let parsed = parse(&payload(json!({
+            "type": "users.create", "email": "secret.mail@acme.test", "username": "secretname",
+            "firstname": "Secretfirst", "lastname": "Secretlast"
+        })))
+        .expect("valid");
+        let shown = format!("{parsed:?}");
+        for needle in ["secret", "Secret"] {
+            assert!(!shown.contains(needle));
+        }
+
+        let by_id = parse(&payload(json!({ "type": "users.get", "id": USER }))).expect("valid");
+        assert!(!format!("{by_id:?}").contains(USER));
+
+        for operation in [
+            json!({ "type": "users.get", "id": "secretid" }),
+            json!({ "type": "users.create", "email": "secret-no-at" }),
+            json!({ "type": "users.create", "email": "a@b", "username": "", "firstname": "Secretfirst" }),
+            json!({ "type": "users.set_enabled", "id": USER, "enabled": "secretflag" }),
+        ] {
+            let error = format!("{:?} {}", parse(&payload(operation.clone())), {
+                parse(&payload(operation)).unwrap_err()
+            });
+            assert!(!error.contains("ecret"), "{error}");
+            assert!(!error.contains(USER), "{error}");
         }
     }
 

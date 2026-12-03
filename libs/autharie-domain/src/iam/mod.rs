@@ -17,7 +17,8 @@ mod service_tests;
 pub use entities::{IamFetch, IamInput, IamOutcome, IamRealm, IamRequest, IamState, IamVerdict};
 pub use envelope::{Envelope, MAX_ENVELOPE_BYTES};
 pub use operation::{
-    IamAccess, IamOperation, IamOperationKind, MAX_PAGE_SIZE, Page, PageSize, SearchTerm,
+    Email, IamAccess, IamOperation, IamOperationKind, MAX_PAGE_SIZE, Page, PageSize, PersonName,
+    SearchTerm, UserId, Username,
 };
 pub use payload::{AskedOperation, IamActionPayload};
 
@@ -117,6 +118,26 @@ mod tests {
             redacted.payload.data,
             json!({ "realm": "master", "operation": { "type": "applications.list" } })
         );
+    }
+
+    #[test]
+    fn redaction_drops_every_personal_parameter_of_the_user_operations() {
+        for operation in [
+            json!({ "type": "users.create", "email": "a@b.test", "username": "u", "firstname": "F", "lastname": "L" }),
+            json!({ "type": "users.set_enabled", "id": Uuid::nil(), "enabled": true }),
+            json!({ "type": "users.delete", "id": Uuid::nil() }),
+        ] {
+            let kind = operation["type"].clone();
+            let redacted = redacted(action(
+                IAM_ACTION_TYPE,
+                json!({ "realm": "master", "operation": operation }),
+            ));
+
+            assert_eq!(
+                redacted.payload.data,
+                json!({ "realm": "master", "operation": { "type": kind } })
+            );
+        }
     }
 
     #[test]

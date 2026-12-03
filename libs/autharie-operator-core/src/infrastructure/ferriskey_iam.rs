@@ -9,7 +9,7 @@ use autharie_crds::v1alpha::identity_instance::IdentityInstance;
 use crate::domain::agents::AgentsError;
 use crate::domain::iam::ports::FerriskeyIamPort;
 use crate::domain::iam::result::{
-    ApplicationDetail, ApplicationPage, ApplicationSummary, IamResult,
+    ApplicationDetail, ApplicationPage, ApplicationSummary, IamResult, UserPage, UserSummary,
 };
 use crate::domain::iam::{IamError, IamOperation, PageNumber, PageSize, SearchTerm};
 
@@ -17,6 +17,7 @@ use super::ferriskey_admin_access;
 use super::ferriskey_admin_user;
 use super::ferriskey_agents::{Caller, KubeFerriskeyAgents, segment, send, text};
 use super::ferriskey_clients::next_page;
+use super::ferriskey_users;
 use super::ferriskey_webhooks::ApiRequest;
 
 fn into_error(error: AgentsError) -> IamError {
@@ -52,6 +53,27 @@ pub fn list_request(
     })
 }
 
+pub fn users_request(
+    realm: &str,
+    page: PageNumber,
+    limit: PageSize,
+    search: Option<&SearchTerm>,
+) -> Result<ApiRequest, IamError> {
+    let request = ApiRequest::new(
+        Method::GET,
+        format!("/realms/{}/users", segment(realm).map_err(into_error)?),
+    )
+    .query("page", page.get())
+    .query("limit", limit.get())
+    .query("order_by", "created_at")
+    .query("order", "desc");
+
+    Ok(match search {
+        Some(term) => request.query("search", term.as_str()),
+        None => request,
+    })
+}
+
 pub fn get_request(realm: &str, id: Uuid) -> Result<ApiRequest, IamError> {
     Ok(ApiRequest::new(
         Method::GET,
@@ -63,11 +85,11 @@ pub fn get_request(realm: &str, id: Uuid) -> Result<ApiRequest, IamError> {
     ))
 }
 
-fn flag(value: &Value, key: &str) -> bool {
+pub(super) fn flag(value: &Value, key: &str) -> bool {
     value[key].as_bool().unwrap_or(false)
 }
 
-fn owned(value: &Value, key: &str) -> String {
+pub(super) fn owned(value: &Value, key: &str) -> String {
     text(value, key).unwrap_or_default().to_string()
 }
 
@@ -83,6 +105,31 @@ pub fn summary_of(value: &Value) -> Option<ApplicationSummary> {
         protocol: owned(value, "protocol"),
         registration_source: owned(value, "registration_source"),
         created_at: owned(value, "created_at"),
+    })
+}
+
+pub fn user_of(value: &Value) -> Option<UserSummary> {
+    Some(UserSummary {
+        id: text(value, "id")?.to_string(),
+        username: text(value, "username")?.to_string(),
+        email: owned(value, "email"),
+        firstname: owned(value, "firstname"),
+        lastname: owned(value, "lastname"),
+        enabled: flag(value, "enabled"),
+        email_verified: flag(value, "email_verified"),
+        created_at: owned(value, "created_at"),
+    })
+}
+
+pub fn users_page_of(body: &Value) -> Result<UserPage, IamError> {
+    let items = body["data"].as_array().ok_or_else(malformed)?;
+
+    Ok(UserPage {
+        items: items
+            .iter()
+            .map(|item| user_of(item).ok_or_else(malformed))
+            .collect::<Result<_, _>>()?,
+        next_page: next_page(body),
     })
 }
 
@@ -153,6 +200,15 @@ async fn run<C: Caller>(
                 .map(|detail| IamResult::Application(Box::new(detail)))
                 .ok_or_else(malformed)
         }
+        IamOperation::UsersList {
+            page,
+            limit,
+            search,
+        } => {
+            let request = users_request(realm, *page, *limit, search.as_ref())?;
+            let body = send(caller, request).await.map_err(into_error)?;
+            users_page_of(&body).map(IamResult::Users)
+        }
         IamOperation::AdminAccessIssue => ferriskey_admin_access::issue(caller, realm)
             .await
             .map(IamResult::AdminAccess)
@@ -163,6 +219,19 @@ async fn run<C: Caller>(
                 .map(IamResult::AdminUser)
                 .map_err(into_error)
         }
+        IamOperation::UsersGet { id } => ferriskey_users::get(caller, realm, *id).await,
+        IamOperation::UsersCreate { user } => ferriskey_users::create(caller, realm, user).await,
+        IamOperation::UsersSetEnabled { id, enabled } => {
+            ferriskey_users::set_enabled(caller, realm, *id, *enabled).await
+        }
+        IamOperation::UsersResetPassword { id } => {
+            ferriskey_users::reset_password(caller, realm, *id).await
+        }
+        IamOperation::UsersUnlock { id } => ferriskey_users::unlock(caller, realm, *id).await,
+        IamOperation::UsersRevokeSessions { id } => {
+            ferriskey_users::revoke_sessions(caller, realm, *id).await
+        }
+        IamOperation::UsersDelete { id } => ferriskey_users::delete(caller, realm, *id).await,
     }
 }
 
@@ -351,6 +420,72 @@ mod tests {
             line.contains("search=a%26b+c%3Dd") || line.contains("search=a%26b%20c%3Dd"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn a_users_list_asks_the_realm_users_newest_first_and_never_more_than_fifty() {
+        let operation = IamOperation::try_from(
+            json!({ "type": "users.list", "page": 2, "limit": 5000, "search": "ann" })
+                .to_string()
+                .as_str(),
+        )
+        .unwrap();
+        let IamOperation::UsersList {
+            page,
+            limit,
+            search,
+        } = operation
+        else {
+            panic!("a users list");
+        };
+
+        let request = users_request("acme", page, limit, search.as_ref()).unwrap();
+
+        assert_eq!(request.method, Method::GET);
+        assert_eq!(request.path, "/realms/acme/users");
+        assert_eq!(
+            request.query,
+            vec![
+                ("page", "2".to_string()),
+                ("limit", "50".to_string()),
+                ("order_by", "created_at".to_string()),
+                ("order", "desc".to_string()),
+                ("search", "ann".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_users_page_keeps_only_what_the_list_shows() {
+        let body = json!({
+            "data": [{
+                "id": "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a33",
+                "username": "ann",
+                "email": "ann@example.com",
+                "firstname": "Ann",
+                "lastname": null,
+                "enabled": true,
+                "email_verified": false,
+                "created_at": "2026-10-23T10:00:00Z",
+                "failed_login_attempts": 3,
+                "required_actions": ["UPDATE_PASSWORD"]
+            }],
+            "metadata": { "next_page": 3 }
+        });
+
+        let page = users_page_of(&body).unwrap();
+
+        assert_eq!(page.next_page, Some(3));
+        assert_eq!(page.items[0].username, "ann");
+        assert_eq!(page.items[0].lastname, "");
+        let wire = serde_json::to_string(&page).unwrap();
+        assert!(!wire.contains("failed_login_attempts"));
+        assert!(!wire.contains("UPDATE_PASSWORD"));
+    }
+
+    #[test]
+    fn a_user_without_an_id_is_refused() {
+        assert!(users_page_of(&json!({ "data": [{ "username": "ann" }] })).is_err());
     }
 
     #[test]

@@ -130,7 +130,11 @@ async fn every_operation_kind_can_be_stored() {
         for kind in IamOperationKind::ALL {
             let mut asked = request(deployment.id, now);
             asked.operation = kind;
-            assert!(repository.open(&asked, MAX).await?, "{}", kind.as_str());
+            assert!(
+                repository.open(&asked, IamOperationKind::ALL.len()).await?,
+                "{}",
+                kind.as_str()
+            );
             stored.push(repository.get(deployment.id, asked.id, now).await?);
         }
 
@@ -523,7 +527,20 @@ async fn publishing_or_failing_an_iam_action_drops_the_search_from_the_stored_pa
             json!({ "operation": { "type": "applications.get", "id": Uuid::nil() } }),
         );
         let other = leased(&deployment, "deployment.smtp", iam_payload());
-        for action in [&published, &failing, &get, &other] {
+        let created = leased(
+            &deployment,
+            IAM_ACTION_TYPE,
+            json!({ "operation": {
+                "type": "users.create", "email": "canary@acme.test", "username": "canary",
+                "firstname": "Can", "lastname": "Ary"
+            } }),
+        );
+        let disabled = leased(
+            &deployment,
+            IAM_ACTION_TYPE,
+            json!({ "operation": { "type": "users.set_enabled", "id": Uuid::nil(), "enabled": false } }),
+        );
+        for action in [&published, &failing, &get, &other, &created, &disabled] {
             actions.append(action.clone()).await?;
         }
 
@@ -547,6 +564,15 @@ async fn publishing_or_failing_an_iam_action_drops_the_search_from_the_stored_pa
             .await?;
         actions.ack_published(scope, get.id, Utc::now()).await?;
         actions.ack_published(scope, other.id, Utc::now()).await?;
+        actions.ack_published(scope, created.id, Utc::now()).await?;
+        actions
+            .ack_failed(
+                scope,
+                disabled.id,
+                ActionFailureReason::PublishFailed,
+                Utc::now(),
+            )
+            .await?;
         actions
             .ack_failed(
                 scope,
@@ -567,11 +593,14 @@ async fn publishing_or_failing_an_iam_action_drops_the_search_from_the_stored_pa
             read(failing.id).await?.expect("stored").payload.data,
             read(get.id).await?.expect("stored").payload.data,
             read(other.id).await?.expect("stored").payload.data,
+            read(created.id).await?.expect("stored").payload.data,
+            read(disabled.id).await?.expect("stored").payload.data,
         ))
     })
     .await;
 
-    let (before_ack, published, failed, get, untouched) = read.expect("the transaction");
+    let (before_ack, published, failed, get, untouched, created, disabled) =
+        read.expect("the transaction");
     assert_eq!(
         before_ack.expect("claimed")["operation"]["search"],
         "alice-canary"
@@ -580,6 +609,11 @@ async fn publishing_or_failing_an_iam_action_drops_the_search_from_the_stored_pa
     assert_eq!(failed, redacted_payload());
     assert_eq!(get, json!({ "operation": { "type": "applications.get" } }));
     assert_eq!(untouched["operation"]["search"], "alice-canary");
+    assert_eq!(created, json!({ "operation": { "type": "users.create" } }));
+    assert_eq!(
+        disabled,
+        json!({ "operation": { "type": "users.set_enabled" } })
+    );
 }
 
 fn leased(deployment: &Deployment, action_type: &str, data: Value) -> Action {

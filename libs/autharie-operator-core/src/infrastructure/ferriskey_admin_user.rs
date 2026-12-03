@@ -61,13 +61,18 @@ fn reset_password_request(
     })))
 }
 
-fn temporary_password() -> String {
+const SPECIAL_CHARACTERS: &[u8] = b"!@#$%^&*-_=+";
+
+pub(super) fn temporary_password() -> String {
     loop {
-        let password: String = OsRng
+        let mut password: Vec<char> = OsRng
             .sample_iter(&Alphanumeric)
             .take(PASSWORD_LENGTH)
             .map(char::from)
             .collect();
+        let at = OsRng.gen_range(0..password.len());
+        password[at] = char::from(SPECIAL_CHARACTERS[OsRng.gen_range(0..SPECIAL_CHARACTERS.len())]);
+        let password: String = password.into_iter().collect();
         if password.chars().any(|c| c.is_ascii_uppercase())
             && password.chars().any(|c| c.is_ascii_lowercase())
             && password.chars().any(|c| c.is_ascii_digit())
@@ -336,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn two_temporary_passwords_differ_and_mix_cases_and_digits() {
+    fn two_temporary_passwords_differ_and_mix_cases_digits_and_a_special_character() {
         let first = temporary_password();
         let second = temporary_password();
 
@@ -344,5 +349,6 @@ mod tests {
         assert!(first.chars().any(|c| c.is_ascii_uppercase()));
         assert!(first.chars().any(|c| c.is_ascii_lowercase()));
         assert!(first.chars().any(|c| c.is_ascii_digit()));
+        assert!(first.bytes().any(|b| SPECIAL_CHARACTERS.contains(&b)));
     }
 }

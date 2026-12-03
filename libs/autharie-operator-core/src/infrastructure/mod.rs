@@ -13,6 +13,7 @@ pub mod ferriskey_iam;
 pub mod ferriskey_portal_theme;
 pub mod ferriskey_smtp;
 pub mod ferriskey_theme;
+pub mod ferriskey_users;
 pub mod ferriskey_webhooks;
 pub mod identity_instance;
 pub mod identity_instance_backup;

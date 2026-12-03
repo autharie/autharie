@@ -13,6 +13,8 @@ pub const DEFAULT_PAGE_SIZE: u32 = 25;
 pub const MAX_RESULT_BYTES: usize = 512 * 1024;
 const MAX_SEARCH_CHARS: usize = 256;
 const MAX_EMAIL_CHARS: usize = 254;
+const MAX_USERNAME_CHARS: usize = 100;
+const MAX_NAME_CHARS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -121,6 +123,111 @@ impl fmt::Debug for AdminEmail {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct UserId(Uuid);
+
+impl UserId {
+    pub fn get(self) -> Uuid {
+        self.0
+    }
+}
+
+impl From<Uuid> for UserId {
+    fn from(id: Uuid) -> Self {
+        Self(id)
+    }
+}
+
+impl fmt::Debug for UserId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UserId(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct UserEmail(AdminEmail);
+
+impl UserEmail {
+    fn parse(raw: &str) -> Result<Self, IamError> {
+        let invalid = || IamError::rejected("the user needs a valid email");
+        let email = AdminEmail::parse(raw).map_err(|_| invalid())?;
+        if email.as_str().matches('@').count() != 1 {
+            return Err(invalid());
+        }
+        Ok(Self(email))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for UserEmail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UserEmail(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Username(String);
+
+impl Username {
+    fn parse(raw: &str) -> Result<Self, IamError> {
+        let name = raw.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_USERNAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(IamError::rejected("the username is not valid"));
+        }
+        Ok(Self(name.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Username {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Username(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PersonName(String);
+
+impl PersonName {
+    fn parse(raw: &str) -> Result<Option<Self>, IamError> {
+        let name = raw.trim();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+            return Err(IamError::rejected("the name is not valid"));
+        }
+        Ok(Some(Self(name.to_string())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PersonName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PersonName(<redacted>)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewUser {
+    pub email: UserEmail,
+    pub username: Option<Username>,
+    pub firstname: Option<PersonName>,
+    pub lastname: Option<PersonName>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
@@ -131,9 +238,36 @@ pub enum IamOperation {
     ApplicationsGet {
         id: Uuid,
     },
+    UsersList {
+        page: PageNumber,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+    },
     AdminAccessIssue,
     AdminUserIssue {
         email: AdminEmail,
+    },
+    UsersGet {
+        id: UserId,
+    },
+    UsersCreate {
+        user: NewUser,
+    },
+    UsersSetEnabled {
+        id: UserId,
+        enabled: bool,
+    },
+    UsersResetPassword {
+        id: UserId,
+    },
+    UsersUnlock {
+        id: UserId,
+    },
+    UsersRevokeSessions {
+        id: UserId,
+    },
+    UsersDelete {
+        id: UserId,
     },
 }
 
@@ -151,10 +285,46 @@ enum RawOperation {
     },
     #[serde(rename = "applications.get")]
     Get { id: Uuid },
+    #[serde(rename = "users.list")]
+    UsersList {
+        #[serde(default = "first_page")]
+        page: u32,
+        #[serde(default = "default_page_size")]
+        limit: u32,
+        #[serde(default)]
+        search: Option<String>,
+    },
     #[serde(rename = "admin_access.issue")]
     AdminAccessIssue,
     #[serde(rename = "admin_user.issue")]
     AdminUserIssue { email: String },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum RawUserOperation {
+    #[serde(rename = "users.get")]
+    Get { id: Uuid },
+    #[serde(rename = "users.create")]
+    Create {
+        email: String,
+        #[serde(default)]
+        username: Option<String>,
+        #[serde(default)]
+        firstname: Option<String>,
+        #[serde(default)]
+        lastname: Option<String>,
+    },
+    #[serde(rename = "users.set_enabled")]
+    SetEnabled { id: Uuid, enabled: bool },
+    #[serde(rename = "users.reset_password")]
+    ResetPassword { id: Uuid },
+    #[serde(rename = "users.unlock")]
+    Unlock { id: Uuid },
+    #[serde(rename = "users.revoke_sessions")]
+    RevokeSessions { id: Uuid },
+    #[serde(rename = "users.delete")]
+    Delete { id: Uuid },
 }
 
 fn first_page() -> u32 {
@@ -165,10 +335,55 @@ fn default_page_size() -> u32 {
     DEFAULT_PAGE_SIZE
 }
 
+impl RawUserOperation {
+    fn into_operation(self) -> Result<IamOperation, IamError> {
+        Ok(match self {
+            RawUserOperation::Get { id } => IamOperation::UsersGet { id: UserId(id) },
+            RawUserOperation::Create {
+                email,
+                username,
+                firstname,
+                lastname,
+            } => IamOperation::UsersCreate {
+                user: NewUser {
+                    email: UserEmail::parse(&email)?,
+                    username: username.as_deref().map(Username::parse).transpose()?,
+                    firstname: firstname
+                        .as_deref()
+                        .map(PersonName::parse)
+                        .transpose()?
+                        .flatten(),
+                    lastname: lastname
+                        .as_deref()
+                        .map(PersonName::parse)
+                        .transpose()?
+                        .flatten(),
+                },
+            },
+            RawUserOperation::SetEnabled { id, enabled } => IamOperation::UsersSetEnabled {
+                id: UserId(id),
+                enabled,
+            },
+            RawUserOperation::ResetPassword { id } => {
+                IamOperation::UsersResetPassword { id: UserId(id) }
+            }
+            RawUserOperation::Unlock { id } => IamOperation::UsersUnlock { id: UserId(id) },
+            RawUserOperation::RevokeSessions { id } => {
+                IamOperation::UsersRevokeSessions { id: UserId(id) }
+            }
+            RawUserOperation::Delete { id } => IamOperation::UsersDelete { id: UserId(id) },
+        })
+    }
+}
+
 impl TryFrom<&str> for IamOperation {
     type Error = IamError;
 
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
+        if let Ok(user) = serde_json::from_str::<RawUserOperation>(raw) {
+            return user.into_operation();
+        }
+
         let parsed: RawOperation = serde_json::from_str(raw).map_err(|_| {
             IamError::rejected("the request names an operation that does not exist")
         })?;
@@ -188,6 +403,19 @@ impl TryFrom<&str> for IamOperation {
                     .flatten(),
             },
             RawOperation::Get { id } => Self::ApplicationsGet { id },
+            RawOperation::UsersList {
+                page,
+                limit,
+                search,
+            } => Self::UsersList {
+                page: PageNumber::clamped(page),
+                limit: PageSize::clamped(limit),
+                search: search
+                    .as_deref()
+                    .map(SearchTerm::parse)
+                    .transpose()?
+                    .flatten(),
+            },
             RawOperation::AdminAccessIssue => Self::AdminAccessIssue,
             RawOperation::AdminUserIssue { email } => Self::AdminUserIssue {
                 email: AdminEmail::parse(&email)?,
@@ -358,7 +586,8 @@ mod tests {
     fn only_the_named_operations_exist() {
         for raw in [
             r#"{"type":"applications.delete","id":"x"}"#,
-            r#"{"type":"users.list"}"#,
+            r#"{"type":"users.purge","id":"x"}"#,
+            r#"{"type":"users.delete"}"#,
             r#"{"type":"applications.get","id":"../../admin"}"#,
             r#"{"type":"applications.get"}"#,
             r#"{"path":"/realms/master/clients"}"#,
@@ -369,6 +598,106 @@ mod tests {
                 matches!(IamOperation::try_from(raw), Err(IamError::Rejected { .. })),
                 "{raw}"
             );
+        }
+    }
+
+    fn user_operation(value: serde_json::Value) -> Result<IamOperation, IamError> {
+        IamOperation::try_from(value.to_string().as_str())
+    }
+
+    #[test]
+    fn every_user_operation_with_an_id_parses() {
+        for name in [
+            "users.get",
+            "users.reset_password",
+            "users.unlock",
+            "users.revoke_sessions",
+            "users.delete",
+        ] {
+            let operation = user_operation(serde_json::json!({ "type": name, "id": ID }));
+            assert!(operation.is_ok(), "{name}");
+        }
+        assert_eq!(
+            user_operation(
+                serde_json::json!({ "type": "users.set_enabled", "id": ID, "enabled": false })
+            )
+            .unwrap(),
+            IamOperation::UsersSetEnabled {
+                id: UserId(Uuid::parse_str(ID).unwrap()),
+                enabled: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_user_operation_refuses_unknown_fields_a_bad_id_and_a_missing_parameter() {
+        for value in [
+            serde_json::json!({ "type": "users.get", "id": ID, "extra": 1 }),
+            serde_json::json!({ "type": "users.delete", "id": "../x" }),
+            serde_json::json!({ "type": "users.unlock" }),
+            serde_json::json!({ "type": "users.set_enabled", "id": ID }),
+            serde_json::json!({ "type": "users.set_enabled", "id": ID, "enabled": "yes" }),
+            serde_json::json!({ "type": "users.create" }),
+            serde_json::json!({ "type": "users.create", "email": "a@b.test", "password": "x" }),
+        ] {
+            assert!(
+                matches!(
+                    user_operation(value.clone()),
+                    Err(IamError::Rejected { .. })
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_created_user_keeps_a_valid_email_and_bounded_names() {
+        let IamOperation::UsersCreate { user } = user_operation(serde_json::json!({
+            "type": "users.create",
+            "email": " ann@acme.test ",
+            "firstname": " Ann ",
+            "lastname": "  "
+        }))
+        .unwrap() else {
+            panic!("a create");
+        };
+
+        assert_eq!(user.email.as_str(), "ann@acme.test");
+        assert_eq!(user.username, None);
+        assert_eq!(user.firstname.as_ref().map(PersonName::as_str), Some("Ann"));
+        assert_eq!(user.lastname, None);
+
+        let long = "a".repeat(101);
+        for value in [
+            serde_json::json!({ "type": "users.create", "email": "" }),
+            serde_json::json!({ "type": "users.create", "email": "no-at" }),
+            serde_json::json!({ "type": "users.create", "email": "a@b@c.test" }),
+            serde_json::json!({ "type": "users.create", "email": format!("{}@b.test", "a".repeat(250)) }),
+            serde_json::json!({ "type": "users.create", "email": "a@b.test", "username": "" }),
+            serde_json::json!({ "type": "users.create", "email": "a@b.test", "username": long }),
+            serde_json::json!({ "type": "users.create", "email": "a@b.test", "firstname": long }),
+            serde_json::json!({ "type": "users.create", "email": "a@b.test", "lastname": long }),
+        ] {
+            assert!(user_operation(value.clone()).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn user_parameters_never_reach_a_log_line() {
+        let create = user_operation(serde_json::json!({
+            "type": "users.create",
+            "email": "ann.secret@acme.test",
+            "username": "annsecret",
+            "firstname": "Annfirst",
+            "lastname": "Annlast"
+        }))
+        .unwrap();
+        let get = user_operation(serde_json::json!({ "type": "users.get", "id": ID })).unwrap();
+
+        let shown = format!("{create:?} {get:?}");
+
+        for secret in ["secret", "Annfirst", "Annlast", ID] {
+            assert!(!shown.contains(secret), "{secret}");
         }
     }
 

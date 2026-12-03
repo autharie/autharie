@@ -18,6 +18,35 @@ enum OperationPayload<'a> {
     },
     #[serde(rename = "applications.get")]
     ApplicationsGet { id: Uuid },
+    #[serde(rename = "users.list")]
+    UsersList {
+        page: u32,
+        limit: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search: Option<&'a str>,
+    },
+    #[serde(rename = "users.get")]
+    UsersGet { id: Uuid },
+    #[serde(rename = "users.create")]
+    UsersCreate {
+        email: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        username: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        firstname: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lastname: Option<&'a str>,
+    },
+    #[serde(rename = "users.set_enabled")]
+    UsersSetEnabled { id: Uuid, enabled: bool },
+    #[serde(rename = "users.reset_password")]
+    UsersResetPassword { id: Uuid },
+    #[serde(rename = "users.unlock")]
+    UsersUnlock { id: Uuid },
+    #[serde(rename = "users.revoke_sessions")]
+    UsersRevokeSessions { id: Uuid },
+    #[serde(rename = "users.delete")]
+    UsersDelete { id: Uuid },
     #[serde(rename = "admin_access.issue")]
     AdminAccessIssue,
     #[serde(rename = "admin_user.issue")]
@@ -48,6 +77,37 @@ impl<'a> OperationPayload<'a> {
                 search: search.as_ref().map(|term| term.as_str()),
             },
             IamOperation::ApplicationsGet { id } => Self::ApplicationsGet { id: *id },
+            IamOperation::UsersList {
+                page,
+                limit,
+                search,
+            } => Self::UsersList {
+                page: page.value(),
+                limit: limit.value(),
+                search: search.as_ref().map(|term| term.as_str()),
+            },
+            IamOperation::UsersGet { id } => Self::UsersGet { id: id.value() },
+            IamOperation::UsersCreate {
+                email,
+                username,
+                firstname,
+                lastname,
+            } => Self::UsersCreate {
+                email: email.as_str(),
+                username: username.as_ref().map(|value| value.as_str()),
+                firstname: firstname.as_ref().map(|value| value.as_str()),
+                lastname: lastname.as_ref().map(|value| value.as_str()),
+            },
+            IamOperation::UsersSetEnabled { id, enabled } => Self::UsersSetEnabled {
+                id: id.value(),
+                enabled: *enabled,
+            },
+            IamOperation::UsersResetPassword { id } => Self::UsersResetPassword { id: id.value() },
+            IamOperation::UsersUnlock { id } => Self::UsersUnlock { id: id.value() },
+            IamOperation::UsersRevokeSessions { id } => {
+                Self::UsersRevokeSessions { id: id.value() }
+            }
+            IamOperation::UsersDelete { id } => Self::UsersDelete { id: id.value() },
             IamOperation::AdminAccessIssue => Self::AdminAccessIssue,
             IamOperation::AdminUserIssue => Self::AdminUserIssue {
                 email: requester
@@ -188,6 +248,16 @@ mod tests {
     }
 
     #[test]
+    fn a_users_list_carries_its_page_and_search() {
+        let operation = IamOperation::users_list(Some(2), Some(10), Some("ann")).unwrap();
+
+        assert_eq!(
+            payload(&operation)["operation"],
+            json!({ "type": "users.list", "page": 2, "limit": 10, "search": "ann" })
+        );
+    }
+
+    #[test]
     fn a_get_carries_the_id_alone() {
         let id = Uuid::from_u128(5);
 
@@ -195,6 +265,57 @@ mod tests {
             payload(&IamOperation::ApplicationsGet { id })["operation"],
             json!({ "type": "applications.get", "id": id })
         );
+    }
+
+    #[test]
+    fn each_user_operation_carries_exactly_its_parameters() {
+        use super::super::operation::UserId;
+
+        let id = Uuid::from_u128(5);
+        let user = UserId::parse(id);
+        let full =
+            IamOperation::users_create("a@b.test", Some("al"), Some("Al"), Some("Ice")).unwrap();
+        let minimal = IamOperation::users_create("a@b.test", None, Some(" "), None).unwrap();
+
+        for (operation, expected) in [
+            (
+                IamOperation::UsersGet { id: user },
+                json!({ "type": "users.get", "id": id }),
+            ),
+            (
+                full,
+                json!({ "type": "users.create", "email": "a@b.test", "username": "al", "firstname": "Al", "lastname": "Ice" }),
+            ),
+            (
+                minimal,
+                json!({ "type": "users.create", "email": "a@b.test" }),
+            ),
+            (
+                IamOperation::UsersSetEnabled {
+                    id: user,
+                    enabled: false,
+                },
+                json!({ "type": "users.set_enabled", "id": id, "enabled": false }),
+            ),
+            (
+                IamOperation::UsersResetPassword { id: user },
+                json!({ "type": "users.reset_password", "id": id }),
+            ),
+            (
+                IamOperation::UsersUnlock { id: user },
+                json!({ "type": "users.unlock", "id": id }),
+            ),
+            (
+                IamOperation::UsersRevokeSessions { id: user },
+                json!({ "type": "users.revoke_sessions", "id": id }),
+            ),
+            (
+                IamOperation::UsersDelete { id: user },
+                json!({ "type": "users.delete", "id": id }),
+            ),
+        ] {
+            assert_eq!(payload(&operation)["operation"], expected);
+        }
     }
 
     #[test]

@@ -42,6 +42,35 @@ pub struct ApplicationPage {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct UserSummary {
+    pub id: String,
+    pub username: String,
+    pub email: String,
+    pub firstname: String,
+    pub lastname: String,
+    pub enabled: bool,
+    pub email_verified: bool,
+    pub created_at: String,
+}
+
+impl fmt::Debug for UserSummary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserSummary")
+            .field("id", &self.id)
+            .field("identity", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UserPage {
+    pub items: Vec<UserSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct AdminAccess {
     pub client_id: String,
     pub client_secret: String,
@@ -73,13 +102,121 @@ impl fmt::Debug for AdminUser {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct UserSession {
+    pub id: String,
+    pub ip_address: String,
+    pub user_agent: String,
+    pub created_at: String,
+    pub last_seen_at: String,
+}
+
+impl fmt::Debug for UserSession {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UserSession(<redacted>)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UserDetail {
+    #[serde(flatten)]
+    pub summary: UserSummary,
+    pub required_actions: Vec<String>,
+    pub sessions: Vec<UserSession>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct UserCreated {
+    pub id: String,
+    pub username: String,
+    pub temporary_password: String,
+}
+
+impl fmt::Debug for UserCreated {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserCreated")
+            .field("id", &"<redacted>")
+            .field("username", &"<redacted>")
+            .field("temporary_password", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct UserEnabled {
+    pub id: String,
+    pub enabled: bool,
+}
+
+impl fmt::Debug for UserEnabled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserEnabled")
+            .field("id", &"<redacted>")
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct UserPasswordReset {
+    pub id: String,
+    pub temporary_password: String,
+}
+
+impl fmt::Debug for UserPasswordReset {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserPasswordReset")
+            .field("id", &"<redacted>")
+            .field("temporary_password", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct UserRef {
+    pub id: String,
+}
+
+impl fmt::Debug for UserRef {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UserRef(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct UserSessionsRevoked {
+    pub id: String,
+    pub revoked: u32,
+}
+
+impl fmt::Debug for UserSessionsRevoked {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserSessionsRevoked")
+            .field("id", &"<redacted>")
+            .field("revoked", &self.revoked)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum IamResult {
     Applications(ApplicationPage),
     Application(Box<ApplicationDetail>),
+    Users(UserPage),
     AdminAccess(AdminAccess),
     AdminUser(AdminUser),
+    UserDetail(Box<UserDetail>),
+    UserCreated(UserCreated),
+    UserEnabled(UserEnabled),
+    UserPasswordReset(UserPasswordReset),
+    UserUnlocked(UserRef),
+    UserSessionsRevoked(UserSessionsRevoked),
+    UserDeleted(UserRef),
 }
 
 impl IamResult {
@@ -270,5 +407,105 @@ mod tests {
             let text = String::from_utf8(result.to_json().unwrap()).unwrap();
             assert!(!text.contains("secret"), "{text}");
         }
+    }
+
+    #[test]
+    fn the_user_results_serialise_to_the_frozen_json() {
+        let detail = IamResult::UserDetail(Box::new(UserDetail {
+            summary: UserSummary {
+                id: "u1".to_string(),
+                username: "ann".to_string(),
+                email: "ann@acme.test".to_string(),
+                firstname: String::new(),
+                lastname: String::new(),
+                enabled: true,
+                email_verified: false,
+                created_at: "t".to_string(),
+            },
+            required_actions: vec!["UPDATE_PASSWORD".to_string()],
+            sessions: vec![UserSession {
+                id: "s1".to_string(),
+                ip_address: "1.2.3.4".to_string(),
+                user_agent: String::new(),
+                created_at: "t".to_string(),
+                last_seen_at: "t".to_string(),
+            }],
+        }));
+        let to_value = |result: &IamResult| {
+            serde_json::from_slice::<Value>(&result.to_json().unwrap()).unwrap()
+        };
+
+        assert_eq!(
+            to_value(&detail),
+            json!({
+                "id": "u1", "username": "ann", "email": "ann@acme.test",
+                "firstname": "", "lastname": "", "enabled": true,
+                "email_verified": false, "created_at": "t",
+                "required_actions": ["UPDATE_PASSWORD"],
+                "sessions": [{
+                    "id": "s1", "ip_address": "1.2.3.4", "user_agent": "",
+                    "created_at": "t", "last_seen_at": "t"
+                }]
+            })
+        );
+        assert_eq!(
+            to_value(&IamResult::UserCreated(UserCreated {
+                id: "u1".to_string(),
+                username: "ann".to_string(),
+                temporary_password: "pw".to_string()
+            })),
+            json!({ "id": "u1", "username": "ann", "temporary_password": "pw" })
+        );
+        assert_eq!(
+            to_value(&IamResult::UserEnabled(UserEnabled {
+                id: "u1".to_string(),
+                enabled: false
+            })),
+            json!({ "id": "u1", "enabled": false })
+        );
+        assert_eq!(
+            to_value(&IamResult::UserPasswordReset(UserPasswordReset {
+                id: "u1".to_string(),
+                temporary_password: "pw".to_string()
+            })),
+            json!({ "id": "u1", "temporary_password": "pw" })
+        );
+        assert_eq!(
+            to_value(&IamResult::UserUnlocked(UserRef {
+                id: "u1".to_string()
+            })),
+            json!({ "id": "u1" })
+        );
+        assert_eq!(
+            to_value(&IamResult::UserDeleted(UserRef {
+                id: "u1".to_string()
+            })),
+            json!({ "id": "u1" })
+        );
+        assert_eq!(
+            to_value(&IamResult::UserSessionsRevoked(UserSessionsRevoked {
+                id: "u1".to_string(),
+                revoked: 3
+            })),
+            json!({ "id": "u1", "revoked": 3 })
+        );
+    }
+
+    #[test]
+    fn a_temporary_password_never_prints() {
+        let created = IamResult::UserCreated(UserCreated {
+            id: "u1".to_string(),
+            username: "ann".to_string(),
+            temporary_password: "temp-do-not-print".to_string(),
+        });
+        let reset = IamResult::UserPasswordReset(UserPasswordReset {
+            id: "u1".to_string(),
+            temporary_password: "temp-do-not-print".to_string(),
+        });
+
+        let shown = format!("{created:?} {reset:?} {created:#?}");
+
+        assert!(!shown.contains("temp-do-not-print"));
+        assert!(!shown.contains("ann"));
     }
 }
