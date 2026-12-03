@@ -1,7 +1,7 @@
-# Images are published by CI as ghcr.io/ferrislabs/autharie-<component>.
+# Images are published by CI as ghcr.io/autharie/autharie-<component>.
 image:
   registry: ghcr.io
-  repository: ferrislabs
+  repository: autharie
   # Empty means "use the chart's appVersion". Pin it for anything but a local
   # experiment: a control plane silently tracking :latest is one whose
   # version nobody can state.
