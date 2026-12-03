@@ -2,26 +2,20 @@
 resolver = "2"
 members = [
     "apps/control-plane",
-    "apps/operator",
-    "apps/ferriskey-mcp",
-    "apps/autharie-mcp",
-
-    "libs/autharie-core",
     "libs/autharie-api",
     "libs/autharie-auth",
-    "libs/autharie-permission",
-    "libs/autharie-operator-core",
-    "libs/autharie-crds",
-    "libs/autharie-iggy",
-    "libs/autharie-macros", "libs/herald-core", "libs/autharie-persistence",
-    "libs/autharie-s3",
-    "libs/autharie-transit", "libs/autharie-postgres", "libs/autharie-domain", "apps/aegis", "libs/aegis-core", "apps/genesis", "libs/genesis-core", "apps/herald",
-    "libs/autharie-ovh",
-    "libs/autharie-stripe",
-    "libs/autharie-scaleway",
-    "libs/autharie-e2e",
-    "apps/mcp-gateway",
+    "libs/autharie-core",
+    "libs/autharie-domain",
     "libs/autharie-egress",
+    "libs/autharie-macros",
+    "libs/autharie-ovh",
+    "libs/autharie-permission",
+    "libs/autharie-persistence",
+    "libs/autharie-postgres",
+    "libs/autharie-s3",
+    "libs/autharie-scaleway",
+    "libs/autharie-stripe",
+    "libs/autharie-transit",
 ]
 
 [workspace.package]

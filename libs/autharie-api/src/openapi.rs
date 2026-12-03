@@ -147,7 +147,7 @@ mod tests {
             });
 
         panic!(
-            "openapi.json is stale -- run ./scripts/generate-api-client.sh and commit the result\n\n{first_difference}"
+            "openapi.json is stale -- run ./scripts/dump-openapi.sh and commit the result\n\n{first_difference}"
         );
     }
 }

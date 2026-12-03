@@ -31,13 +31,6 @@ LICENSE
 .idea/
 .zed/
 
-# build outputs the image rebuilds itself
-apps/console/dist/
-
-# android client: not built by any image stage, and 121MB of gradle
-# caches would otherwise enter the context on every COPY . .
-apps/android/
-
 # local-only files
 .env
 .env.*

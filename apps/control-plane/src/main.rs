@@ -33,7 +33,7 @@ use tracing::{error, info};
 /// happens at startup as soon as the OVH credentials and the certificate
 /// source are configured, before the server listens.
 ///
-/// See `apps/operator/src/main.rs`, where this was found first.
+/// The operator, in the data plane repository, does the same.
 fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

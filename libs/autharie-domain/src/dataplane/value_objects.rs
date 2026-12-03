@@ -326,7 +326,7 @@ pub struct DeploymentResources {
 impl DeploymentResources {
     /// The size a deployment gets when the request does not ask for one.
     ///
-    /// These are the values `k8s/examples/identity-instance-ferriskey.yaml`
+    /// These are the values the data plane's `identity-instance-ferriskey.yaml` example
     /// already used, rather than a number invented here: 500m and 1Gi of
     /// memory for the database, on 1Gi of storage.
     pub const DEFAULT: Self = Self {

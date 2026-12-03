@@ -66,7 +66,7 @@ services:
       # FerrisKey puts the host a token was requested on into `iss`, and the
       # console and CLI reach it as localhost, not as ferriskey-api. The API
       # refuses any other issuer, so every spelling is listed. The last is the
-      # one scripts/demo.sh installs Herald with inside k3d.
+      # one a local data plane in k3d gives its Herald.
       AUTH_TOKEN_ISSUER: http://localhost:${FERRISKEY_API_PORT:-3334}/realms/autharie,http://host.k3d.internal:${FERRISKEY_API_PORT:-3334}/realms/autharie
       # Without this the CORS layer allows no origin at all, and the console
       # cannot call the API. It has been required since the origins became
@@ -216,41 +216,6 @@ services:
     depends_on:
       - ferriskey-api
 
-  # === Agents (MCP) ===
-  # Private: reached only through the gateway, which authenticates the caller,
-  # asks FerrisKey whether the call is allowed and exchanges the token first.
-  autharie-mcp:
-    build:
-      context: .
-      target: mcp
-    networks:
-      - autharie
-    environment:
-      AUTHARIE_MCP_API_URL: http://autharie:7777
-    depends_on:
-      - autharie
-
-  # The only door: http://localhost:${MCP_GATEWAY_PORT}/mcp. Its configuration
-  # holds the mcp-gateway client's secret, so it is written by
-  # scripts/bootstrap-ferriskey.sh (deploy/local/mcp-gateway.toml.tmpl is the
-  # shape). The directory is mounted, not the file: the gateway starts without
-  # it and loads it when it appears, and picks up every later change.
-  mcp-gateway:
-    build:
-      context: .
-      target: mcp-gateway
-    ports:
-      - "${MCP_GATEWAY_PORT:-9090}:8080"
-    networks:
-      - autharie
-    environment:
-      MCP_GATEWAY_CONFIG: /etc/mcp-gateway/mcp-gateway.toml
-      MCP_GATEWAY_RELOAD_SECS: "3"
-    volumes:
-      - ./deploy/local:/etc/mcp-gateway:ro
-    depends_on:
-      - autharie-mcp
-
   # === Key manager ===
   # Transit is the engine every key manager this platform talks to looks like:
   # wrap a small payload, unwrap it, generate a data key. Running the real
@@ -316,7 +281,7 @@ services:
       # unauthenticated GET with 403, which -f turns into a failure, and the
       # container sits unhealthy for ever while serving perfectly. The control
       # plane waits on this condition, so a check that can never pass is a
-      # `make demo` that never comes up.
+      # stack that never comes up.
       test:
         - CMD-SHELL
         - "curl -s -o /dev/null --max-time 3 http://localhost:9000"
@@ -387,54 +352,11 @@ services:
       start_period: 15s
       timeout: 5s
 
-  # === Iggy ===
-  # The message bus between Herald and Genesis. Same settings as the bundled
-  # broker in charts/autharie-dataplane/templates/iggy.yaml, where each is
-  # explained.
-  iggy:
-    image: apache/iggy:0.9.0
-    # io_uring, which Docker's default seccomp profile refuses.
-    security_opt:
-      - seccomp=unconfined
-    ports:
-      - "${IGGY_PORT:-8090}:8090"
-    environment:
-      IGGY_ROOT_USERNAME: autharie
-      IGGY_ROOT_PASSWORD: autharie
-      IGGY_PATH: /data
-      IGGY_TCP_ADDRESS: 0.0.0.0:8090
-      IGGY_NODE_ADVERTISED_ADDRESS: iggy
-      IGGY_HTTP_ENABLED: "false"
-      IGGY_QUIC_ENABLED: "false"
-      IGGY_WEBSOCKET_ENABLED: "false"
-      IGGY_SHARDING_CPU_ALLOCATION: "1"
-      IGGY_SHARDING_PIN_CORES: "false"
-      IGGY_MEMORY_POOL_ENABLED: "false"
-      IGGY_LOGGING_FILE_ENABLED: "false"
-    volumes:
-      - iggydata:/data
-    networks:
-      - autharie
-    healthcheck:
-      test:
-        - CMD
-        - iggy
-        - --username
-        - autharie
-        - --password
-        - autharie
-        - ping
-      interval: 10s
-      retries: 5
-      start_period: 10s
-      timeout: 5s
-
 networks:
   autharie:
     driver: bridge
 
 volumes:
   pgdata:
-  iggydata:
   rustfsdata:
   quickwitdata:

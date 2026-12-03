@@ -7,8 +7,6 @@
 Deploy, manage, and scale identity and access management instances with ease.
 
 [![Rust](https://img.shields.io/badge/rust-%23000000.svg?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![React](https://img.shields.io/badge/react-%2320232a.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB)](https://reactjs.org/)
-[![TypeScript](https://img.shields.io/badge/typescript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![PostgreSQL](https://img.shields.io/badge/postgres-%23316192.svg?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 
 [Features](#-features) • [Quick Start](#-quick-start) • [Architecture](#-architecture) • [Documentation](#-documentation) • [Contributing](#-contributing)
@@ -28,7 +26,6 @@ Autharie is a production-ready platform that simplifies the deployment and manag
 - **🔒 Enterprise-Ready** - Built-in multi-tenancy with organization and role management
 - **💾 Automatic Backups** - Never lose your identity data
 - **📈 Scalable Architecture** - From startups to enterprises
-- **🎨 Modern UI** - Beautiful, responsive interface built with React 19
 
 ![architecture](./images/architecture.png)
 
@@ -49,7 +46,7 @@ Autharie is a production-ready platform that simplifies the deployment and manag
 ### Developer Experience
 
 - **Clean Architecture** - Domain-Driven Design with Hexagonal Architecture
-- **Type Safety** - End-to-end type safety with Rust and TypeScript
+- **Type Safety** - End-to-end type safety with Rust
 - **Modern Stack** - Latest technologies and best practices
 - **API-First** - RESTful API with comprehensive documentation
 - **Extensible** - Plugin system for custom integrations
@@ -58,30 +55,30 @@ Autharie is a production-ready platform that simplifies the deployment and manag
 
 ## 🏗️ Architecture
 
-Autharie follows a modern monorepo architecture with clear separation of concerns:
+This repository is the control plane: the API that places deployments and
+administers organisations and the fleet. The other parts live in their own
+repositories: the web console in [autharie/console](https://github.com/autharie/console),
+and the data plane (operator, Herald, Genesis) separately.
 
 ```
 autharie/
 ├── apps/
-│   └── console/          # React 19 frontend application
-│       ├── src/
-│       │   ├── components/   # Reusable UI components
-│       │   ├── domain/       # Domain logic and services
-│       │   └── routes/       # TanStack Router pages
-│       └── package.json
-│
+│   └── control-plane/        # The control plane binary
 ├── libs/
-│   ├── autharie-core/      # Core domain library (Rust)
-│   │   ├── src/
-│   │   │   ├── domain/       # Business logic and entities
-│   │   │   └── infrastructure/ # PostgreSQL repositories
-│   │   ├── migrations/    # Database migrations
-│   │   └── Cargo.toml
-│   │
-│   └── autharie-api/       # API server (Rust)
-│       └── Cargo.toml
-│
-└── Cargo.toml            # Workspace configuration
+│   ├── autharie-api/         # HTTP API (axum) and its OpenAPI document
+│   ├── autharie-core/        # Application services, migrations
+│   ├── autharie-domain/      # Domain model
+│   ├── autharie-postgres/    # PostgreSQL repositories
+│   ├── autharie-s3/          # Object store adapter
+│   ├── autharie-transit/     # Key manager adapter
+│   ├── autharie-ovh/         # Cloud provider adapters
+│   ├── autharie-scaleway/
+│   ├── autharie-stripe/      # Billing adapter
+│   └── ...                   # auth, permission, egress, macros, persistence
+├── charts/
+│   └── autharie-control-plane/
+├── openapi.json              # The contract with the console
+└── Cargo.toml                # Workspace configuration
 ```
 
 ### Technology Stack
@@ -92,15 +89,6 @@ autharie/
 - **PostgreSQL** - Production-grade relational database
 - **Tokio** - Asynchronous runtime
 - **thiserror** - Ergonomic error handling
-
-#### Frontend
-- **React 19** - Latest React with concurrent features
-- **TypeScript** - Type-safe JavaScript
-- **TanStack Router** - Type-safe routing
-- **TanStack Query** - Powerful data synchronization
-- **Tailwind CSS v4** - Modern utility-first CSS
-- **shadcn/ui** - Beautiful, accessible components
-- **Radix UI** - Unstyled, accessible primitives
 
 ### Design Principles
 
@@ -117,8 +105,6 @@ autharie/
 ### Prerequisites
 
 - **Rust** 1.75+ ([install](https://rustup.rs/))
-- **Node.js** 20+ ([install](https://nodejs.org/))
-- **pnpm** 8+ (`npm install -g pnpm`)
 - **PostgreSQL** 15+ ([install](https://www.postgresql.org/download/))
 - **sqlx-cli** (`cargo install sqlx-cli --no-default-features --features postgres`)
 
@@ -153,20 +139,10 @@ cd ../..
 cargo run -p autharie-api
 ```
 
-4. **Start the frontend**
+4. **Start the console**
 
-```bash
-# Install dependencies
-cd apps/console
-pnpm install
-
-# Start development server
-pnpm dev
-```
-
-5. **Open your browser**
-
-Navigate to [http://localhost:5173](http://localhost:5173)
+The web console lives in its own repository:
+[autharie/console](https://github.com/autharie/console). Follow its README.
 
 ---
 
@@ -182,7 +158,6 @@ Navigate to [http://localhost:5173](http://localhost:5173)
 
 - [Claude Code Guide](./CLAUDE.md) - Development workflow and conventions
 - [API Documentation](#) - RESTful API reference (coming soon)
-- [Frontend Guide](#) - React application structure (coming soon)
 
 ### Key Concepts
 
@@ -238,12 +213,7 @@ cargo test --all-features
 ### Building for Production
 
 ```bash
-# Build backend
 cargo build --release
-
-# Build frontend
-cd apps/console
-pnpm build
 ```
 
 ### Code Quality
@@ -251,14 +221,9 @@ pnpm build
 ```bash
 # Format code
 cargo fmt
-cd apps/console && pnpm format
 
 # Lint code
 cargo clippy
-cd apps/console && pnpm lint
-
-# Type check
-cd apps/console && pnpm typecheck
 ```
 
 ---
@@ -311,7 +276,6 @@ We welcome contributions! Please see our contributing guidelines (coming soon).
 ### Code Style
 
 - **Rust**: Follow the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)
-- **TypeScript**: Use ESLint and Prettier configurations
 - **Commits**: Follow [Conventional Commits](https://www.conventionalcommits.org/)
 
 ---
@@ -327,7 +291,6 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 Built with:
 
 - [Rust](https://www.rust-lang.org/) - The Rust Programming Language
-- [React](https://react.dev/) - A JavaScript library for building user interfaces
 - [sqlx](https://github.com/launchbadge/sqlx) - The Rust SQL Toolkit
 - [TanStack](https://tanstack.com/) - High-quality open-source software for web developers
 - [Tailwind CSS](https://tailwindcss.com/) - A utility-first CSS framework

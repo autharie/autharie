@@ -43,7 +43,7 @@ variable "console_origin" {
     Expanded into the exact redirect URIs Ferriskey will match. It compares
     them as strings -- the `*` in a registered URI is stored and never
     interpreted -- so both the bare origin and the trailing slash the console
-    actually redirects to (see apps/console/src/lib/auth/user-manager.ts) are
+    actually redirects to (see src/lib/auth/user-manager.ts in autharie/console) are
     registered rather than relying on a wildcard that does nothing.
   DESC
   type        = string

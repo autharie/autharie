@@ -26,7 +26,7 @@ This is `features::resolve`, a pure function with unit tests.
 1. Add a variant to `Feature` in `libs/autharie-domain/src/features/mod.rs`.
 2. Give it a key in `as_str` and a sentence in `description`, and add it to `Feature::ALL` (and update the array length).
 3. Gate the behaviour in the application or domain layer, not in an HTTP handler: call `features::service::require_enabled(&repository, organisation_id, Feature::YourFeature)`. It returns `CoreError::FeatureNotEnabled`, which the API maps to `403` with code `E_FEATURE_NOT_ENABLED` and a message naming the feature.
-4. Add the variant to the `Feature` type in the console (regenerate the client with `scripts/generate-api-client.sh`) and gate the screen with `useFeature(organisationId, key)` from `apps/console/src/domain/features/hooks/use-feature.ts`.
+4. Refresh `openapi.json` with `make openapi`, then add the variant and gate the screen in the console (github.com/autharie/console).
 5. No migration is needed. Existing databases treat the new flag as off until someone sets it.
 6. Tests that exercise the gated behaviour must enable the flag for their organisation in their setup, for example by inserting a row in `organisation_feature_flags`.
 

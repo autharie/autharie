@@ -72,10 +72,20 @@ RUN \
     tar -xzf /tmp/helm.tar.gz -C /tmp "linux-${TARGETARCH}/helm" && \
     install -m 0755 "/tmp/linux-${TARGETARCH}/helm" /usr/local/bin/helm
 
+# The data plane chart the control plane installs into each new cluster. It
+# lives in its own repository and is published to ghcr on each of its
+# releases; this pin is the version of it this control plane ships, and the
+# one CI renders against the values the bootstrapper builds.
+ARG DATAPLANE_CHART_VERSION=0.0.1
+
+RUN helm pull oci://ghcr.io/ferrislabs/charts/autharie-dataplane \
+    --version "${DATAPLANE_CHART_VERSION}" \
+    --untar --untardir /usr/local/share/autharie/charts
+
 FROM runtime AS control-plane
 
 COPY --from=helm /usr/local/bin/helm /usr/local/bin/helm
-COPY charts/autharie-dataplane /usr/local/share/autharie/charts/autharie-dataplane
+COPY --from=helm /usr/local/share/autharie/charts/autharie-dataplane /usr/local/share/autharie/charts/autharie-dataplane
 COPY --from=builder /usr/local/src/autharie/target/release/autharie-control-plane /usr/local/bin/
 COPY --from=builder --chown=autharie:autharie /usr/local/src/autharie/libs/autharie-core/migrations /usr/local/src/autharie/migrations
 COPY --from=builder /usr/local/cargo/bin/sqlx /usr/local/bin/
@@ -85,75 +95,3 @@ ENV CUSTOMER_CLOUD_CHART=/usr/local/share/autharie/charts/autharie-dataplane
 EXPOSE 80
 
 ENTRYPOINT [ "autharie-control-plane" ]
-
-FROM runtime AS operator
-
-COPY --from=builder /usr/local/src/autharie/target/release/autharie-operator /usr/local/bin/
-
-EXPOSE 80
-
-ENTRYPOINT [ "autharie-operator" ]
-
-FROM runtime AS herald
-
-COPY --from=builder /usr/local/src/autharie/target/release/herald /usr/local/bin/
-
-ENTRYPOINT [ "herald" ]
-
-FROM runtime AS mcp-gateway
-
-COPY --from=builder /usr/local/src/autharie/target/release/mcp-gateway /usr/local/bin/
-
-EXPOSE 8080
-
-ENTRYPOINT [ "mcp-gateway" ]
-
-FROM runtime AS genesis
-
-COPY --from=builder /usr/local/src/autharie/target/release/genesis /usr/local/bin/
-
-ENTRYPOINT [ "genesis" ]
-
-FROM runtime AS ferriskey-mcp
-
-COPY --from=builder /usr/local/src/autharie/target/release/ferriskey-mcp /usr/local/bin/
-
-EXPOSE 8080
-
-ENTRYPOINT [ "ferriskey-mcp" ]
-
-FROM runtime AS mcp
-
-COPY --from=builder /usr/local/src/autharie/target/release/autharie-mcp /usr/local/bin/
-
-EXPOSE 8081
-
-ENTRYPOINT [ "autharie-mcp" ]
-
-FROM node:24.12-alpine AS console-build
-
-WORKDIR /usr/local/src/autharie
-
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
-
-RUN \
-    corepack enable && \
-    corepack prepare pnpm@9.15.0 --activate && \
-    apk --no-cache add dumb-init=1.2.5-r3
-
-COPY apps/console/package.json apps/console/pnpm-lock.yaml ./
-
-RUN pnpm install --frozen-lockfile
-
-COPY apps/console/ .
-
-RUN pnpm run build
-
-FROM nginx:1.28.0-alpine3.21-slim AS console
-
-COPY --from=console-build /usr/local/src/autharie/dist /usr/local/src/autharie
-COPY apps/console/nginx.conf /etc/nginx/conf.d/default.conf
-COPY apps/console/docker-entrypoint.sh /docker-entrypoint.d/docker-entrypoint.sh
-
-RUN chmod +x /docker-entrypoint.d/docker-entrypoint.sh

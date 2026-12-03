@@ -1,192 +1,22 @@
-# Running Autharie locally
+# Running the control plane locally
 
 ## The short version
 
 ```bash
-make demo
+docker compose --profile ferriskey up -d   # Postgres, FerrisKey, OpenBao, RustFS, Quickwit, the control plane
+make bootstrap-auth                        # the realm and its clients, in FerrisKey
 ```
 
-One command: the control plane in Compose, the realm in FerrisKey, a k3d
-cluster, a registered data plane, and the chart installed into it. It prints
-what to put in `apps/console/.env` and what to open. `make demo-down` removes
-all of it.
+The API answers on `localhost:7777`. Every step is idempotent: run it again
+after a failure rather than starting from a clean machine.
 
-Every step is idempotent — run it again after a failure rather than starting
-from a clean machine. The rest of this document is what it does, and how to do
-any one piece by hand when something goes wrong.
+The other parts run from their own repositories:
 
-## Free deployments
-
-A free deployment is a FerrisKey instance of its own whose database lives on
-the shared database cluster of the data plane. It needs nothing beyond the
-data plane `make demo` registers. `make demo` also:
-
-- Runs the control plane on a DNS zone of its own, `autharie.local`, with the
-  OVH credentials blanked. Your `.env` may carry a real zone and real OVH
-  credentials, and with both the control plane publishes public records; the
-  demo does not, unless asked.
-- Checks that pods resolve `host.k3d.internal` and puts the entry back in
-  CoreDNS if a Docker or OrbStack restart removed it
-  (`./scripts/local-cluster.sh host-entry` does that on its own), then
-  checks with a real request that the control plane is reachable from the
-  cluster.
-
-| variable | default | |
-|---|---|---|
-| `DEMO_ZONE` | `autharie.local` | zone deployments are served under. The mkcert certificate covers `*.autharie.local` only |
-| `DEMO_PUBLISH_DNS` | `0` | `1` keeps `OVH_ZONE` and the OVH credentials from `.env`, so records are published in the real zone |
-
-A FerrisKey deployment is built from the newest FerrisKey release marked
-available in the catalogue. On a fresh database the catalogue is empty, so
-there is nothing to deploy. To use a FerrisKey built locally, import its images into k3d, publish the release, mark it available,
-then create the deployment:
-
-```bash
-k3d image import ghcr.io/ferriskey/ferriskey-api:<v> \
-  ghcr.io/ferriskey/ferriskey-webapp:<v> --cluster autharie-local
-curl -X POST http://localhost:7777/releases/operator/ferriskey \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"version":"<v>","risk":"none"}'
-curl -X PUT http://localhost:7777/releases/operator/ferriskey/<v>/status \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"status":"available"}'
-```
-
-`$TOKEN` is a token of `autharie-operator-cli`. The script does not build
-FerrisKey.
-
-Then, in the console: create a deployment with the **Free** offer. To open it in
-a browser, make its hostname resolve:
-
-```bash
-sudo make local-hosts-apply
-```
-
-The deployment is served on `https://<name>.autharie.local:8444`.
-
-The console shows whether a deployment answers, and the control plane measures
-that by requesting it. Inside its container the hosts entry above resolves to
-the container itself, so `make demo` starts it with `REACHABILITY_PROBE_VIA`
-(`host.docker.internal:8444`, the gateway on your machine) and
-`REACHABILITY_PROBE_CA_FILE` (the mkcert CA, mounted from `AUTHARIE_LOCAL_CA`).
-The probe still uses the deployment's hostname for TLS, as in production; both
-settings are empty there.
-
-## The split
-
-Autharie splits across two runtimes, and running it locally mirrors that split
-rather than fighting it:
-
-| | runs where | how |
-|---|---|---|
-| control plane, Ferriskey, Postgres, broker | Docker Compose | `docker compose --profile ferriskey up` |
-| Herald, Genesis, the operator | a k3d cluster | `make local-up` then the chart |
-
-The data plane pulls from the control plane, so the direction is
-cluster -> host: pods reach the control plane at `host.k3d.internal`, and the
-control plane needs no route into the cluster at all.
-
-Putting Genesis in Compose would not work, and not only for tidiness: it applies
-`IdentityInstance` resources, so it needs a cluster to apply them to.
-
-
-The operator reconciles an `IdentityInstance` into a CloudNativePG `Cluster`, a
-`Deployment` and an `Ingress`. To watch that happen you need a cluster with
-CloudNativePG and the Autharie CRDs installed.
-
-## One command
-
-```bash
-make local-up
-```
-
-It creates a k3d cluster named `autharie-local`, installs CloudNativePG and the
-Autharie CRDs, and creates the `test-autharie` namespace the examples use.
-
-**It does not switch your kubectl context.** `k3d cluster create` does that by
-default, which would silently repoint every `kubectl` in your shell at a cluster
-you did not ask to be in — so the script disables it and prints the context to
-use instead.
-
-`make local-status` shows what is installed, `make local-down` deletes the
-cluster.
-
-### If a port is taken
-
-The cluster maps host ports 8081 and 8444 to the ingress. If either is busy the
-script says so before creating anything, rather than letting k3d roll back a
-half-built cluster twenty seconds later:
-
-```bash
-AUTHARIE_HTTP_PORT=9081 AUTHARIE_HTTPS_PORT=9444 make local-up
-```
-
-## Running the operator against it
-
-The operator uses the ambient kubeconfig, so point it at the cluster explicitly
-rather than switching context:
-
-```bash
-KUBECONFIG=$(k3d kubeconfig write autharie-local) RUST_LOG=info cargo run -p autharie-operator
-```
-
-Then, in another shell:
-
-```bash
-kubectl --context k3d-autharie-local apply -f k8s/examples/identity-instance-ferriskey.yaml
-kubectl --context k3d-autharie-local -n test-autharie get identityinstance -w
-```
-
-The status walks through its phases, and `kubectl -n test-autharie get all` shows
-the CNPG cluster, its services and the IAM deployment appear as it goes.
-
-## What a successful run looks like
-
-Reconciliation walks `DatabaseProvisioning` -> `Deploying` -> `Running`, and ends
-at `ready: true` with:
-
-```
-pod/cloud-iam-ferriskey-db-1            Running     the CloudNativePG database
-pod/cloud-iam-ferriskey-migrate-...     Completed   schema migration
-deployment/cloud-iam-ferriskey-api      1/1
-deployment/cloud-iam-ferriskey-webapp   1/1
-httproute/cloud-iam-ferriskey                       ferriskey.autharie.local
-```
-
-## Reaching a deployment
-
-An instance is served by an `HTTPRoute` attached to the data plane's Envoy
-Gateway, and k3d publishes the node's port 80 on **8081**. So the traffic path
-already works:
-
-```bash
-curl -H "Host: ferriskey.autharie.local" http://localhost:8081/
-```
-
-What does not work is a browser, because nothing resolves that name. `/etc/hosts`
-has no wildcards, so every deployment needs a line of its own:
-
-```bash
-make local-hosts         # show the lines, and the URLs they make work
-sudo make local-hosts-apply
-```
-
-It reads the hostnames from the routes that are actually serving rather than
-guessing them from a naming convention, writes them between its own markers, and
-rewrites that block wholesale on each run: a deployment that is gone stops
-resolving instead of pointing at nothing for ever. Lines outside the markers are
-never touched, and a name you already resolve yourself is reported and left
-alone. `sudo make local-hosts-remove` takes the block back out.
-
-Then open `http://ferriskey.autharie.local:8081`.
-
-### There is no HTTPS locally
-
-`gateway.tls.secretName` is empty by default, so the Gateway has one `http`
-listener and nothing answers on 8444. A listener that cannot resolve its
-certificate takes the whole Gateway out of `Programmed`, including the plain
-HTTP listener beside it, which is a worse failure than not having TLS on a
-laptop.
+- the web console: github.com/autharie/console. `make bootstrap-auth` prints
+  the values its `.env` needs;
+- a data plane (Herald, Genesis, the operator) in a local k3d cluster, which
+  pulls from this control plane at `host.k3d.internal`: the data plane
+  repository.
 
 ## Identity
 
@@ -312,27 +142,7 @@ all on [their own page](./log-search-index.md).
 Registering a cloud account needs `CUSTOMER_CLOUD_ENABLED=true`. Creating a
 cluster in it needs more: the Herald that is installed there pulls its work
 from the control plane and gets its token from the realm, so both must be
-reachable from the internet, and `localhost` is not.
-
-```bash
-make expose                     # a public URL for both, through a Cloudflare quick tunnel
-eval "$(scripts/expose.sh env)" # the three variables it prints
-make demo                       # starts the control plane with them
-make expose-down                # when you are done
-```
-
-One host serves both. A small proxy in front lets through the token route of
-the `autharie` realm and nothing else of the realm, so the `admin` account of
-the master realm is never exposed; everything else goes to the control plane,
-which wants a bearer token on all of it. The URL of a quick tunnel changes each
-time it starts, which is why `make demo` has to run again after `make expose`.
-
-`EXPOSE_WITH=ngrok` uses ngrok instead. A cluster created this way is a real
-cluster in the account whose key you registered, and it is billed there.
-
-## What is not covered yet
-
-This gets the **operator** and the identity stack running against a real
-cluster. Installing Herald and Genesis alongside them is `charts/autharie-dataplane`;
-until a deployment created through the API has been driven end to end, a local
-data plane is still exercised by applying `IdentityInstance` resources by hand.
+reachable from the internet, and `localhost` is not. Set
+`CUSTOMER_CLOUD_CONTROL_PLANE_URL` and `CUSTOMER_CLOUD_HERALD_ISSUER` to public
+URLs for them before starting the control plane. A cluster created this way is
+a real cluster in the account whose key you registered, and it is billed there.

@@ -68,7 +68,7 @@ resource "ferriskey_smtp_config" "autharie" {
 
 # The web console. Public because a browser cannot keep a secret, and no
 # direct password grant: the console only ever uses the Authorization Code
-# flow (see apps/console/src/lib/auth/user-manager.ts), so there is no
+# flow (see src/lib/auth/user-manager.ts in autharie/console), so there is no
 # reason to also accept a password posted straight to the token endpoint.
 resource "ferriskey_client" "console" {
   realm         = ferriskey_realm.autharie.name
