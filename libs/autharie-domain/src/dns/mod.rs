@@ -89,6 +89,7 @@ pub const RESERVED_HOSTNAME_LABELS: &[&str] = &[
     "git",
     "grafana",
     "help",
+    "iam",
     "id",
     "identity",
     "imap",
@@ -96,6 +97,7 @@ pub const RESERVED_HOSTNAME_LABELS: &[&str] = &[
     "landing",
     "login",
     "mail",
+    "mcp",
     "metrics",
     "mx",
     "mx1",
@@ -188,6 +190,13 @@ mod tests {
         for label in RESERVED_HOSTNAME_LABELS {
             assert!(is_reserved_label(label));
             assert_eq!(crate::deployments::environment::slug(label), *label);
+        }
+    }
+
+    #[test]
+    fn the_hostnames_autharie_serves_itself_are_refused_as_deployment_names() {
+        for label in ["app", "console", "iam", "mcp"] {
+            assert!(is_refused_name(label), "{label}");
         }
     }
 
