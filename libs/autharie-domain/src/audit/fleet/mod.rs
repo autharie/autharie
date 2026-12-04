@@ -44,9 +44,8 @@ pub struct FleetAuditEntryId(pub Uuid);
 /// [`super::AuditActor`] resolves a user to its `users` row. Two reasons, and
 /// the second is the one that decided it.
 ///
-/// Platform rights are keyed on subject: `platform_operators.subject` is what
-/// the installation actually decides with, so it is the honest name for
-/// whoever exercised one.
+/// The subject is what the token carries, so it is the honest name for
+/// whoever exercised a platform right.
 ///
 /// And a lookup can come back empty. [`super::service::audit_actor`] refuses
 /// an identity it cannot resolve, deliberately -- an organisation entry that

@@ -17,8 +17,9 @@ Facts this relies on, read on 2026-10-20:
 - `charts/autharie-control-plane` renders the same 16 resources, with the same
   names, as the old chart. Nothing is pruned by the switch. The CNPG `Cluster`
   and the RustFS PVC render identically. The images move from
-  `ghcr.io/nathaelb/aether-*` to `ghcr.io/ferrislabs/autharie-*` (public), and
-  `AETHER_BOOTSTRAP_OPERATOR` becomes `AUTHARIE_BOOTSTRAP_OPERATOR`.
+  `ghcr.io/nathaelb/aether-*` to `ghcr.io/ferrislabs/autharie-*` (public).
+  Platform rights now come from the `autharie-operator` realm role in the
+  token; `AUTHARIE_BOOTSTRAP_OPERATOR` is gone.
 - The secrets the chart needs already exist in `autharie`: `autharie-app`,
   `autharie-key-manager`, `autharie-realm-admin`, `autharie-rustfs`.
 - The `autharie` database has no CNPG backup configured.

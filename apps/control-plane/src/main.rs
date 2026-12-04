@@ -17,7 +17,6 @@ use autharie_api::{
     init_logger,
     keys::ensure_wrapping_key,
     objectstore::ensure_archive_bucket,
-    operators::{ensure_first_operator, warn_if_nobody_operates},
     purge::{purge_deleted_deployments, purge_expired_agent_credentials},
     router::router,
     run_server,
@@ -51,13 +50,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let probe_settings = args.reachability.probe_settings()?;
 
     let app_state = state(args.clone()).await?;
-
-    // Before the warning below, and awaited rather than spawned: an
-    // installation is not ready to answer a platform request until it is
-    // settled who may make one, and the two racing would report that nobody
-    // operates an installation that had just been given somebody.
-    ensure_first_operator(args.clone(), app_state.clone()).await;
-    warn_if_nobody_operates(app_state.clone()).await;
 
     tokio::spawn(purge_deleted_deployments(app_state.clone()));
     tokio::spawn(purge_expired_agent_credentials(app_state.clone()));

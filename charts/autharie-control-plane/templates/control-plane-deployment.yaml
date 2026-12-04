@@ -120,8 +120,6 @@ spec:
                   key: {{ .Values.realm.existingSecretPasswordKey }}
             {{- end }}
             # Platform
-            - name: AUTHARIE_BOOTSTRAP_OPERATOR
-              value: {{ .Values.platform.bootstrapOperator | quote }}
             {{- with .Values.platform.dataplaneUpgradeMinVersion }}
             - name: DATAPLANE_UPGRADE_MIN_VERSION
               value: {{ . | quote }}

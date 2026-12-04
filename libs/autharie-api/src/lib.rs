@@ -40,7 +40,6 @@ pub mod heartbeat_signal;
 pub mod keys;
 pub mod objectstore;
 pub mod openapi;
-pub mod operators;
 pub mod purge;
 pub mod quickwit;
 pub mod response;

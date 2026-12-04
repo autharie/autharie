@@ -368,9 +368,7 @@ impl AutharieService {
                 DataplaneUpgradeRequestService::new(
                     action_repository,
                     data_plane_repository,
-                    PlatformRightsPolicy::new(
-                        autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-                    ),
+                    PlatformRightsPolicy::new(),
                 )
                 .request(identity, minimum, request)
                 .await
@@ -387,9 +385,7 @@ impl AutharieService {
         DataplaneUpgradeRequestService::new(
             action_repository,
             data_plane_repository,
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .list(identity)
         .await

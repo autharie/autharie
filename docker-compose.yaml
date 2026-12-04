@@ -92,12 +92,6 @@ services:
       # a control plane that refuses to start.
       QUICKWIT_URL: http://quickwit:7280
       # Who may operate this installation before anybody has been granted it.
-      # Platform rights are handed out by somebody who already holds one, which
-      # is a chain with no first link on a fresh database. Set by demo.sh to
-      # the subject of whoever ran it; empty here so a checkout that starts
-      # Compose by hand says in its logs that nobody can operate it, rather
-      # than silently granting a subject nobody chose.
-      AUTHARIE_BOOTSTRAP_OPERATOR: ${AUTHARIE_BOOTSTRAP_OPERATOR:-}
       # Off unless asked for. Registering a cloud account and creating a
       # cluster in it both need this, and the control plane URL is the one a
       # cluster in somebody else's cloud can reach: localhost is not.

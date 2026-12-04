@@ -107,9 +107,7 @@ impl BackupService for AutharieService {
             deployment_repository,
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .record_archive(speaking, command)
         .await
@@ -129,9 +127,7 @@ impl BackupService for AutharieService {
             deployment_repository,
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .record_archive_failure(speaking, command)
         .await
@@ -150,9 +146,7 @@ impl BackupService for AutharieService {
             deployment_repository,
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .list_backups(identity, organisation_id, deployment_id)
         .await
@@ -171,9 +165,7 @@ impl BackupService for AutharieService {
             deployment_repository,
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .get_backup_schedule(identity, organisation_id, deployment_id)
         .await
@@ -193,9 +185,7 @@ impl BackupService for AutharieService {
             autharie_postgres::deployments::PostgresDeploymentRepository::new(&tx),
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .set_backup_schedule(identity, command)
         .await?;
@@ -251,7 +241,7 @@ impl BackupService for AutharieService {
     /// One transaction for the check and the action, because the check is
     /// about what has already been recorded: two requests landing together
     /// would each find no other and both record one.
-    #[transactional(backup, backup_schedule, audit, action, user, platform_operator)]
+    #[transactional(backup, backup_schedule, audit, action, user)]
     async fn ask_for_backup(
         &self,
         identity: Identity,
@@ -267,7 +257,7 @@ impl BackupService for AutharieService {
             autharie_postgres::deployments::PostgresDeploymentRepository::new(&tx),
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
         )
         .ask_for_backup(identity, command)
         .await?;
@@ -376,9 +366,7 @@ impl BackupService for AutharieService {
             autharie_postgres::deployments::PostgresDeploymentRepository::new(&tx),
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .restorable(identity.clone(), command.organisation_id, command.backup)
         .await?;
@@ -406,12 +394,10 @@ impl BackupService for AutharieService {
 
         let planned = plan_restore(&archive, &source, source_mode, bucket.as_str())?;
 
-        let restorer = if PlatformRightsPolicy::new(
-            autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-        )
-        .require(identity.clone(), PlatformRight::ActOnTenant)
-        .await
-        .is_ok()
+        let restorer = if PlatformRightsPolicy::new()
+            .require(identity.clone(), PlatformRight::ActOnTenant)
+            .await
+            .is_ok()
         {
             Restorer::Staff
         } else {
@@ -557,9 +543,7 @@ impl BackupService for AutharieService {
             autharie_postgres::deployments::PostgresDeploymentRepository::new(&tx),
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .cutover_pair(identity, command)
         .await?;
@@ -731,9 +715,7 @@ impl BackupService for AutharieService {
             deployment_repository,
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .record_drill_outcome(speaking, command)
         .await
@@ -750,9 +732,7 @@ impl BackupService for AutharieService {
             deployment_repository,
             autharie_postgres::audit::PostgresAuditRepository::new(&tx),
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .find_backup_signals(now)
         .await
@@ -769,9 +749,7 @@ impl BackupService for AutharieService {
             deployment_repository,
             audit_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .find_drill_signals(now)
         .await

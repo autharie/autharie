@@ -180,11 +180,6 @@ realm:
   existingSecretPasswordKey: password
 
 platform:
-  # The subject granted every platform right at startup, if it holds none.
-  # Set once to bootstrap the first operator, then removed -- it never
-  # narrows an operator somebody deliberately narrowed.
-  bootstrapOperator: ""
-
   # The oldest version a data plane may report and still be sent an upgrade
   # from the console. An older Herald cannot read the action and would lose
   # the whole claim batch. Set it to the first Herald release that handles

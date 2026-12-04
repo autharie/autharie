@@ -129,7 +129,6 @@ pub mod registry {
         pub struct UpgradeRun;
         pub struct Estate;
         pub struct Organisation;
-        pub struct PlatformOperator;
         pub struct ProviderEvent;
         pub struct Quota;
         pub struct Role;

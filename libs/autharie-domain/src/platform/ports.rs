@@ -6,8 +6,7 @@ use crate::{
     CoreError,
     organisation::{OrganisationId, value_objects::Plan},
     platform::{
-        EstatePage, EstateQuery, PlatformOperator, PlatformRight, PlatformRights, Tenant,
-        TenantPage, TenantQuery,
+        EstatePage, EstateQuery, PlatformRight, PlatformRights, Tenant, TenantPage, TenantQuery,
     },
 };
 
@@ -18,11 +17,9 @@ use crate::{
 /// right is already one: a decision taken inline in a service has no single
 /// place to change when the answer stops being a boolean.
 ///
-/// Behind it, the rights an identity was granted, read on every request. That
-/// is what makes a revocation take effect on the next one rather than on the
-/// next token.
+/// Rights come from the identity's token.
 pub trait PlatformPolicy: Send + Sync {
-    /// Refuses unless this identity was granted that right, naming it when it
+    /// Refuses unless this identity holds that right, naming it when it
     /// refuses.
     ///
     /// A refusal that said only "insufficient permissions" would send an
@@ -36,9 +33,7 @@ pub trait PlatformPolicy: Send + Sync {
 
     /// Everything this identity holds.
     ///
-    /// Asked when the answer is not a yes or a no: a grant is checked against
-    /// what the grantor holds, which needs the set rather than one question
-    /// about it.
+    /// Asked when the answer is not a yes or a no.
     fn rights_of(
         &self,
         identity: Identity,
@@ -70,40 +65,6 @@ pub trait EstateRepository: Send + Sync {
         &self,
         organisation_id: OrganisationId,
     ) -> impl Future<Output = Result<Option<Tenant>, CoreError>> + Send;
-}
-
-/// Who operates this installation.
-///
-/// Read on every request that needs a platform right, which is what makes a
-/// revocation take effect on the next one rather than on the next token.
-pub trait OperatorRepository: Send + Sync {
-    fn find(
-        &self,
-        subject: &str,
-    ) -> impl Future<Output = Result<Option<PlatformOperator>, CoreError>> + Send;
-
-    fn list(&self) -> impl Future<Output = Result<Vec<PlatformOperator>, CoreError>> + Send;
-
-    /// Writes the rights, replacing whatever was there.
-    ///
-    /// Replacing rather than adding: a grant says what somebody holds, so
-    /// narrowing an operator is the same call as widening one, and there is no
-    /// pair of operations that can disagree about the result.
-    fn grant(
-        &self,
-        operator: PlatformOperator,
-    ) -> impl Future<Output = Result<(), CoreError>> + Send;
-
-    fn revoke(&self, subject: &str) -> impl Future<Output = Result<(), CoreError>> + Send;
-
-    /// How many operators hold a given right.
-    ///
-    /// Asked before a revocation, to refuse the one that would leave the
-    /// installation with nobody able to grant anything again.
-    fn holders_of(
-        &self,
-        right: PlatformRight,
-    ) -> impl Future<Output = Result<usize, CoreError>> + Send;
 }
 
 /// Changing what an organisation may buy.
@@ -153,11 +114,6 @@ pub trait PlatformService: Send + Sync {
         organisation_id: OrganisationId,
     ) -> impl Future<Output = Result<Tenant, CoreError>> + Send;
 
-    fn list_operators(
-        &self,
-        identity: Identity,
-    ) -> impl Future<Output = Result<Vec<PlatformOperator>, CoreError>> + Send;
-
     /// What the caller holds.
     ///
     /// Needs no right of its own: asking what you may do is not a way to learn
@@ -169,18 +125,4 @@ pub trait PlatformService: Send + Sync {
         &self,
         identity: Identity,
     ) -> impl Future<Output = Result<PlatformRights, CoreError>> + Send;
-
-    /// Grants exactly `rights` to `subject`, replacing what they held.
-    fn grant_operator(
-        &self,
-        identity: Identity,
-        subject: String,
-        rights: PlatformRights,
-    ) -> impl Future<Output = Result<PlatformOperator, CoreError>> + Send;
-
-    fn revoke_operator(
-        &self,
-        identity: Identity,
-        subject: String,
-    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }

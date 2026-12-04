@@ -18,17 +18,14 @@ use crate::{AutharieService, policy::PlatformRightsPolicy};
 /// at all. See [`FleetAuditService`] for why that is a rule rather than a
 /// convenience.
 impl FleetAuditService for AutharieService {
-    #[transactional(fleet_audit, platform_operator)]
+    #[transactional(fleet_audit)]
     async fn list_fleet_entries(
         &self,
         identity: Identity,
         command: ListFleetAuditEntriesCommand,
     ) -> Result<FleetAuditBatch, CoreError> {
-        FleetAuditServiceImpl::new(
-            fleet_audit_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
-        )
-        .list_fleet_entries(identity, command)
-        .await
+        FleetAuditServiceImpl::new(fleet_audit_repository, PlatformRightsPolicy::new())
+            .list_fleet_entries(identity, command)
+            .await
     }
 }

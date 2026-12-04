@@ -57,7 +57,6 @@ pub mod webhooks;
 // domain module, and two of them under the crate root is a glob collision
 // that resolves to whichever the compiler saw first.
 pub use billing::{BillingRun, StatementView};
-pub use platform::FirstOperator;
 
 #[derive(Clone)]
 pub struct AutharieService {

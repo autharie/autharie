@@ -32,11 +32,6 @@ use crate::{
             __path_list_tenant_offers_handler, __path_set_tenant_offer_handler,
             list_tenant_offers_handler, set_tenant_offer_handler,
         },
-        operators::{
-            __path_grant_operator_handler, __path_list_operators_handler,
-            __path_revoke_operator_handler, grant_operator_handler, list_operators_handler,
-            revoke_operator_handler,
-        },
         organisation_quotas::{
             __path_list_tenant_organisation_quotas_handler,
             __path_set_tenant_organisation_quota_handler, list_tenant_organisation_quotas_handler,
@@ -62,7 +57,6 @@ pub mod list_tenants;
 pub mod move_tenant_plan;
 pub mod my_rights;
 pub mod offers;
-pub mod operators;
 pub mod organisation_quotas;
 pub mod quotas;
 pub mod signals;
@@ -91,9 +85,6 @@ pub mod signals;
         get_tenant_handler,
         move_tenant_plan_handler,
         my_rights_handler,
-        list_operators_handler,
-        grant_operator_handler,
-        revoke_operator_handler,
     ),
     tags(
         (name = "platform", description = "What the installation runs, for whoever runs it.")
@@ -124,9 +115,6 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(get_tenant_handler)
         .typed_put(move_tenant_plan_handler)
         .typed_get(my_rights_handler)
-        .typed_get(list_operators_handler)
-        .typed_put(grant_operator_handler)
-        .typed_delete(revoke_operator_handler)
         .layer(from_fn_with_state(
             app_state.clone(),
             service_auth_middleware,

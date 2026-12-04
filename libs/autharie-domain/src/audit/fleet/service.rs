@@ -15,9 +15,8 @@ use crate::{
 /// One function, because this is a decision rather than a lookup, and the
 /// counterpart to [`crate::audit::service::audit_actor`]. It differs from that
 /// one in the way the whole trail does: it resolves nothing and so cannot
-/// fail. A subject is what the identity provider issued and what
-/// `platform_operators` keys rights on, which makes it both available here and
-/// the name the installation actually decided with.
+/// fail. A subject is what the identity provider issued, which makes it
+/// available here without a lookup.
 pub fn fleet_actor(identity: &Identity) -> FleetActor {
     match identity {
         Identity::Client(client) => FleetActor::Api {

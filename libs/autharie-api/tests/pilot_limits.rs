@@ -50,10 +50,11 @@ async fn pool() -> Option<PgPool> {
 
 struct Person {
     id: Uuid,
+    operator: bool,
 }
 
 impl Person {
-    async fn seed(pool: &PgPool, rights: &[&str]) -> Self {
+    async fn seed(pool: &PgPool, operator: bool) -> Self {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO users (id, email, name, sub) VALUES ($1, $2, 'limits', $3)")
             .bind(id)
@@ -63,19 +64,7 @@ impl Person {
             .await
             .expect("a user");
 
-        if !rights.is_empty() {
-            sqlx::query(
-                "INSERT INTO platform_operators (subject, rights, granted_by, granted_at) \
-                 VALUES ($1, $2, NULL, now())",
-            )
-            .bind(id.to_string())
-            .bind(rights.iter().map(ToString::to_string).collect::<Vec<_>>())
-            .execute(pool)
-            .await
-            .expect("an operator");
-        }
-
-        Self { id }
+        Self { id, operator }
     }
 
     fn identity(&self) -> Identity {
@@ -86,17 +75,16 @@ impl Person {
             username: "limits".to_string(),
             email: None,
             name: None,
-            roles: vec![],
+            roles: if self.operator {
+                vec!["autharie-operator".to_string()]
+            } else {
+                vec![]
+            },
         })
     }
 
     async fn forget(&self, pool: &PgPool) {
         sqlx::query("DELETE FROM fleet_audit_log WHERE actor_subject = $1")
-            .bind(self.id.to_string())
-            .execute(pool)
-            .await
-            .expect("cleanup");
-        sqlx::query("DELETE FROM platform_operators WHERE subject = $1")
             .bind(self.id.to_string())
             .execute(pool)
             .await
@@ -193,36 +181,25 @@ fn features_uri(organisation: Uuid) -> String {
 }
 
 #[tokio::test]
-async fn every_endpoint_refuses_an_operator_without_its_right() {
+async fn every_endpoint_refuses_a_caller_without_the_operator_role() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let only_acting = Person::seed(&pool, &["act_on_tenant"]).await;
-    let only_viewing = Person::seed(&pool, &["view_estate"]).await;
-    let nobody = Person::seed(&pool, &[]).await;
+    let reader = Person::seed(&pool, true).await;
+    let nobody = Person::seed(&pool, false).await;
     let quota = json!({ "quota": { "type": "limited", "max": 9 } });
     let offer = json!({ "open": true });
 
     let quota_uri = format!("{}/deployments", quotas_uri(organisation));
     let offer_uri = format!("{}/sandbox", offers_uri(organisation));
     let cases = [
-        (Method::GET, quotas_uri(organisation), None, &only_acting),
-        (
-            Method::PUT,
-            quota_uri.clone(),
-            Some(quota.clone()),
-            &only_viewing,
-        ),
+        (Method::GET, quotas_uri(organisation), None, &nobody),
+        (Method::PUT, quota_uri.clone(), Some(quota.clone()), &nobody),
         (Method::PUT, quota_uri, Some(quota), &nobody),
-        (Method::GET, offers_uri(organisation), None, &only_acting),
-        (
-            Method::PUT,
-            offer_uri.clone(),
-            Some(offer.clone()),
-            &only_viewing,
-        ),
+        (Method::GET, offers_uri(organisation), None, &nobody),
+        (Method::PUT, offer_uri.clone(), Some(offer.clone()), &nobody),
         (Method::PUT, offer_uri, Some(offer), &nobody),
     ];
 
@@ -232,25 +209,20 @@ async fn every_endpoint_refuses_an_operator_without_its_right() {
         refused.push((method, uri, status));
     }
     let (_, quotas) = call(
-        &app(&pool, &only_viewing),
+        &app(&pool, &reader),
         Method::GET,
         &quotas_uri(organisation),
         None,
     )
     .await;
     let (_, offers) = call(
-        &app(&pool, &only_viewing),
+        &app(&pool, &reader),
         Method::GET,
         &offers_uri(organisation),
         None,
     )
     .await;
-    forget(
-        &pool,
-        organisation,
-        &[&owner, &only_acting, &only_viewing, &nobody],
-    )
-    .await;
+    forget(&pool, organisation, &[&owner, &reader, &nobody]).await;
 
     for (method, uri, status) in refused {
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
@@ -278,9 +250,9 @@ async fn an_unknown_organisation_kind_or_offer_is_not_found() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let operator = Person::seed(&pool, &["view_estate", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
     let nobody = Uuid::new_v4();
     let quota = json!({ "quota": { "type": "unlimited" } });
@@ -328,7 +300,7 @@ async fn an_organisation_quota_is_listed_set_and_cleared() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
     sqlx::query(
         "INSERT INTO members (id, organisation_id, user_id, created_at, updated_at) \
@@ -340,7 +312,7 @@ async fn an_organisation_quota_is_listed_set_and_cleared() {
     .execute(&pool)
     .await
     .expect("a membership");
-    let operator = Person::seed(&pool, &["view_estate", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
     let uri = format!("{}/deployments", quotas_uri(organisation));
 
@@ -411,9 +383,9 @@ async fn an_offer_is_listed_opened_closed_and_cleared() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let operator = Person::seed(&pool, &["view_estate", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
     let uri = format!("{}/sandbox", offers_uri(organisation));
 
@@ -482,9 +454,9 @@ async fn a_quota_an_offer_and_a_feature_change_each_reach_the_audit_trail() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let operator = Person::seed(&pool, &["view_estate", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
 
     call(

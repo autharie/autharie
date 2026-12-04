@@ -5,10 +5,7 @@ use crate::domain::{
     CoreError,
     logs::ports::LogPolicy,
     organisation::OrganisationId,
-    platform::{
-        PlatformRight, PlatformRights,
-        ports::{OperatorRepository, PlatformPolicy},
-    },
+    platform::{PlatformRight, PlatformRights, ports::PlatformPolicy},
     role::ports::{PermissionProvider, RolePolicy},
 };
 
@@ -361,33 +358,17 @@ where
     }
 }
 
-/// Resolves platform rights from where they are held.
-///
-/// Its own struct rather than another `impl` on [`AuthariePolicy`]: that one is
-/// built from a permission provider scoped to an organisation, and platform
-/// rights are not scoped to one. Sharing the type would mean every
-/// organisation-scoped call site carrying an operator repository it never asks
-/// anything of.
-pub struct PlatformRightsPolicy<O>
-where
-    O: OperatorRepository,
-{
-    operators: O,
-}
+/// Platform rights from the realm role in the token, all or none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlatformRightsPolicy;
 
-impl<O> PlatformRightsPolicy<O>
-where
-    O: OperatorRepository,
-{
-    pub fn new(operators: O) -> Self {
-        Self { operators }
+impl PlatformRightsPolicy {
+    pub fn new() -> Self {
+        Self
     }
 }
 
-impl<O> PlatformPolicy for PlatformRightsPolicy<O>
-where
-    O: OperatorRepository,
-{
+impl PlatformPolicy for PlatformRightsPolicy {
     async fn require(&self, identity: Identity, right: PlatformRight) -> Result<(), CoreError> {
         if self.rights_of(identity).await?.holds(right) {
             return Ok(());
@@ -398,18 +379,12 @@ where
         })
     }
 
-    /// Read on every request, from the row rather than from the token.
-    ///
-    /// That is the whole difference this makes: a grant taken away applies to
-    /// the caller's next request, instead of whenever the identity provider
-    /// decided their token should expire.
     async fn rights_of(&self, identity: Identity) -> Result<PlatformRights, CoreError> {
-        Ok(self
-            .operators
-            .find(identity.id())
-            .await?
-            .map(|operator| operator.rights)
-            .unwrap_or_default())
+        if identity.is_operator() {
+            Ok(PlatformRights::everything())
+        } else {
+            Ok(PlatformRights::default())
+        }
     }
 }
 
@@ -690,5 +665,47 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    fn identity_with_roles(roles: Vec<String>) -> Identity {
+        Identity::User(autharie_auth::User {
+            scopes: Vec::new(),
+            act: None,
+            id: "user-1".to_string(),
+            username: "user".to_string(),
+            email: None,
+            name: None,
+            roles,
+        })
+    }
+
+    #[tokio::test]
+    async fn the_operator_role_holds_every_platform_right() {
+        let policy = PlatformRightsPolicy::new();
+        let identity = identity_with_roles(vec!["autharie-operator".to_string()]);
+
+        assert_eq!(
+            policy.rights_of(identity.clone()).await.unwrap(),
+            PlatformRights::everything()
+        );
+        for right in PlatformRight::ALL {
+            assert!(policy.require(identity.clone(), right).await.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn without_the_operator_role_every_platform_right_is_missing() {
+        let policy = PlatformRightsPolicy::new();
+        let identity = identity_with_roles(vec!["member".to_string()]);
+
+        assert!(policy.rights_of(identity.clone()).await.unwrap().is_empty());
+        for right in PlatformRight::ALL {
+            let refused = policy.require(identity.clone(), right).await;
+
+            assert!(matches!(
+                refused,
+                Err(CoreError::MissingPlatformRight { right: ref named }) if *named == right.to_string()
+            ));
+        }
     }
 }

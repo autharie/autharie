@@ -50,10 +50,11 @@ async fn pool() -> Option<PgPool> {
 
 struct Person {
     id: Uuid,
+    operator: bool,
 }
 
 impl Person {
-    async fn seed(pool: &PgPool, rights: &[&str]) -> Self {
+    async fn seed(pool: &PgPool, operator: bool) -> Self {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO users (id, email, name, sub) VALUES ($1, $2, 'flags', $3)")
             .bind(id)
@@ -63,19 +64,7 @@ impl Person {
             .await
             .expect("a user");
 
-        if !rights.is_empty() {
-            sqlx::query(
-                "INSERT INTO platform_operators (subject, rights, granted_by, granted_at) \
-                 VALUES ($1, $2, NULL, now())",
-            )
-            .bind(id.to_string())
-            .bind(rights.iter().map(ToString::to_string).collect::<Vec<_>>())
-            .execute(pool)
-            .await
-            .expect("an operator");
-        }
-
-        Self { id }
+        Self { id, operator }
     }
 
     fn identity(&self) -> Identity {
@@ -86,17 +75,16 @@ impl Person {
             username: "flags".to_string(),
             email: None,
             name: None,
-            roles: vec![],
+            roles: if self.operator {
+                vec!["autharie-operator".to_string()]
+            } else {
+                vec![]
+            },
         })
     }
 
     async fn forget(&self, pool: &PgPool) {
         sqlx::query("DELETE FROM fleet_audit_log WHERE actor_subject = $1")
-            .bind(self.id.to_string())
-            .execute(pool)
-            .await
-            .expect("cleanup");
-        sqlx::query("DELETE FROM platform_operators WHERE subject = $1")
             .bind(self.id.to_string())
             .execute(pool)
             .await
@@ -182,37 +170,31 @@ fn tenant_uri(organisation: Uuid) -> String {
 }
 
 #[tokio::test]
-async fn every_endpoint_refuses_an_operator_without_its_right() {
+async fn every_endpoint_refuses_a_caller_without_the_operator_role() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let only_acting = Person::seed(&pool, &["act_on_tenant"]).await;
-    let only_viewing = Person::seed(&pool, &["view_estate"]).await;
-    let nobody = Person::seed(&pool, &[]).await;
+    let reader = Person::seed(&pool, true).await;
+    let nobody = Person::seed(&pool, false).await;
     let on_the_default = json!({ "enabled_by_default": true });
     let on_the_tenant = json!({ "enabled": true });
 
     let cases = [
-        (
-            Method::GET,
-            "/platform/features".to_string(),
-            None,
-            &only_acting,
-        ),
+        (Method::GET, "/platform/features".to_string(), None, &nobody),
         (
             Method::PUT,
             "/platform/features/customer_cloud".to_string(),
             Some(on_the_default.clone()),
-            &only_viewing,
+            &nobody,
         ),
-        (Method::GET, tenant_uri(organisation), None, &only_acting),
+        (Method::GET, tenant_uri(organisation), None, &nobody),
         (
             Method::PUT,
             format!("{}/customer_cloud", tenant_uri(organisation)),
             Some(on_the_tenant.clone()),
-            &only_viewing,
+            &nobody,
         ),
         (Method::GET, "/platform/features".to_string(), None, &nobody),
         (
@@ -236,18 +218,13 @@ async fn every_endpoint_refuses_an_operator_without_its_right() {
     }
 
     let (_, after) = call(
-        &app(&pool, &only_viewing),
+        &app(&pool, &reader),
         Method::GET,
         &tenant_uri(organisation),
         None,
     )
     .await;
-    forget(
-        &pool,
-        organisation,
-        &[&owner, &only_acting, &only_viewing, &nobody],
-    )
-    .await;
+    forget(&pool, organisation, &[&owner, &reader, &nobody]).await;
 
     for (method, uri, status) in refused {
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
@@ -264,9 +241,9 @@ async fn an_unknown_key_is_not_found() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let operator = Person::seed(&pool, &["view_estate", "operate_fleet", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
 
     let (default, _) = call(
@@ -294,7 +271,7 @@ async fn an_unknown_organisation_is_not_found() {
     let Some(pool) = pool().await else {
         return;
     };
-    let operator = Person::seed(&pool, &["view_estate", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
     let nobody = Uuid::new_v4();
 
@@ -317,9 +294,9 @@ async fn an_override_is_set_read_and_cleared_through_the_api() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let operator = Person::seed(&pool, &["view_estate", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
     let uri = format!("{}/customer_cloud", tenant_uri(organisation));
 
@@ -367,9 +344,9 @@ async fn the_default_is_set_and_the_overrides_are_counted() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let operator = Person::seed(&pool, &["view_estate", "operate_fleet", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let app = app(&pool, &operator);
 
     let (_, before) = call(&app, Method::GET, "/platform/features", None).await;
@@ -428,10 +405,10 @@ async fn a_member_reads_the_effective_keys_and_a_stranger_is_refused() {
     let Some(pool) = pool().await else {
         return;
     };
-    let owner = Person::seed(&pool, &[]).await;
-    let stranger = Person::seed(&pool, &[]).await;
+    let owner = Person::seed(&pool, false).await;
+    let stranger = Person::seed(&pool, false).await;
     let organisation = organisation(&pool, &owner).await;
-    let operator = Person::seed(&pool, &["view_estate", "act_on_tenant"]).await;
+    let operator = Person::seed(&pool, true).await;
     let uri = format!("/organisations/{organisation}/feature-flags");
     let flag = format!("{}/customer_cloud", tenant_uri(organisation));
 

@@ -17,18 +17,11 @@ use crate::{
 };
 
 impl FeatureFlagService for AutharieService {
-    #[transactional(
-        feature_flag,
-        platform_operator,
-        organisation,
-        audit,
-        user,
-        fleet_audit
-    )]
+    #[transactional(feature_flag, organisation, audit, user, fleet_audit)]
     async fn list_features(&self, identity: Identity) -> Result<Vec<FeatureOverview>, CoreError> {
         FeatureFlagServiceImpl::new(
             feature_flag_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,
@@ -38,14 +31,7 @@ impl FeatureFlagService for AutharieService {
         .await
     }
 
-    #[transactional(
-        feature_flag,
-        platform_operator,
-        organisation,
-        audit,
-        user,
-        fleet_audit
-    )]
+    #[transactional(feature_flag, organisation, audit, user, fleet_audit)]
     async fn set_feature_default(
         &self,
         identity: Identity,
@@ -54,7 +40,7 @@ impl FeatureFlagService for AutharieService {
     ) -> Result<FeatureOverview, CoreError> {
         FeatureFlagServiceImpl::new(
             feature_flag_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,
@@ -64,14 +50,7 @@ impl FeatureFlagService for AutharieService {
         .await
     }
 
-    #[transactional(
-        feature_flag,
-        platform_operator,
-        organisation,
-        audit,
-        user,
-        fleet_audit
-    )]
+    #[transactional(feature_flag, organisation, audit, user, fleet_audit)]
     async fn list_organisation_features(
         &self,
         identity: Identity,
@@ -79,7 +58,7 @@ impl FeatureFlagService for AutharieService {
     ) -> Result<Vec<OrganisationFeature>, CoreError> {
         FeatureFlagServiceImpl::new(
             feature_flag_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,
@@ -89,14 +68,7 @@ impl FeatureFlagService for AutharieService {
         .await
     }
 
-    #[transactional(
-        feature_flag,
-        platform_operator,
-        organisation,
-        audit,
-        user,
-        fleet_audit
-    )]
+    #[transactional(feature_flag, organisation, audit, user, fleet_audit)]
     async fn set_organisation_feature(
         &self,
         identity: Identity,
@@ -106,7 +78,7 @@ impl FeatureFlagService for AutharieService {
     ) -> Result<OrganisationFeature, CoreError> {
         FeatureFlagServiceImpl::new(
             feature_flag_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,

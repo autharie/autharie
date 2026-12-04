@@ -114,6 +114,18 @@ fn identity(sub: Uuid) -> Identity {
     })
 }
 
+fn operator(sub: Uuid) -> Identity {
+    Identity::User(User {
+        scopes: Vec::new(),
+        act: None,
+        id: sub.to_string(),
+        username: "billing-api".to_string(),
+        email: None,
+        name: None,
+        roles: vec!["autharie-operator".to_string()],
+    })
+}
+
 fn start_of_this_month() -> DateTime<Utc> {
     let today = Utc::now();
     let first = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
@@ -326,13 +338,9 @@ impl Installation {
 
     async fn serve_region(&self) {
         let service = self.service();
-        service
-            .ensure_first_operator(&self.people.operator.to_string())
-            .await
-            .expect("the operator holds every right");
         let registered = service
             .create_dataplane(
-                identity(self.people.operator),
+                operator(self.people.operator),
                 CreateDataplaneCommand {
                     region: Region::new(self.region.clone()),
                     allocation: DataPlaneAllocation::Shared,
@@ -585,11 +593,6 @@ impl Installation {
         }
         sqlx::query("DELETE FROM releases WHERE kind = 'ferriskey' AND version = $1")
             .bind(&self.release)
-            .execute(&self.pool)
-            .await
-            .expect("cleanup");
-        sqlx::query("DELETE FROM platform_operators WHERE subject = $1")
-            .bind(self.people.operator.to_string())
             .execute(&self.pool)
             .await
             .expect("cleanup");

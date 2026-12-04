@@ -94,13 +94,6 @@ realm:
   # cross-namespace on its own.
   existingSecret: autharie-realm-admin
 
-platform:
-  # nathaelb, the only account in the autharie realm -- id.autharie.fr's
-  # users.id doubles as the OIDC subject. Set once to grant the first
-  # operator, then remove it once platform rights are confirmed to work
-  # through the console: it is a way back in, not a standing instruction.
-  bootstrapOperator: "01a0ac2a-e358-7d43-8d65-6cba4727f915"
-
 dataplane:
   defaultRegion: fr-par
 
