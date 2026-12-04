@@ -12,7 +12,7 @@ use autharie_macros::transactional;
 use crate::{AutharieService, policy::PlatformRightsPolicy};
 
 impl OrganisationOfferService for AutharieService {
-    #[transactional(offer_override, platform_operator, organisation, audit, user)]
+    #[transactional(offer_override, organisation, audit, user)]
     async fn list_organisation_offers(
         &self,
         identity: Identity,
@@ -20,7 +20,7 @@ impl OrganisationOfferService for AutharieService {
     ) -> Result<Vec<OrganisationOffer>, CoreError> {
         OrganisationOfferServiceImpl::new(
             offer_override_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,
@@ -29,7 +29,7 @@ impl OrganisationOfferService for AutharieService {
         .await
     }
 
-    #[transactional(offer_override, platform_operator, organisation, audit, user)]
+    #[transactional(offer_override, organisation, audit, user)]
     async fn set_organisation_offer(
         &self,
         identity: Identity,
@@ -39,7 +39,7 @@ impl OrganisationOfferService for AutharieService {
     ) -> Result<OrganisationOffer, CoreError> {
         OrganisationOfferServiceImpl::new(
             offer_override_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,

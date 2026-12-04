@@ -34,9 +34,7 @@ impl AutharieService {
     ) -> Result<DeploymentUptime, CoreError> {
         let service = ReachabilityServiceImpl::new(
             reachability_check_repository,
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         );
 
         service.get_uptime(identity, deployment_id).await
@@ -51,9 +49,7 @@ impl AutharieService {
     ) -> Result<DeploymentDowntime, CoreError> {
         let service = ReachabilityServiceImpl::new(
             reachability_check_repository,
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         );
 
         service.get_downtime(identity, deployment_id, since).await

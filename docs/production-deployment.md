@@ -134,21 +134,10 @@ into the console should redirect through Ferriskey and back.
 
 ## 6. The first operator
 
-Nobody can operate the installation yet — `platform.bootstrapOperator` is
-empty on purpose (see the comment in `values-production.yaml`). Sign into
-the console once, then find your subject in the control plane's logs (it
-logs who it could not authorise, with their subject) or decode the id token
-your browser received. Set it:
-
-```bash
-# in charts/autharie-control-plane/values-production.yaml
-platform:
-  bootstrapOperator: "<your subject>"
-```
-
-Commit, push to `main`, let ArgoCD's `selfHeal` pick it up. Once you have
-confirmed you hold platform rights through the console, remove the value and
-push again — it is a way back in, not a standing instruction.
+Platform rights come from the realm role `autharie-operator` in the token.
+Assign it to your account in the `autharie` realm, then sign out and back in
+so the new token carries it. Machine identities that register data planes
+(`autharie-operator-cli`) need the same role on their service account.
 
 ## 7. Beta accounts
 

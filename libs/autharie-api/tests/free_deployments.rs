@@ -139,13 +139,9 @@ impl Installation {
 
     async fn serve_region(&self) -> Uuid {
         let service = self.service();
-        service
-            .ensure_first_operator(&self.operator.to_string())
-            .await
-            .expect("the operator holds every right");
         let registered = service
             .create_dataplane(
-                user(self.operator),
+                operator(self.operator),
                 CreateDataplaneCommand {
                     region: Region::new(self.region.clone()),
                     allocation: DataPlaneAllocation::Shared,
@@ -245,11 +241,6 @@ impl Installation {
             .execute(&self.pool)
             .await
             .expect("cleanup");
-        sqlx::query("DELETE FROM platform_operators WHERE subject = $1")
-            .bind(self.operator.to_string())
-            .execute(&self.pool)
-            .await
-            .expect("cleanup");
         for id in [self.operator, self.owner] {
             sqlx::query("DELETE FROM users WHERE id = $1")
                 .bind(id)
@@ -269,6 +260,18 @@ fn user(sub: Uuid) -> Identity {
         email: None,
         name: None,
         roles: vec![],
+    })
+}
+
+fn operator(sub: Uuid) -> Identity {
+    Identity::User(User {
+        scopes: Vec::new(),
+        act: None,
+        id: sub.to_string(),
+        username: "free".to_string(),
+        email: None,
+        name: None,
+        roles: vec!["autharie-operator".to_string()],
     })
 }
 

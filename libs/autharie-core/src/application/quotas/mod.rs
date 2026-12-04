@@ -23,7 +23,7 @@ use crate::{
 };
 
 impl OrganisationQuotaService for AutharieService {
-    #[transactional(quota, platform_operator, organisation, audit, user)]
+    #[transactional(quota, organisation, audit, user)]
     async fn list_organisation_quotas(
         &self,
         identity: Identity,
@@ -31,7 +31,7 @@ impl OrganisationQuotaService for AutharieService {
     ) -> Result<Vec<OrganisationQuota>, CoreError> {
         OrganisationQuotaServiceImpl::new(
             quota_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,
@@ -40,7 +40,7 @@ impl OrganisationQuotaService for AutharieService {
         .await
     }
 
-    #[transactional(quota, platform_operator, organisation, audit, user)]
+    #[transactional(quota, organisation, audit, user)]
     async fn set_organisation_quota(
         &self,
         identity: Identity,
@@ -50,7 +50,7 @@ impl OrganisationQuotaService for AutharieService {
     ) -> Result<OrganisationQuota, CoreError> {
         OrganisationQuotaServiceImpl::new(
             quota_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,
@@ -61,7 +61,7 @@ impl OrganisationQuotaService for AutharieService {
 }
 
 impl OrganisationScopeQuotaService for AutharieService {
-    #[transactional(quota, platform_operator, organisation, audit, user, deployment)]
+    #[transactional(quota, organisation, audit, user, deployment)]
     async fn list_organisation_scope_quotas(
         &self,
         identity: Identity,
@@ -69,7 +69,7 @@ impl OrganisationScopeQuotaService for AutharieService {
     ) -> Result<Vec<OrganisationScopeQuota>, CoreError> {
         OrganisationScopeQuotaServiceImpl::new(
             quota_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,
@@ -80,7 +80,7 @@ impl OrganisationScopeQuotaService for AutharieService {
         .await
     }
 
-    #[transactional(quota, platform_operator, organisation, audit, user, deployment)]
+    #[transactional(quota, organisation, audit, user, deployment)]
     async fn set_organisation_scope_quota(
         &self,
         identity: Identity,
@@ -90,7 +90,7 @@ impl OrganisationScopeQuotaService for AutharieService {
     ) -> Result<OrganisationScopeQuota, CoreError> {
         OrganisationScopeQuotaServiceImpl::new(
             quota_repository,
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             organisation_repository,
             audit_repository,
             user_repository,

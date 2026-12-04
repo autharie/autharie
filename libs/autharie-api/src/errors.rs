@@ -278,11 +278,6 @@ impl From<CoreError> for ApiError {
                 reason: value.to_string(),
             },
 
-            // Not a 403 either: the caller is allowed to grant, and this
-            // particular grant is refused. A 403 would have them ask for a
-            // right they already hold.
-            CoreError::CannotGrantWhatYouDoNotHold { .. }
-            | CoreError::LastOperatorCannotBeRemoved
             // Not a 400 either: the plan is a real one and the caller may
             // choose it. What is in the way is the tenant, and the message
             // names it.
@@ -1072,13 +1067,6 @@ mod tests {
                 },
                 StatusCode::FORBIDDEN,
             ),
-            (
-                CoreError::CannotGrantWhatYouDoNotHold {
-                    rights: "act_on_tenant".to_string(),
-                },
-                StatusCode::CONFLICT,
-            ),
-            (CoreError::LastOperatorCannotBeRemoved, StatusCode::CONFLICT),
             (
                 CoreError::UnknownPlatformRight {
                     value: "root".to_string(),

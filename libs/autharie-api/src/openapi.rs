@@ -282,8 +282,6 @@ fn served_paths() -> Vec<&'static str> {
         <platform::list_tenants::TenantsRoute as TypedPath>::PATH,
         <platform::list_tenants::TenantRoute as TypedPath>::PATH,
         <platform::my_rights::MyRightsRoute as TypedPath>::PATH,
-        <platform::operators::OperatorsRoute as TypedPath>::PATH,
-        <platform::operators::OperatorRoute as TypedPath>::PATH,
         // Served since they were written and never listed here, the same gap
         // above -- this one hid a documented path that did not match where
         // the route actually answers, not just an undocumented route.

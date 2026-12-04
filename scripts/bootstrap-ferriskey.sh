@@ -131,12 +131,8 @@ cat <<SUMMARY
    The secret is printed rather than written: it belongs in whatever holds your
    secrets, not in the working tree.
 
-   Your own account needs a platform right to see the operator screens. The
-   control plane holds those, not this realm: set AUTHARIE_BOOTSTRAP_OPERATOR to
-   your subject, or have an operator grant you:
-     curl -X PUT "<control plane>/platform/operators/<your-subject>" \\
-          -H "Authorization: Bearer <an operator's token>" \\
-          -d '{"rights":["view_estate"]}'
+   Your own account needs the realm role autharie-operator to see the operator
+   screens. Assign it in the realm; the control plane reads it from the token.
 
    Preview a change to the realm:
      terraform -chdir=deploy/ferriskey/terraform plan

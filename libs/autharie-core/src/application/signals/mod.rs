@@ -30,9 +30,7 @@ impl AutharieService {
     ) -> Result<SignalListPage, CoreError> {
         let service = autharie_domain::signals::service::SignalServiceImpl::new(
             signal_repository,
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         );
 
         service

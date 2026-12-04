@@ -32,9 +32,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .publish_release(identity, command)
         .await
@@ -52,9 +50,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .revise_release(identity, command)
         .await
@@ -72,9 +68,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .move_release(identity, command)
         .await
@@ -92,9 +86,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .list_releases_for_operator(identity, kind)
         .await
@@ -111,9 +103,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .list_published_releases(kind)
         .await
@@ -131,9 +121,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .widen_rollout(identity, command)
         .await
@@ -151,9 +139,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .preview_rollout_coverage(identity, command)
         .await
@@ -172,9 +158,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .release_hold_backs(identity, kind, version)
         .await
@@ -192,9 +176,7 @@ impl ReleaseService for AutharieService {
             organisation_repository,
             data_plane_repository,
             PostgresRolloutEstateRepository::new(&tx),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
         )
         .release_availability_for_deployment(organisation_id, deployment_id)
         .await

@@ -46,9 +46,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -70,9 +68,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -93,9 +89,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -109,9 +103,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -125,9 +117,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -145,9 +135,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -166,9 +154,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -182,9 +168,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -204,9 +188,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -267,7 +249,7 @@ impl DataPlaneService for AutharieService {
         Ok(changed)
     }
 
-    #[transactional(data_plane, deployment, fleet_audit, platform_operator)]
+    #[transactional(data_plane, deployment, fleet_audit)]
     async fn set_dataplane_service(
         &self,
         identity: Identity,
@@ -278,7 +260,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(platform_operator_repository),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
@@ -299,9 +281,7 @@ impl DataPlaneService for AutharieService {
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
-            PlatformRightsPolicy::new(
-                autharie_postgres::platform::PostgresOperatorRepository::new(&tx),
-            ),
+            PlatformRightsPolicy::new(),
             self.herald_identities(),
             fleet_audit_repository,
         )
