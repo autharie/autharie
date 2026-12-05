@@ -217,6 +217,8 @@ async fn set_password<C: Caller>(caller: &C, realm: &str, id: Uuid) -> Result<St
     Ok(password)
 }
 
+const NO_PASSWORD_MESSAGE: &str = "The user was created but its temporary password could not be set. Find the user in the list and use Reset password.";
+
 async fn create<C: Caller>(
     caller: &C,
     realm: &str,
@@ -229,7 +231,9 @@ async fn create<C: Caller>(
         .map_err(into_error)?;
     let id = id_of(&body, "a user").map_err(into_error)?;
     let uuid = Uuid::parse_str(&id).map_err(|_| malformed())?;
-    let temporary_password = set_password(caller, realm, uuid).await?;
+    let temporary_password = set_password(caller, realm, uuid)
+        .await
+        .map_err(|_| IamError::rejected(NO_PASSWORD_MESSAGE))?;
 
     Ok(UserCreated {
         id,
@@ -568,6 +572,29 @@ mod tests {
         assert_eq!(body["credential_type"], "password");
         assert_eq!(created.id, ID);
         assert_eq!(created.username, "alice@acme.test");
+    }
+
+    #[tokio::test]
+    async fn a_create_whose_password_fails_says_so_and_is_never_retried() {
+        let caller = Recorded::answering(|request| {
+            if request.method == Method::POST {
+                Ok(json!({ "data": user() }))
+            } else {
+                Err(ApiFailure::Retry("FerrisKey is unreachable".to_string()))
+            }
+        });
+
+        let error = run(
+            &caller,
+            "acme",
+            &operation(json!({ "type": "users.create", "email": "alice@acme.test" })),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(!error.is_retry());
+        assert!(error.message().contains("Reset password"));
+        assert_eq!(caller.calls().len(), 2);
     }
 
     #[tokio::test]
