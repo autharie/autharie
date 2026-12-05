@@ -95,21 +95,23 @@ impl fmt::Debug for SearchTerm {
 #[derive(Clone, PartialEq, Eq)]
 pub struct AdminEmail(String);
 
+fn valid_email(raw: &str) -> Option<&str> {
+    let email = raw.trim();
+    let well_formed = email
+        .split_once('@')
+        .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty());
+
+    (well_formed
+        && email.chars().count() <= MAX_EMAIL_CHARS
+        && !email.chars().any(|c| c.is_control() || c.is_whitespace()))
+    .then_some(email)
+}
+
 impl AdminEmail {
     pub fn parse(raw: &str) -> Result<Self, IamError> {
-        let email = raw.trim();
-        let well_formed = email
-            .split_once('@')
-            .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty());
-
-        if !well_formed
-            || email.chars().count() > MAX_EMAIL_CHARS
-            || email.chars().any(|c| c.is_control() || c.is_whitespace())
-        {
-            return Err(IamError::rejected("the admin user needs a valid email"));
-        }
-
-        Ok(Self(email.to_string()))
+        valid_email(raw)
+            .map(|email| Self(email.to_string()))
+            .ok_or_else(|| IamError::rejected("the admin user needs a valid email"))
     }
 
     pub fn as_str(&self) -> &str {
@@ -120,6 +122,27 @@ impl AdminEmail {
 impl fmt::Debug for AdminEmail {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("AdminEmail(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct UserEmail(String);
+
+impl UserEmail {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        valid_email(raw)
+            .map(|email| Self(email.to_string()))
+            .ok_or_else(|| IamError::rejected("the user needs a valid email"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for UserEmail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UserEmail(<redacted>)")
     }
 }
 
@@ -197,6 +220,35 @@ pub enum IamOperation {
         name: RealmName,
         display_name: Option<DisplayName>,
     },
+    UsersList {
+        page: PageNumber,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+    },
+    UsersGet {
+        id: Uuid,
+    },
+    UsersCreate {
+        email: UserEmail,
+        firstname: Option<DisplayName>,
+        lastname: Option<DisplayName>,
+    },
+    UsersSetEnabled {
+        id: Uuid,
+        enabled: bool,
+    },
+    UsersResetPassword {
+        id: Uuid,
+    },
+    UsersUnlock {
+        id: Uuid,
+    },
+    UsersRevokeSessions {
+        id: Uuid,
+    },
+    UsersDelete {
+        id: Uuid,
+    },
 }
 
 #[derive(Deserialize)]
@@ -223,6 +275,35 @@ enum RawOperation {
         #[serde(default)]
         display_name: Option<String>,
     },
+    #[serde(rename = "users.list")]
+    UsersList {
+        #[serde(default = "first_page")]
+        page: u32,
+        #[serde(default = "default_page_size")]
+        limit: u32,
+        #[serde(default)]
+        search: Option<String>,
+    },
+    #[serde(rename = "users.get")]
+    UsersGet { id: Uuid },
+    #[serde(rename = "users.create")]
+    UsersCreate {
+        email: String,
+        #[serde(default)]
+        firstname: Option<String>,
+        #[serde(default)]
+        lastname: Option<String>,
+    },
+    #[serde(rename = "users.set_enabled")]
+    UsersSetEnabled { id: Uuid, enabled: bool },
+    #[serde(rename = "users.reset_password")]
+    UsersResetPassword { id: Uuid },
+    #[serde(rename = "users.unlock")]
+    UsersUnlock { id: Uuid },
+    #[serde(rename = "users.revoke_sessions")]
+    UsersRevokeSessions { id: Uuid },
+    #[serde(rename = "users.delete")]
+    UsersDelete { id: Uuid },
 }
 
 fn first_page() -> u32 {
@@ -268,6 +349,42 @@ impl TryFrom<&str> for IamOperation {
                     .transpose()?
                     .flatten(),
             },
+            RawOperation::UsersList {
+                page,
+                limit,
+                search,
+            } => Self::UsersList {
+                page: PageNumber::clamped(page),
+                limit: PageSize::clamped(limit),
+                search: search
+                    .as_deref()
+                    .map(SearchTerm::parse)
+                    .transpose()?
+                    .flatten(),
+            },
+            RawOperation::UsersGet { id } => Self::UsersGet { id },
+            RawOperation::UsersCreate {
+                email,
+                firstname,
+                lastname,
+            } => Self::UsersCreate {
+                email: UserEmail::parse(&email)?,
+                firstname: firstname
+                    .as_deref()
+                    .map(DisplayName::parse)
+                    .transpose()?
+                    .flatten(),
+                lastname: lastname
+                    .as_deref()
+                    .map(DisplayName::parse)
+                    .transpose()?
+                    .flatten(),
+            },
+            RawOperation::UsersSetEnabled { id, enabled } => Self::UsersSetEnabled { id, enabled },
+            RawOperation::UsersResetPassword { id } => Self::UsersResetPassword { id },
+            RawOperation::UsersUnlock { id } => Self::UsersUnlock { id },
+            RawOperation::UsersRevokeSessions { id } => Self::UsersRevokeSessions { id },
+            RawOperation::UsersDelete { id } => Self::UsersDelete { id },
         })
     }
 }
@@ -476,7 +593,7 @@ mod tests {
     fn only_the_named_operations_exist() {
         for raw in [
             r#"{"type":"applications.delete","id":"x"}"#,
-            r#"{"type":"users.list"}"#,
+            r#"{"type":"users.purge"}"#,
             r#"{"type":"applications.get","id":"../../admin"}"#,
             r#"{"type":"applications.get"}"#,
             r#"{"path":"/realms/master/clients"}"#,
@@ -487,6 +604,93 @@ mod tests {
                 matches!(IamOperation::try_from(raw), Err(IamError::Rejected { .. })),
                 "{raw}"
             );
+        }
+    }
+
+    fn user(kind: &str) -> IamOperation {
+        IamOperation::try_from(format!(r#"{{"type":"users.{kind}","id":"{ID}"}}"#).as_str())
+            .expect("parsed")
+    }
+
+    #[test]
+    fn the_eight_user_operations_parse() {
+        let id = Uuid::parse_str(ID).unwrap();
+
+        assert_eq!(
+            IamOperation::try_from(r#"{"type":"users.list"}"#).unwrap(),
+            IamOperation::UsersList {
+                page: PageNumber::clamped(1),
+                limit: PageSize::clamped(DEFAULT_PAGE_SIZE),
+                search: None,
+            }
+        );
+        assert_eq!(user("get"), IamOperation::UsersGet { id });
+        assert_eq!(
+            IamOperation::try_from(
+                r#"{"type":"users.create","email":" a@b.test ","firstname":" Ann ","lastname":" "}"#
+            )
+            .unwrap(),
+            IamOperation::UsersCreate {
+                email: UserEmail::parse("a@b.test").unwrap(),
+                firstname: DisplayName::parse("Ann").unwrap(),
+                lastname: None,
+            }
+        );
+        assert_eq!(
+            IamOperation::try_from(
+                format!(r#"{{"type":"users.set_enabled","id":"{ID}","enabled":false}}"#).as_str()
+            )
+            .unwrap(),
+            IamOperation::UsersSetEnabled { id, enabled: false }
+        );
+        assert_eq!(
+            user("reset_password"),
+            IamOperation::UsersResetPassword { id }
+        );
+        assert_eq!(user("unlock"), IamOperation::UsersUnlock { id });
+        assert_eq!(
+            user("revoke_sessions"),
+            IamOperation::UsersRevokeSessions { id }
+        );
+        assert_eq!(user("delete"), IamOperation::UsersDelete { id });
+    }
+
+    #[test]
+    fn a_user_list_is_clamped_and_a_bad_user_body_is_refused() {
+        let IamOperation::UsersList { page, limit, .. } =
+            IamOperation::try_from(r#"{"type":"users.list","page":0,"limit":900,"search":" jo "}"#)
+                .unwrap()
+        else {
+            panic!("a list");
+        };
+        assert_eq!((page.get(), limit.get()), (1, MAX_PAGE_SIZE));
+        for raw in [
+            r#"{"type":"users.get","id":"../x"}"#,
+            r#"{"type":"users.get"}"#,
+            r#"{"type":"users.create"}"#,
+            r#"{"type":"users.create","email":"nope"}"#,
+            r#"{"type":"users.create","email":"a@b.test","firstname":"a\nb"}"#,
+            r#"{"type":"users.set_enabled","id":"0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a11"}"#,
+        ] {
+            assert!(IamOperation::try_from(raw).is_err(), "{raw}");
+        }
+        let long = format!(
+            r#"{{"type":"users.create","email":"a@b.test","lastname":"{}"}}"#,
+            "x".repeat(MAX_DISPLAY_NAME_CHARS + 1)
+        );
+        assert!(IamOperation::try_from(long.as_str()).is_err());
+    }
+
+    #[test]
+    fn a_user_email_and_names_never_reach_a_log_line() {
+        let operation = IamOperation::try_from(
+            r#"{"type":"users.create","email":"alice@acme.test","firstname":"Alice","lastname":"Martin"}"#,
+        )
+        .unwrap();
+
+        let shown = format!("{operation:?}");
+        for secret in ["alice", "Alice", "Martin"] {
+            assert!(!shown.contains(secret), "{shown}");
         }
     }
 

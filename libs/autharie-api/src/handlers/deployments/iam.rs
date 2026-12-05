@@ -61,6 +61,35 @@ pub enum IamOperationBody {
         #[schema(max_length = 100, example = "Acme Santé partners")]
         display_name: Option<String>,
     },
+    #[serde(rename = "users.list")]
+    UsersList {
+        #[schema(minimum = 1, example = 1)]
+        page: Option<u32>,
+        #[schema(minimum = 1, maximum = 50, example = 25)]
+        limit: Option<u32>,
+        search: Option<String>,
+    },
+    #[serde(rename = "users.get")]
+    UsersGet { id: Uuid },
+    #[serde(rename = "users.create")]
+    UsersCreate {
+        #[schema(max_length = 254, example = "alice@acme.test")]
+        email: String,
+        #[schema(max_length = 100)]
+        firstname: Option<String>,
+        #[schema(max_length = 100)]
+        lastname: Option<String>,
+    },
+    #[serde(rename = "users.set_enabled")]
+    UsersSetEnabled { id: Uuid, enabled: bool },
+    #[serde(rename = "users.reset_password")]
+    UsersResetPassword { id: Uuid },
+    #[serde(rename = "users.unlock")]
+    UsersUnlock { id: Uuid },
+    #[serde(rename = "users.revoke_sessions")]
+    UsersRevokeSessions { id: Uuid },
+    #[serde(rename = "users.delete")]
+    UsersDelete { id: Uuid },
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -105,8 +134,35 @@ fn refused(rejection: JsonRejection) -> ApiError {
     }
 }
 
+fn bad_request(error: autharie_core::iam::IamError) -> ApiError {
+    ApiError::BadRequest {
+        reason: error.to_string(),
+    }
+}
+
 fn operation_from(body: IamOperationBody) -> Result<IamOperation, ApiError> {
     match body {
+        IamOperationBody::UsersList {
+            page,
+            limit,
+            search,
+        } => IamOperation::users_list(page, limit, search.as_deref()).map_err(bad_request),
+        IamOperationBody::UsersGet { id } => Ok(IamOperation::UsersGet { id }),
+        IamOperationBody::UsersCreate {
+            email,
+            firstname,
+            lastname,
+        } => IamOperation::users_create(&email, firstname.as_deref(), lastname.as_deref())
+            .map_err(bad_request),
+        IamOperationBody::UsersSetEnabled { id, enabled } => {
+            Ok(IamOperation::UsersSetEnabled { id, enabled })
+        }
+        IamOperationBody::UsersResetPassword { id } => Ok(IamOperation::UsersResetPassword { id }),
+        IamOperationBody::UsersUnlock { id } => Ok(IamOperation::UsersUnlock { id }),
+        IamOperationBody::UsersRevokeSessions { id } => {
+            Ok(IamOperation::UsersRevokeSessions { id })
+        }
+        IamOperationBody::UsersDelete { id } => Ok(IamOperation::UsersDelete { id }),
         IamOperationBody::ApplicationsList {
             page,
             limit,
@@ -142,7 +198,7 @@ fn input_from(body: IamRequestBody) -> Result<IamInput, ApiError> {
     path = "/{organisation_id}/deployments/{deployment_id}/iam/requests",
     summary = "ask the data plane for one operation on one realm",
     tag = "iam",
-    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. Reads require VIEW_INSTANCES; `admin_access.issue`, `admin_user.issue` and `realms.create` require MANAGE_INSTANCES.",
+    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`, `users.list`, `users.get`, `users.create`, `users.set_enabled`, `users.reset_password`, `users.unlock`, `users.revoke_sessions`, `users.delete`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. The `users.*` operations work in any realm. `users.list` takes `page`, `limit` (1 to 50, default 25) and `search` like `applications.list` and answers `{ items, next_page? }`; `users.get` takes an `id` and answers the user with `required_actions` and `sessions`; `users.create` takes an `email` and optional `firstname` and `lastname` and answers `{ id, username, temporary_password }`; `users.set_enabled` takes an `id` and `enabled` and answers `{ id }`; `users.reset_password` takes an `id` and answers `{ id, temporary_password }`; `users.unlock` and `users.delete` take an `id` and answer `{ id }`; `users.revoke_sessions` takes an `id` and answers `{ id, revoked }`. Reads (`applications.*`, `users.list`, `users.get`) require VIEW_INSTANCES; the other operations require MANAGE_INSTANCES.",
     params(IamRequestsRoute),
     request_body = IamRequestBody,
     responses(
@@ -443,5 +499,91 @@ mod tests {
         .unwrap();
 
         assert_eq!(pending, json!({ "data": { "status": "pending" } }));
+    }
+
+    #[test]
+    fn spec_iam_users_1_a_users_list_without_parameters_defaults_to_page_1_limit_25() {
+        let input = read(body(json!({ "type": "users.list" }))).expect("accepted");
+
+        assert_eq!(
+            input.operation,
+            IamOperation::users_list(None, None, None).unwrap()
+        );
+    }
+
+    #[test]
+    fn spec_iam_users_2_each_users_body_is_read() {
+        let id = Uuid::new_v4();
+        let cases = [
+            (
+                json!({ "type": "users.get", "id": id }),
+                IamOperation::UsersGet { id },
+            ),
+            (
+                json!({ "type": "users.create", "email": "a@b.test", "firstname": "Al" }),
+                IamOperation::users_create("a@b.test", Some("Al"), None).unwrap(),
+            ),
+            (
+                json!({ "type": "users.set_enabled", "id": id, "enabled": false }),
+                IamOperation::UsersSetEnabled { id, enabled: false },
+            ),
+            (
+                json!({ "type": "users.reset_password", "id": id }),
+                IamOperation::UsersResetPassword { id },
+            ),
+            (
+                json!({ "type": "users.unlock", "id": id }),
+                IamOperation::UsersUnlock { id },
+            ),
+            (
+                json!({ "type": "users.revoke_sessions", "id": id }),
+                IamOperation::UsersRevokeSessions { id },
+            ),
+            (
+                json!({ "type": "users.delete", "id": id }),
+                IamOperation::UsersDelete { id },
+            ),
+        ];
+
+        for (operation, expected) in cases {
+            assert_eq!(
+                read(body(operation.clone())).expect("accepted").operation,
+                expected,
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_iam_users_3_unknown_fields_bad_ids_and_limits_are_refused() {
+        let id = Uuid::new_v4();
+        for operation in [
+            json!({ "type": "users.list", "path": "/x" }),
+            json!({ "type": "users.get", "id": id, "extra": 1 }),
+            json!({ "type": "users.get", "id": "not-a-uuid" }),
+            json!({ "type": "users.delete", "id": "not-a-uuid" }),
+            json!({ "type": "users.set_enabled", "id": id }),
+            json!({ "type": "users.set_enabled", "id": id, "enabled": "yes" }),
+            json!({ "type": "users.create" }),
+            json!({ "type": "users.create", "email": "a@b.test", "password": "x" }),
+            json!({ "type": "users.unlock", "id": id, "enabled": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<IamRequestBody>(body(operation.clone())).is_err(),
+                "{operation}"
+            );
+        }
+        for operation in [
+            json!({ "type": "users.list", "limit": 51 }),
+            json!({ "type": "users.list", "limit": 0 }),
+            json!({ "type": "users.list", "page": 0 }),
+            json!({ "type": "users.create", "email": "" }),
+            json!({ "type": "users.create", "email": "a@b.test", "lastname": "a\nb" }),
+        ] {
+            assert_eq!(
+                status_of(read(body(operation)).expect_err("refused")),
+                StatusCode::BAD_REQUEST
+            );
+        }
     }
 }

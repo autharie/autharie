@@ -37,6 +37,35 @@ enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_name: Option<String>,
     },
+    #[serde(rename = "users.list")]
+    ListUsers {
+        #[serde(default = "first_page")]
+        page: u32,
+        #[serde(default = "default_limit")]
+        limit: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        search: Option<String>,
+    },
+    #[serde(rename = "users.get")]
+    GetUser { id: Uuid },
+    #[serde(rename = "users.create")]
+    CreateUser {
+        email: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        firstname: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lastname: Option<String>,
+    },
+    #[serde(rename = "users.set_enabled")]
+    SetUserEnabled { id: Uuid, enabled: bool },
+    #[serde(rename = "users.reset_password")]
+    ResetUserPassword { id: Uuid },
+    #[serde(rename = "users.unlock")]
+    UnlockUser { id: Uuid },
+    #[serde(rename = "users.revoke_sessions")]
+    RevokeUserSessions { id: Uuid },
+    #[serde(rename = "users.delete")]
+    DeleteUser { id: Uuid },
 }
 
 fn first_page() -> u32 {
@@ -271,10 +300,44 @@ mod tests {
     }
 
     #[test]
+    fn each_user_operation_is_kept_as_its_json_string() {
+        for body in [
+            json!({ "type": "users.list", "page": 2, "limit": 50, "search": "al" }),
+            json!({ "type": "users.get", "id": APP }),
+            json!({ "type": "users.create", "email": "a@acme.test", "firstname": "A", "lastname": "B" }),
+            json!({ "type": "users.create", "email": "a@acme.test" }),
+            json!({ "type": "users.set_enabled", "id": APP, "enabled": false }),
+            json!({ "type": "users.reset_password", "id": APP }),
+            json!({ "type": "users.unlock", "id": APP }),
+            json!({ "type": "users.revoke_sessions", "id": APP }),
+            json!({ "type": "users.delete", "id": APP }),
+        ] {
+            let parsed = parse(&payload(body.clone())).expect("valid");
+            let stored: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+            assert_eq!(stored, body);
+        }
+    }
+
+    #[test]
+    fn a_users_list_without_parameters_takes_the_defaults() {
+        let parsed = parse(&payload(json!({ "type": "users.list" }))).expect("valid");
+
+        let stored: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+        assert_eq!(
+            stored,
+            json!({ "type": "users.list", "page": 1, "limit": 25 })
+        );
+    }
+
+    #[test]
     fn what_is_not_a_named_operation_is_refused() {
         for operation in [
             json!({ "type": "applications.delete", "id": APP }),
-            json!({ "type": "users.list" }),
+            json!({ "type": "users.purge" }),
+            json!({ "type": "users.get" }),
+            json!({ "type": "users.get", "id": "../../admin" }),
+            json!({ "type": "users.create" }),
+            json!({ "type": "users.set_enabled", "id": APP }),
             json!({ "type": "applications.get" }),
             json!({ "type": "applications.get", "id": "../../admin" }),
             json!({ "path": "/realms/master/clients" }),

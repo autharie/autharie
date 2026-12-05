@@ -8,6 +8,8 @@ pub const MAX_PAGE_SIZE: u32 = 50;
 pub const DEFAULT_PAGE_SIZE: u32 = 25;
 pub const MAX_SEARCH_CHARS: usize = 100;
 pub const MAX_DISPLAY_NAME_CHARS: usize = 100;
+pub const MAX_EMAIL_CHARS: usize = 254;
+pub const MAX_PERSON_NAME_CHARS: usize = 100;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,15 +25,31 @@ pub enum IamOperationKind {
     AdminAccessIssue,
     AdminUserIssue,
     RealmsCreate,
+    UsersList,
+    UsersGet,
+    UsersCreate,
+    UsersSetEnabled,
+    UsersResetPassword,
+    UsersUnlock,
+    UsersRevokeSessions,
+    UsersDelete,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 13] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
         Self::AdminUserIssue,
         Self::RealmsCreate,
+        Self::UsersList,
+        Self::UsersGet,
+        Self::UsersCreate,
+        Self::UsersSetEnabled,
+        Self::UsersResetPassword,
+        Self::UsersUnlock,
+        Self::UsersRevokeSessions,
+        Self::UsersDelete,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -41,6 +59,14 @@ impl IamOperationKind {
             Self::AdminAccessIssue => "admin_access.issue",
             Self::AdminUserIssue => "admin_user.issue",
             Self::RealmsCreate => "realms.create",
+            Self::UsersList => "users.list",
+            Self::UsersGet => "users.get",
+            Self::UsersCreate => "users.create",
+            Self::UsersSetEnabled => "users.set_enabled",
+            Self::UsersResetPassword => "users.reset_password",
+            Self::UsersUnlock => "users.unlock",
+            Self::UsersRevokeSessions => "users.revoke_sessions",
+            Self::UsersDelete => "users.delete",
         }
     }
 
@@ -51,14 +77,32 @@ impl IamOperationKind {
             "admin_access.issue" => Some(Self::AdminAccessIssue),
             "admin_user.issue" => Some(Self::AdminUserIssue),
             "realms.create" => Some(Self::RealmsCreate),
+            "users.list" => Some(Self::UsersList),
+            "users.get" => Some(Self::UsersGet),
+            "users.create" => Some(Self::UsersCreate),
+            "users.set_enabled" => Some(Self::UsersSetEnabled),
+            "users.reset_password" => Some(Self::UsersResetPassword),
+            "users.unlock" => Some(Self::UsersUnlock),
+            "users.revoke_sessions" => Some(Self::UsersRevokeSessions),
+            "users.delete" => Some(Self::UsersDelete),
             _ => None,
         }
     }
 
     pub fn access(&self) -> IamAccess {
         match self {
-            Self::ApplicationsList | Self::ApplicationsGet => IamAccess::Read,
-            Self::AdminAccessIssue | Self::AdminUserIssue | Self::RealmsCreate => IamAccess::Write,
+            Self::ApplicationsList | Self::ApplicationsGet | Self::UsersList | Self::UsersGet => {
+                IamAccess::Read
+            }
+            Self::AdminAccessIssue
+            | Self::AdminUserIssue
+            | Self::RealmsCreate
+            | Self::UsersCreate
+            | Self::UsersSetEnabled
+            | Self::UsersResetPassword
+            | Self::UsersUnlock
+            | Self::UsersRevokeSessions
+            | Self::UsersDelete => IamAccess::Write,
         }
     }
 }
@@ -168,6 +212,62 @@ impl DisplayName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserEmail(String);
+
+impl UserEmail {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("an email is required"));
+        }
+        if value.chars().count() > MAX_EMAIL_CHARS {
+            return Err(IamError::invalid(format!(
+                "an email is at most {MAX_EMAIL_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "an email may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonName(String);
+
+impl PersonName {
+    pub fn parse(value: &str) -> Result<Option<Self>, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Ok(None);
+        }
+        if value.chars().count() > MAX_PERSON_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "a name is at most {MAX_PERSON_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid("a name may not hold control characters"));
+        }
+
+        Ok(Some(Self(value.to_string())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
         page: Page,
@@ -183,6 +283,35 @@ pub enum IamOperation {
         name: IamRealm,
         display_name: Option<DisplayName>,
     },
+    UsersList {
+        page: Page,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+    },
+    UsersGet {
+        id: Uuid,
+    },
+    UsersCreate {
+        email: UserEmail,
+        firstname: Option<PersonName>,
+        lastname: Option<PersonName>,
+    },
+    UsersSetEnabled {
+        id: Uuid,
+        enabled: bool,
+    },
+    UsersResetPassword {
+        id: Uuid,
+    },
+    UsersUnlock {
+        id: Uuid,
+    },
+    UsersRevokeSessions {
+        id: Uuid,
+    },
+    UsersDelete {
+        id: Uuid,
+    },
 }
 
 impl IamOperation {
@@ -195,6 +324,30 @@ impl IamOperation {
             page: page.map_or(Ok(Page::first()), Page::parse)?,
             limit: limit.map_or(Ok(PageSize::default()), PageSize::parse)?,
             search: search.map(SearchTerm::parse).transpose()?.flatten(),
+        })
+    }
+
+    pub fn users_list(
+        page: Option<u32>,
+        limit: Option<u32>,
+        search: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::UsersList {
+            page: page.map_or(Ok(Page::first()), Page::parse)?,
+            limit: limit.map_or(Ok(PageSize::default()), PageSize::parse)?,
+            search: search.map(SearchTerm::parse).transpose()?.flatten(),
+        })
+    }
+
+    pub fn users_create(
+        email: &str,
+        firstname: Option<&str>,
+        lastname: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::UsersCreate {
+            email: UserEmail::parse(email)?,
+            firstname: firstname.map(PersonName::parse).transpose()?.flatten(),
+            lastname: lastname.map(PersonName::parse).transpose()?.flatten(),
         })
     }
 
@@ -212,6 +365,14 @@ impl IamOperation {
             Self::AdminAccessIssue => IamOperationKind::AdminAccessIssue,
             Self::AdminUserIssue => IamOperationKind::AdminUserIssue,
             Self::RealmsCreate { .. } => IamOperationKind::RealmsCreate,
+            Self::UsersList { .. } => IamOperationKind::UsersList,
+            Self::UsersGet { .. } => IamOperationKind::UsersGet,
+            Self::UsersCreate { .. } => IamOperationKind::UsersCreate,
+            Self::UsersSetEnabled { .. } => IamOperationKind::UsersSetEnabled,
+            Self::UsersResetPassword { .. } => IamOperationKind::UsersResetPassword,
+            Self::UsersUnlock { .. } => IamOperationKind::UsersUnlock,
+            Self::UsersRevokeSessions { .. } => IamOperationKind::UsersRevokeSessions,
+            Self::UsersDelete { .. } => IamOperationKind::UsersDelete,
         }
     }
 
@@ -330,7 +491,15 @@ mod tests {
                 | IamOperationKind::ApplicationsGet
                 | IamOperationKind::AdminAccessIssue
                 | IamOperationKind::AdminUserIssue
-                | IamOperationKind::RealmsCreate => kind,
+                | IamOperationKind::RealmsCreate
+                | IamOperationKind::UsersList
+                | IamOperationKind::UsersGet
+                | IamOperationKind::UsersCreate
+                | IamOperationKind::UsersSetEnabled
+                | IamOperationKind::UsersResetPassword
+                | IamOperationKind::UsersUnlock
+                | IamOperationKind::UsersRevokeSessions
+                | IamOperationKind::UsersDelete => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -433,5 +602,69 @@ mod tests {
         }
         assert_eq!(IamOperationKind::parse("applications.delete"), None);
         assert_eq!(IamOperationKind::parse("/realms/master/clients"), None);
+    }
+
+    #[test]
+    fn spec_iam_users_a_list_defaults_to_the_first_page_of_25() {
+        assert_eq!(
+            IamOperation::users_list(None, None, None).unwrap(),
+            IamOperation::UsersList {
+                page: Page::first(),
+                limit: PageSize::parse(25).unwrap(),
+                search: None,
+            }
+        );
+        assert!(IamOperation::users_list(None, Some(51), None).is_err());
+        assert!(IamOperation::users_list(Some(0), None, None).is_err());
+        assert!(IamOperation::users_list(None, None, Some("a\nb")).is_err());
+    }
+
+    #[test]
+    fn spec_iam_users_4_two_users_operations_read_and_six_write() {
+        let id = Uuid::nil();
+        let operations = [
+            IamOperation::users_list(None, None, None).unwrap(),
+            IamOperation::UsersGet { id },
+            IamOperation::users_create("a@b.test", None, None).unwrap(),
+            IamOperation::UsersSetEnabled { id, enabled: true },
+            IamOperation::UsersResetPassword { id },
+            IamOperation::UsersUnlock { id },
+            IamOperation::UsersRevokeSessions { id },
+            IamOperation::UsersDelete { id },
+        ];
+        let reads: Vec<_> = operations
+            .iter()
+            .filter(|operation| operation.access() == IamAccess::Read)
+            .map(|operation| operation.kind().as_str())
+            .collect();
+
+        assert_eq!(reads, ["users.list", "users.get"]);
+        for operation in &operations {
+            assert_eq!(operation.access(), operation.kind().access());
+            assert!(operation.check_realm("customers").is_ok());
+            assert_eq!(
+                IamOperationKind::parse(operation.kind().as_str()),
+                Some(operation.kind())
+            );
+        }
+    }
+
+    #[test]
+    fn spec_iam_users_create_bounds_the_email_and_names() {
+        let operation = IamOperation::users_create(" a@b.test ", Some(" Al "), Some(" ")).unwrap();
+
+        assert_eq!(
+            operation,
+            IamOperation::UsersCreate {
+                email: UserEmail::parse("a@b.test").unwrap(),
+                firstname: PersonName::parse("Al").unwrap(),
+                lastname: None,
+            }
+        );
+        assert!(IamOperation::users_create("", None, None).is_err());
+        assert!(IamOperation::users_create("a\n@b.test", None, None).is_err());
+        assert!(IamOperation::users_create(&"a".repeat(255), None, None).is_err());
+        assert!(IamOperation::users_create("a@b.test", Some(&"a".repeat(101)), None).is_err());
+        assert!(IamOperation::users_create("a@b.test", None, Some("a\tb")).is_err());
     }
 }
