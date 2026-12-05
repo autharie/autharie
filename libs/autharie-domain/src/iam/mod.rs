@@ -17,7 +17,8 @@ mod service_tests;
 pub use entities::{IamFetch, IamInput, IamOutcome, IamRealm, IamRequest, IamState, IamVerdict};
 pub use envelope::{Envelope, MAX_ENVELOPE_BYTES};
 pub use operation::{
-    IamAccess, IamOperation, IamOperationKind, MAX_PAGE_SIZE, Page, PageSize, SearchTerm,
+    DisplayName, IamAccess, IamOperation, IamOperationKind, MAX_PAGE_SIZE, Page, PageSize,
+    SearchTerm,
 };
 pub use payload::{AskedOperation, IamActionPayload};
 

@@ -601,6 +601,60 @@ async fn an_admin_user_is_issued_to_the_email_of_the_caller_s_own_account() {
 }
 
 #[tokio::test]
+async fn spec_realms_create_r1_a_realm_is_created_from_master_and_the_action_carries_its_name() {
+    let world = ferriskey();
+
+    world
+        .service
+        .ask_iam(
+            caller("alice"),
+            OrganisationId(ORGANISATION),
+            DeploymentId(DEPLOYMENT),
+            input(
+                "master",
+                IamOperation::realms_create("partners", Some("Acme")).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+
+    let actions = world.written.actions.lock().unwrap().clone();
+    assert_eq!(
+        actions[0].payload.data["operation"],
+        json!({ "type": "realms.create", "name": "partners", "display_name": "Acme" })
+    );
+    assert_eq!(actions[0].payload.data["realm"], "master");
+    assert_eq!(
+        world.memory.rows()[0].request.operation,
+        IamOperationKind::RealmsCreate
+    );
+}
+
+#[tokio::test]
+async fn spec_realms_create_r2_r4_creating_a_realm_is_refused_outside_master_or_for_a_known_name_before_anything_is_stored()
+ {
+    let world = ferriskey();
+
+    for (realm, name) in [("customers", "partners"), ("master", "customers")] {
+        let refused = world
+            .service
+            .ask_iam(
+                caller("alice"),
+                OrganisationId(ORGANISATION),
+                DeploymentId(DEPLOYMENT),
+                input(realm, IamOperation::realms_create(name, None).unwrap()),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(is_iam(refused), IamError::Invalid { .. }));
+    }
+    assert!(world.memory.rows().is_empty());
+    assert!(world.written.actions.lock().unwrap().is_empty());
+    assert!(world.written.audit.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn an_api_client_cannot_be_issued_an_admin_user() {
     let world = ferriskey();
     let client = Identity::Client(autharie_auth::Client {

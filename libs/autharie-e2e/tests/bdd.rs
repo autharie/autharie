@@ -2,6 +2,7 @@ mod bdd {
     pub mod customer_cloud;
     pub mod iam_settings;
     pub mod reachability;
+    pub mod realms_create;
     pub mod signals;
     pub mod upgrade;
     pub mod upgrade_request;
@@ -10,6 +11,7 @@ mod bdd {
 use bdd::customer_cloud::CustomerCloudWorld;
 use bdd::iam_settings::IamSettingsWorld;
 use bdd::reachability::ReachabilityWorld;
+use bdd::realms_create::RealmsCreateWorld;
 use bdd::signals::SignalsWorld;
 use bdd::upgrade::UpgradeWorld;
 use bdd::upgrade_request::UpgradeRequestWorld;
@@ -84,6 +86,17 @@ async fn the_customer_cloud_scenarios_pass() {
         .with_default_cli()
         .fail_on_skipped()
         .filter_run("tests/features/customer_cloud", not_wip)
+        .await;
+
+    assert!(!summary.execution_has_failed(), "{summary:?}");
+}
+
+#[tokio::test]
+async fn the_realms_create_scenarios_pass() {
+    let summary = RealmsCreateWorld::cucumber()
+        .with_default_cli()
+        .fail_on_skipped()
+        .filter_run("tests/features/realms_create", not_wip)
         .await;
 
     assert!(!summary.execution_has_failed(), "{summary:?}");

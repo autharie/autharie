@@ -117,7 +117,7 @@ async fn a_request_round_trips_and_is_found_only_under_its_own_deployment() {
 }
 
 #[tokio::test]
-async fn every_operation_kind_can_be_stored() {
+async fn spec_realms_create_r6_every_operation_kind_can_be_stored() {
     let Some(pool) = pool().await else {
         return;
     };

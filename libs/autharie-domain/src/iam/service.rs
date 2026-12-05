@@ -32,6 +32,28 @@ use crate::{
 
 const AUDIT_TARGET: &str = "deployment_iam";
 
+fn check_known(known: &[String], realm: &IamRealm) -> Result<(), IamError> {
+    if known.iter().any(|known| known == realm.as_str()) {
+        return Ok(());
+    }
+
+    Err(IamError::invalid(format!(
+        "the realm '{}' does not exist on this deployment",
+        realm.as_str()
+    )))
+}
+
+fn refuse_taken(known: &[String], name: &IamRealm) -> Result<(), IamError> {
+    if known.iter().any(|known| known == name.as_str()) {
+        return Err(IamError::invalid(format!(
+            "a realm named '{}' already exists on this deployment",
+            name.as_str()
+        )));
+    }
+
+    Ok(())
+}
+
 pub struct IamServiceImpl<D, I, R, A, AU, U, P, C = SystemClock>
 where
     A: ActionRepository,
@@ -128,24 +150,6 @@ where
         }
 
         Ok(deployment)
-    }
-
-    async fn check_realm(
-        &self,
-        deployment_id: DeploymentId,
-        realm: &IamRealm,
-    ) -> Result<(), CoreError> {
-        let known = self.realms.known_realms(deployment_id).await?;
-
-        if known.iter().any(|known| known == realm.as_str()) {
-            return Ok(());
-        }
-
-        Err(IamError::invalid(format!(
-            "the realm '{}' does not exist on this deployment",
-            realm.as_str()
-        ))
-        .into())
     }
 
     async fn requester_email(
@@ -267,7 +271,11 @@ where
         let deployment = self
             .ferriskey_deployment(organisation_id, deployment_id)
             .await?;
-        self.check_realm(deployment_id, &input.realm).await?;
+        let known = self.realms.known_realms(deployment_id).await?;
+        check_known(&known, &input.realm)?;
+        if let IamOperation::RealmsCreate { name, .. } = &input.operation {
+            refuse_taken(&known, name)?;
+        }
         let requester = self.requester_email(&identity, &input.operation).await?;
 
         let now = self.clock.now();

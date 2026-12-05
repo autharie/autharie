@@ -31,7 +31,7 @@ pub(super) trait Caller: Send + Sync {
     fn call(&self, request: &ApiRequest) -> impl Future<Output = Result<Value, ApiFailure>> + Send;
 }
 
-fn failure(failure: ApiFailure) -> AgentsError {
+pub(super) fn failure(failure: ApiFailure) -> AgentsError {
     match failure {
         ApiFailure::Unauthorized => AgentsError::Retry {
             message: "FerrisKey refused the admin token".to_string(),

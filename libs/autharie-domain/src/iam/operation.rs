@@ -2,11 +2,12 @@ use std::num::NonZeroU32;
 
 use uuid::Uuid;
 
-use super::IamError;
+use super::{IamError, IamRealm};
 
 pub const MAX_PAGE_SIZE: u32 = 50;
 pub const DEFAULT_PAGE_SIZE: u32 = 25;
 pub const MAX_SEARCH_CHARS: usize = 100;
+pub const MAX_DISPLAY_NAME_CHARS: usize = 100;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,14 +22,16 @@ pub enum IamOperationKind {
     ApplicationsGet,
     AdminAccessIssue,
     AdminUserIssue,
+    RealmsCreate,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
         Self::AdminUserIssue,
+        Self::RealmsCreate,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -37,6 +40,7 @@ impl IamOperationKind {
             Self::ApplicationsGet => "applications.get",
             Self::AdminAccessIssue => "admin_access.issue",
             Self::AdminUserIssue => "admin_user.issue",
+            Self::RealmsCreate => "realms.create",
         }
     }
 
@@ -46,6 +50,7 @@ impl IamOperationKind {
             "applications.get" => Some(Self::ApplicationsGet),
             "admin_access.issue" => Some(Self::AdminAccessIssue),
             "admin_user.issue" => Some(Self::AdminUserIssue),
+            "realms.create" => Some(Self::RealmsCreate),
             _ => None,
         }
     }
@@ -53,7 +58,7 @@ impl IamOperationKind {
     pub fn access(&self) -> IamAccess {
         match self {
             Self::ApplicationsList | Self::ApplicationsGet => IamAccess::Read,
-            Self::AdminAccessIssue | Self::AdminUserIssue => IamAccess::Write,
+            Self::AdminAccessIssue | Self::AdminUserIssue | Self::RealmsCreate => IamAccess::Write,
         }
     }
 }
@@ -134,6 +139,35 @@ impl SearchTerm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayName(String);
+
+impl DisplayName {
+    pub fn parse(value: &str) -> Result<Option<Self>, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Ok(None);
+        }
+        if value.chars().count() > MAX_DISPLAY_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "a display name is at most {MAX_DISPLAY_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a display name may not hold control characters",
+            ));
+        }
+
+        Ok(Some(Self(value.to_string())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
         page: Page,
@@ -145,6 +179,10 @@ pub enum IamOperation {
     },
     AdminAccessIssue,
     AdminUserIssue,
+    RealmsCreate {
+        name: IamRealm,
+        display_name: Option<DisplayName>,
+    },
 }
 
 impl IamOperation {
@@ -160,12 +198,20 @@ impl IamOperation {
         })
     }
 
+    pub fn realms_create(name: &str, display_name: Option<&str>) -> Result<Self, IamError> {
+        Ok(Self::RealmsCreate {
+            name: IamRealm::parse(name).map_err(|error| IamError::invalid(error.to_string()))?,
+            display_name: display_name.map(DisplayName::parse).transpose()?.flatten(),
+        })
+    }
+
     pub fn kind(&self) -> IamOperationKind {
         match self {
             Self::ApplicationsList { .. } => IamOperationKind::ApplicationsList,
             Self::ApplicationsGet { .. } => IamOperationKind::ApplicationsGet,
             Self::AdminAccessIssue => IamOperationKind::AdminAccessIssue,
             Self::AdminUserIssue => IamOperationKind::AdminUserIssue,
+            Self::RealmsCreate { .. } => IamOperationKind::RealmsCreate,
         }
     }
 
@@ -176,6 +222,9 @@ impl IamOperation {
                     "admin access is issued in the realm '{ADMIN_ACCESS_REALM}' only"
                 )))
             }
+            Self::RealmsCreate { .. } if realm != ADMIN_ACCESS_REALM => Err(IamError::invalid(
+                format!("a realm is created from the realm '{ADMIN_ACCESS_REALM}' only"),
+            )),
             _ => Ok(()),
         }
     }
@@ -280,7 +329,8 @@ mod tests {
                 IamOperationKind::ApplicationsList
                 | IamOperationKind::ApplicationsGet
                 | IamOperationKind::AdminAccessIssue
-                | IamOperationKind::AdminUserIssue => kind,
+                | IamOperationKind::AdminUserIssue
+                | IamOperationKind::RealmsCreate => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -309,6 +359,51 @@ mod tests {
                 .check_realm("customers")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn spec_realms_create_r2_creating_a_realm_writes_in_master_only() {
+        let operation = IamOperation::realms_create("partners", Some("  Acme  ")).unwrap();
+
+        assert_eq!(
+            IamOperationKind::parse("realms.create"),
+            Some(IamOperationKind::RealmsCreate)
+        );
+        assert_eq!(IamOperationKind::RealmsCreate.as_str(), "realms.create");
+        assert_eq!(operation.access(), IamAccess::Write);
+        assert_eq!(operation.kind(), IamOperationKind::RealmsCreate);
+        assert!(operation.check_realm("master").is_ok());
+        assert!(operation.check_realm("customers").is_err());
+    }
+
+    #[test]
+    fn spec_realms_create_r3_a_realm_name_follows_the_realm_rules() {
+        assert!(IamOperation::realms_create("a-b_9", None).is_ok());
+        assert!(IamOperation::realms_create("", None).is_err());
+        assert!(IamOperation::realms_create("a/b", None).is_err());
+        assert!(IamOperation::realms_create(&"a".repeat(101), None).is_err());
+    }
+
+    #[test]
+    fn spec_realms_create_r3_a_display_name_is_trimmed_bounded_and_blank_means_none() {
+        assert_eq!(DisplayName::parse("  \t ").unwrap(), None);
+        assert_eq!(
+            DisplayName::parse(" Acme Santé ")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "Acme Santé"
+        );
+        assert!(DisplayName::parse(&"é".repeat(MAX_DISPLAY_NAME_CHARS)).is_ok());
+        assert!(DisplayName::parse(&"a".repeat(MAX_DISPLAY_NAME_CHARS + 1)).is_err());
+        assert!(DisplayName::parse("a\nb").is_err());
+        assert!(matches!(
+            IamOperation::realms_create("x", Some(" ")).unwrap(),
+            IamOperation::RealmsCreate {
+                display_name: None,
+                ..
+            }
+        ));
     }
 
     #[test]

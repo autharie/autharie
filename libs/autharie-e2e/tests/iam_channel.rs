@@ -4,7 +4,9 @@ use autharie_domain::iam::{
     IamOutcome as ControlPlaneOutcome, IamVerdict,
 };
 use autharie_operator_core::domain::agents::sealing::SealingKey;
-use autharie_operator_core::domain::iam::IamOperation as OperatorOperation;
+use autharie_operator_core::domain::iam::{
+    DisplayName, IamOperation as OperatorOperation, RealmName,
+};
 use chrono::{Duration, Utc};
 use genesis_core::domain::entities::iam_outcome::IamOutcomeReport;
 use genesis_core::domain::entities::iam_payload::IamRequestPayloadV1;
@@ -96,6 +98,35 @@ fn an_admin_user_asked_by_the_control_plane_reaches_the_operator_with_the_reques
         panic!("an admin user stays an admin user");
     };
     assert_eq!(email.as_str(), "alice@acme.test");
+}
+
+#[test]
+fn spec_realms_create_r10_a_realm_asked_by_the_control_plane_reaches_genesis_and_the_operator() {
+    let (_, action) = the_action_asked_by(
+        &ControlPlaneOperation::realms_create("partners", Some("Acme Santé")).expect("valid"),
+        None,
+        "master",
+    );
+
+    let payload = IamRequestPayloadV1::from_value(&action).expect("genesis reads the action");
+    let read = OperatorOperation::try_from(payload.entry.operation.as_str())
+        .expect("the operator reads what genesis wrote");
+
+    assert_eq!(
+        read,
+        OperatorOperation::RealmsCreate {
+            name: RealmName::parse("partners").expect("a name"),
+            display_name: DisplayName::parse("Acme Santé").expect("a display name"),
+        }
+    );
+    let bare = the_action_asked_by(
+        &ControlPlaneOperation::realms_create("partners", Some("  ")).expect("valid"),
+        None,
+        "master",
+    )
+    .1;
+    let payload = IamRequestPayloadV1::from_value(&bare).expect("genesis reads the action");
+    assert!(!payload.entry.operation.contains("display_name"));
 }
 
 #[test]
