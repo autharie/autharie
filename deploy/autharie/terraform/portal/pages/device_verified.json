@@ -1,0 +1,55 @@
+[
+  {
+    "type": "card",
+    "props": {
+      "maxWidth": "360px",
+      "align": "center",
+      "backgroundColor": "transparent",
+      "boxShadow": "none",
+      "borderColor": "transparent",
+      "padding": "0",
+      "gap": "20px"
+    },
+    "styles": {},
+    "children": [
+      {
+        "type": "card-header",
+        "props": {
+          "textAlign": "left",
+          "gap": "4px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "heading",
+            "props": {
+              "level": "1",
+              "textAlign": "left",
+              "fontWeight": "600",
+              "fontSize": "22px"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Device approved",
+            "id": "device-verified-4"
+          },
+          {
+            "type": "text",
+            "props": {
+              "textAlign": "left",
+              "fontSize": "14px",
+              "lineHeight": "1.5",
+              "color": "color-mix(in srgb, var(--fk-color-body-text) 68%, var(--fk-color-page-bg))"
+            },
+            "styles": {},
+            "children": [],
+            "content": "You can now return to the device that requested access. It should sign in automatically within a few seconds.",
+            "id": "device-verified-5"
+          }
+        ],
+        "id": "device-verified-2"
+      }
+    ],
+    "id": "device-verified-1"
+  }
+]

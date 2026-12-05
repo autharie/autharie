@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 304" width="480" height="304" role="img" aria-label="An Autharie instance dashboard: sign-ins, token latency and instance health">
+  <style>
+    svg { --widget: #ffffff; --border: #e2dfe6; --ink: #221f27; --muted: #66646f; --brand: #5b3ce6; --good: #1f9d63; --warn: #b7791f; }
+    @media (prefers-color-scheme: dark) {
+      svg { --widget: #1c1b1e; --border: #2e2b31; --ink: #f4f2f7; --muted: #b3afbc; --brand: #a893ff; --good: #4cc38a; --warn: #e5a83b; }
+    }
+    text { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; fill: var(--ink); }
+    .card { fill: var(--widget); stroke: var(--border); }
+    .box { fill: none; stroke: var(--border); }
+    .rule { stroke: var(--border); }
+    .ink { fill: var(--ink); }
+    .muted { fill: var(--muted); }
+    .label { fill: var(--muted); font-size: 11px; }
+    .value { font-size: 22px; font-weight: 600; }
+    .pill-text { font-size: 11px; font-weight: 600; text-anchor: middle; }
+    .good { fill: var(--good); }
+    .warn { fill: var(--warn); }
+    .brand { fill: var(--brand); }
+    .pill-good { fill: var(--good); fill-opacity: .1; stroke: var(--good); stroke-opacity: .45; }
+    .pill-warn { fill: var(--warn); fill-opacity: .1; stroke: var(--warn); stroke-opacity: .45; }
+    .spark { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+
+  <rect class="card" x="0.5" y="0.5" width="479" height="303" rx="10"/>
+
+  <circle class="good" cx="18" cy="22" r="3.5"/>
+  <text class="ink" x="28" y="26.5" font-size="13" font-weight="600">acme-production</text>
+  <text class="muted" x="142" y="26.5" font-size="13">FerrisKey 0.12.0</text>
+  <rect class="pill-good" x="410.5" y="12.5" width="56" height="19" rx="9.5"/>
+  <text class="pill-text good" x="438.5" y="26">Healthy</text>
+  <line class="rule" x1="0.5" y1="44.5" x2="479.5" y2="44.5"/>
+
+  <rect class="box" x="12.5" y="56.5" width="222" height="100" rx="8"/>
+  <text class="label" x="24" y="78">Sign-ins, 24 h</text>
+  <text class="value brand" x="24" y="106">12 480</text>
+  <polyline class="spark" style="stroke: var(--brand)" transform="translate(24 118)" points="2,22 14,20 26,21 38,16 50,18 62,12 74,14 86,9 98,10 110,5 118,6"/>
+
+  <rect class="box" x="246.5" y="56.5" width="222" height="100" rx="8"/>
+  <text class="label" x="258" y="78">Token p95</text>
+  <text class="value good" x="258" y="106">38 ms</text>
+  <polyline class="spark" style="stroke: var(--good)" transform="translate(258 118)" points="2,14 14,15 26,13 38,15 50,14 62,16 74,13 86,14 98,12 110,14 118,13"/>
+
+  <rect class="box" x="12.5" y="168.5" width="456" height="123" rx="8"/>
+  <line class="rule" x1="12.5" y1="209.5" x2="468.5" y2="209.5"/>
+  <line class="rule" x1="12.5" y1="250.5" x2="468.5" y2="250.5"/>
+
+  <text class="mono" x="24" y="193">acme-production</text>
+  <text class="mono muted" x="300" y="193">eu-west</text>
+  <rect class="pill-good" x="400.5" y="179.5" width="56" height="19" rx="9.5"/>
+  <text class="pill-text good" x="428.5" y="193">Healthy</text>
+
+  <text class="mono" x="24" y="234">acme-staging</text>
+  <text class="mono muted" x="300" y="234">eu-west</text>
+  <rect class="pill-warn" x="384.5" y="220.5" width="72" height="19" rx="9.5"/>
+  <text class="pill-text warn" x="420.5" y="234">Upgrading</text>
+
+  <text class="mono" x="24" y="275">partner-portal</text>
+  <text class="mono muted" x="300" y="275">private</text>
+  <rect class="pill-good" x="400.5" y="261.5" width="56" height="19" rx="9.5"/>
+  <text class="pill-text good" x="428.5" y="275">Healthy</text>
+</svg>

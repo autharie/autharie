@@ -1,0 +1,100 @@
+[
+  {
+    "type": "card",
+    "props": {
+      "maxWidth": "360px",
+      "align": "center",
+      "backgroundColor": "transparent",
+      "boxShadow": "none",
+      "borderColor": "transparent",
+      "padding": "0",
+      "gap": "20px"
+    },
+    "styles": {},
+    "children": [
+      {
+        "type": "card-header",
+        "props": {
+          "textAlign": "left",
+          "gap": "4px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "heading",
+            "props": {
+              "level": "1",
+              "textAlign": "left",
+              "fontWeight": "600",
+              "fontSize": "22px"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Sign in by email",
+            "id": "magic-link-request-3"
+          },
+          {
+            "type": "text",
+            "props": {
+              "textAlign": "left",
+              "fontSize": "14px",
+              "lineHeight": "1.5",
+              "color": "color-mix(in srgb, var(--fk-color-body-text) 68%, var(--fk-color-page-bg))"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Enter your email address and we will send you a link to sign in.",
+            "id": "magic-link-request-4"
+          }
+        ],
+        "id": "magic-link-request-2"
+      },
+      {
+        "type": "card-content",
+        "props": {
+          "gap": "12px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "email_input",
+            "props": {
+              "label": "Email",
+              "placeholder": "you@example.com",
+              "type": "text",
+              "name": "email"
+            },
+            "styles": {},
+            "children": [],
+            "id": "magic-link-request-6"
+          },
+          {
+            "type": "submit_button",
+            "props": {
+              "variant": "primary",
+              "fullWidth": "true",
+              "submit": "true",
+              "align": "center"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Send magic link",
+            "id": "magic-link-request-7"
+          },
+          {
+            "type": "back_to_login_link",
+            "props": {
+              "textAlign": "center"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Back to login",
+            "id": "magic-link-request-8"
+          }
+        ],
+        "id": "magic-link-request-5"
+      }
+    ],
+    "id": "magic-link-request-1"
+  }
+]
