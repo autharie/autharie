@@ -1,0 +1,119 @@
+[
+  {
+    "type": "card",
+    "props": {
+      "maxWidth": "360px",
+      "align": "center",
+      "backgroundColor": "transparent",
+      "boxShadow": "none",
+      "borderColor": "transparent",
+      "padding": "0",
+      "gap": "20px"
+    },
+    "styles": {},
+    "children": [
+      {
+        "type": "card-header",
+        "props": {
+          "textAlign": "left",
+          "gap": "4px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "heading",
+            "props": {
+              "level": "1",
+              "textAlign": "left",
+              "fontWeight": "600",
+              "fontSize": "22px"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Set up two-factor authentication",
+            "id": "totp-setup-3"
+          },
+          {
+            "type": "text",
+            "props": {
+              "textAlign": "left",
+              "fontSize": "14px",
+              "lineHeight": "1.5",
+              "color": "color-mix(in srgb, var(--fk-color-body-text) 68%, var(--fk-color-page-bg))"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Scan the QR code with an authenticator app (Authy, Google Authenticator, 1Password, …) then enter the 6-digit code it generates.",
+            "id": "totp-setup-4"
+          }
+        ],
+        "id": "totp-setup-2"
+      },
+      {
+        "type": "card-content",
+        "props": {
+          "gap": "16px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "totp_qr_code",
+            "props": {
+              "size": "180",
+              "align": "center"
+            },
+            "styles": {},
+            "children": [],
+            "id": "totp-setup-6"
+          },
+          {
+            "type": "totp_secret",
+            "props": {
+              "align": "center"
+            },
+            "styles": {},
+            "children": [],
+            "id": "totp-setup-7"
+          },
+          {
+            "type": "totp_input",
+            "props": {
+              "label": "Code from your app",
+              "name": "totp"
+            },
+            "styles": {},
+            "children": [],
+            "id": "totp-setup-8"
+          },
+          {
+            "type": "input",
+            "props": {
+              "label": "Device name (optional)",
+              "placeholder": "e.g. iPhone",
+              "type": "text",
+              "name": "device_name"
+            },
+            "styles": {},
+            "children": [],
+            "id": "totp-setup-9"
+          },
+          {
+            "type": "submit_button",
+            "props": {
+              "variant": "primary",
+              "fullWidth": "true",
+              "submit": "true",
+              "align": "center"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Confirm",
+            "id": "totp-setup-10"
+          }
+        ],
+        "id": "totp-setup-5"
+      }
+    ],
+    "id": "totp-setup-1"
+  }
+]

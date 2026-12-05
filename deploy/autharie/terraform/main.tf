@@ -16,7 +16,7 @@ terraform {
   required_providers {
     ferriskey = {
       source  = "ferriskey/ferriskey"
-      version = "~> 0.1"
+      version = "~> 0.3"
     }
   }
 }

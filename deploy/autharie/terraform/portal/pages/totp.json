@@ -1,0 +1,90 @@
+[
+  {
+    "type": "card",
+    "props": {
+      "maxWidth": "360px",
+      "align": "center",
+      "backgroundColor": "transparent",
+      "boxShadow": "none",
+      "borderColor": "transparent",
+      "padding": "0",
+      "gap": "20px"
+    },
+    "styles": {},
+    "children": [
+      {
+        "type": "card-header",
+        "props": {
+          "textAlign": "left",
+          "gap": "4px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "heading",
+            "props": {
+              "level": "1",
+              "textAlign": "left",
+              "fontWeight": "600",
+              "fontSize": "22px"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Two-factor authentication",
+            "id": "totp-3"
+          },
+          {
+            "type": "text",
+            "props": {
+              "textAlign": "left",
+              "fontSize": "14px",
+              "lineHeight": "1.5",
+              "color": "color-mix(in srgb, var(--fk-color-body-text) 68%, var(--fk-color-page-bg))"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Enter the 6-digit code from your authenticator app.",
+            "id": "totp-4"
+          }
+        ],
+        "id": "totp-2"
+      },
+      {
+        "type": "card-content",
+        "props": {
+          "gap": "12px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "totp_input",
+            "props": {
+              "label": "One-time code",
+              "placeholder": "123 456",
+              "type": "text",
+              "name": "totp"
+            },
+            "styles": {},
+            "children": [],
+            "id": "totp-6"
+          },
+          {
+            "type": "submit_button",
+            "props": {
+              "variant": "primary",
+              "fullWidth": "true",
+              "submit": "true",
+              "align": "center"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Verify",
+            "id": "totp-7"
+          }
+        ],
+        "id": "totp-5"
+      }
+    ],
+    "id": "totp-1"
+  }
+]

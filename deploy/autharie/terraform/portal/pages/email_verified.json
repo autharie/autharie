@@ -1,0 +1,75 @@
+[
+  {
+    "type": "card",
+    "props": {
+      "maxWidth": "360px",
+      "align": "center",
+      "backgroundColor": "transparent",
+      "boxShadow": "none",
+      "borderColor": "transparent",
+      "padding": "0",
+      "gap": "20px"
+    },
+    "styles": {},
+    "children": [
+      {
+        "type": "card-header",
+        "props": {
+          "textAlign": "left",
+          "gap": "4px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "heading",
+            "props": {
+              "level": "1",
+              "textAlign": "left",
+              "fontWeight": "600",
+              "fontSize": "22px"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Email verified",
+            "id": "email-verified-3"
+          },
+          {
+            "type": "text",
+            "props": {
+              "textAlign": "left",
+              "fontSize": "14px",
+              "lineHeight": "1.5",
+              "color": "color-mix(in srgb, var(--fk-color-body-text) 68%, var(--fk-color-page-bg))"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Your email address has been confirmed. You can close this page and return to the application to sign in.",
+            "id": "email-verified-4"
+          }
+        ],
+        "id": "email-verified-2"
+      },
+      {
+        "type": "card-content",
+        "props": {
+          "gap": "12px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "back_to_login_link",
+            "props": {
+              "textAlign": "center"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Continue to sign in",
+            "id": "email-verified-6"
+          }
+        ],
+        "id": "email-verified-5"
+      }
+    ],
+    "id": "email-verified-1"
+  }
+]

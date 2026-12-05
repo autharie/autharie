@@ -1,0 +1,111 @@
+[
+  {
+    "type": "card",
+    "props": {
+      "maxWidth": "360px",
+      "align": "center",
+      "backgroundColor": "transparent",
+      "boxShadow": "none",
+      "borderColor": "transparent",
+      "padding": "0",
+      "gap": "20px"
+    },
+    "styles": {},
+    "children": [
+      {
+        "type": "card-header",
+        "props": {
+          "textAlign": "left",
+          "gap": "4px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "heading",
+            "props": {
+              "level": "1",
+              "textAlign": "left",
+              "fontWeight": "600",
+              "fontSize": "22px"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Device verification",
+            "id": "device-verify-3"
+          },
+          {
+            "type": "text",
+            "props": {
+              "textAlign": "left",
+              "fontSize": "14px",
+              "lineHeight": "1.5",
+              "color": "color-mix(in srgb, var(--fk-color-body-text) 68%, var(--fk-color-page-bg))"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Enter the code displayed on your device to authorise it.",
+            "id": "device-verify-4"
+          }
+        ],
+        "id": "device-verify-2"
+      },
+      {
+        "type": "card-content",
+        "props": {
+          "gap": "16px"
+        },
+        "styles": {},
+        "children": [
+          {
+            "type": "form_error_banner",
+            "props": {
+              "variant": "destructive"
+            },
+            "styles": {},
+            "children": [],
+            "id": "device-verify-6"
+          },
+          {
+            "type": "user_code_input",
+            "props": {
+              "label": "Enter the code shown on your device",
+              "placeholder": "XXXX-XXXX",
+              "type": "text",
+              "name": "user_code"
+            },
+            "styles": {},
+            "children": [],
+            "id": "device-verify-7"
+          },
+          {
+            "type": "device_approve_button",
+            "props": {
+              "variant": "primary",
+              "fullWidth": "true",
+              "submit": "true",
+              "align": "center"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Approve",
+            "id": "device-verify-8"
+          },
+          {
+            "type": "device_deny_button",
+            "props": {
+              "variant": "outline",
+              "fullWidth": "true",
+              "align": "center"
+            },
+            "styles": {},
+            "children": [],
+            "content": "Deny",
+            "id": "device-verify-9"
+          }
+        ],
+        "id": "device-verify-5"
+      }
+    ],
+    "id": "device-verify-1"
+  }
+]
