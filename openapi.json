@@ -8162,7 +8162,7 @@
           "iam"
         ],
         "summary": "ask the data plane for one operation on one realm",
-        "description": "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. Reads require VIEW_INSTANCES; `admin_access.issue` and `admin_user.issue` require MANAGE_INSTANCES.",
+        "description": "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. Reads require VIEW_INSTANCES; `admin_access.issue`, `admin_user.issue` and `realms.create` require MANAGE_INSTANCES.",
         "operationId": "create_iam_request_handler",
         "parameters": [
           {
@@ -19492,6 +19492,33 @@
                 "type": "string",
                 "enum": [
                   "admin_user.issue"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "example": "Acme Santé partners",
+                "maxLength": 100
+              },
+              "name": {
+                "type": "string",
+                "example": "partners"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "realms.create"
                 ]
               }
             }

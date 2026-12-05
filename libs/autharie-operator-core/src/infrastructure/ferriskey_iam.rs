@@ -17,6 +17,7 @@ use super::ferriskey_admin_access;
 use super::ferriskey_admin_user;
 use super::ferriskey_agents::{Caller, KubeFerriskeyAgents, segment, send, text};
 use super::ferriskey_clients::next_page;
+use super::ferriskey_realm;
 use super::ferriskey_webhooks::ApiRequest;
 
 fn into_error(error: AgentsError) -> IamError {
@@ -161,6 +162,12 @@ async fn run<C: Caller>(
             ferriskey_admin_user::issue(caller, realm, email.as_str())
                 .await
                 .map(IamResult::AdminUser)
+                .map_err(into_error)
+        }
+        IamOperation::RealmsCreate { name, display_name } => {
+            ferriskey_realm::create(caller, realm, name, display_name.as_ref())
+                .await
+                .map(IamResult::Realm)
                 .map_err(into_error)
         }
     }

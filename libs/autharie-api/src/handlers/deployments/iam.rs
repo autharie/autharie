@@ -54,6 +54,13 @@ pub enum IamOperationBody {
     AdminAccessIssue {},
     #[serde(rename = "admin_user.issue")]
     AdminUserIssue {},
+    #[serde(rename = "realms.create")]
+    RealmsCreate {
+        #[schema(example = "partners")]
+        name: String,
+        #[schema(max_length = 100, example = "Acme Santé partners")]
+        display_name: Option<String>,
+    },
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -112,6 +119,13 @@ fn operation_from(body: IamOperationBody) -> Result<IamOperation, ApiError> {
         IamOperationBody::ApplicationsGet { id } => Ok(IamOperation::ApplicationsGet { id }),
         IamOperationBody::AdminAccessIssue {} => Ok(IamOperation::AdminAccessIssue),
         IamOperationBody::AdminUserIssue {} => Ok(IamOperation::AdminUserIssue),
+        IamOperationBody::RealmsCreate { name, display_name } => {
+            IamOperation::realms_create(&name, display_name.as_deref()).map_err(|error| {
+                ApiError::BadRequest {
+                    reason: error.to_string(),
+                }
+            })
+        }
     }
 }
 
@@ -128,7 +142,7 @@ fn input_from(body: IamRequestBody) -> Result<IamInput, ApiError> {
     path = "/{organisation_id}/deployments/{deployment_id}/iam/requests",
     summary = "ask the data plane for one operation on one realm",
     tag = "iam",
-    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. Reads require VIEW_INSTANCES; `admin_access.issue` and `admin_user.issue` require MANAGE_INSTANCES.",
+    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. Reads require VIEW_INSTANCES; `admin_access.issue`, `admin_user.issue` and `realms.create` require MANAGE_INSTANCES.",
     params(IamRequestsRoute),
     request_body = IamRequestBody,
     responses(
@@ -306,6 +320,49 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn spec_realms_create_r1_creating_a_realm_reads_its_name_and_an_optional_display_name() {
+        let input = read(body(json!({
+            "type": "realms.create", "name": "partners", "display_name": " Acme "
+        })))
+        .expect("accepted");
+
+        assert_eq!(
+            input.operation,
+            IamOperation::realms_create("partners", Some("Acme")).unwrap()
+        );
+        assert_eq!(
+            read(body(
+                json!({ "type": "realms.create", "name": "p", "display_name": "  " })
+            ))
+            .expect("accepted")
+            .operation,
+            IamOperation::realms_create("p", None).unwrap()
+        );
+    }
+
+    #[test]
+    fn spec_realms_create_r3_creating_a_realm_refuses_a_bad_name_display_name_or_field() {
+        for operation in [
+            json!({ "type": "realms.create", "name": "a/b" }),
+            json!({ "type": "realms.create", "name": "" }),
+            json!({ "type": "realms.create", "name": "p", "display_name": "a".repeat(101) }),
+            json!({ "type": "realms.create", "name": "p", "display_name": "a\nb" }),
+        ] {
+            let error = read(body(operation.clone())).expect_err("refused");
+            assert_eq!(status_of(error), StatusCode::BAD_REQUEST, "{operation}");
+        }
+        for operation in [
+            json!({ "type": "realms.create" }),
+            json!({ "type": "realms.create", "name": "p", "copy_from": "master" }),
+        ] {
+            assert!(
+                serde_json::from_value::<IamRequestBody>(body(operation.clone())).is_err(),
+                "{operation}"
+            );
+        }
     }
 
     #[test]

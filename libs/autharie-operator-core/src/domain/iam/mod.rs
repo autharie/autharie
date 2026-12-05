@@ -13,6 +13,8 @@ pub const DEFAULT_PAGE_SIZE: u32 = 25;
 pub const MAX_RESULT_BYTES: usize = 512 * 1024;
 const MAX_SEARCH_CHARS: usize = 256;
 const MAX_EMAIL_CHARS: usize = 254;
+const MAX_REALM_NAME_CHARS: usize = 100;
+const MAX_DISPLAY_NAME_CHARS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -121,6 +123,62 @@ impl fmt::Debug for AdminEmail {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct RealmName(String);
+
+impl RealmName {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let valid = !raw.is_empty()
+            && raw.chars().count() <= MAX_REALM_NAME_CHARS
+            && raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+
+        if !valid {
+            return Err(IamError::rejected("the realm name is not valid"));
+        }
+
+        Ok(Self(raw.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RealmName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RealmName(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DisplayName(String);
+
+impl DisplayName {
+    pub fn parse(raw: &str) -> Result<Option<Self>, IamError> {
+        let name = raw.trim();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        if name.chars().count() > MAX_DISPLAY_NAME_CHARS || name.chars().any(char::is_control) {
+            return Err(IamError::rejected("the display name is not valid"));
+        }
+
+        Ok(Some(Self(name.to_string())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for DisplayName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("DisplayName(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
@@ -134,6 +192,10 @@ pub enum IamOperation {
     AdminAccessIssue,
     AdminUserIssue {
         email: AdminEmail,
+    },
+    RealmsCreate {
+        name: RealmName,
+        display_name: Option<DisplayName>,
     },
 }
 
@@ -155,6 +217,12 @@ enum RawOperation {
     AdminAccessIssue,
     #[serde(rename = "admin_user.issue")]
     AdminUserIssue { email: String },
+    #[serde(rename = "realms.create")]
+    RealmsCreate {
+        name: String,
+        #[serde(default)]
+        display_name: Option<String>,
+    },
 }
 
 fn first_page() -> u32 {
@@ -191,6 +259,14 @@ impl TryFrom<&str> for IamOperation {
             RawOperation::AdminAccessIssue => Self::AdminAccessIssue,
             RawOperation::AdminUserIssue { email } => Self::AdminUserIssue {
                 email: AdminEmail::parse(&email)?,
+            },
+            RawOperation::RealmsCreate { name, display_name } => Self::RealmsCreate {
+                name: RealmName::parse(&name)?,
+                display_name: display_name
+                    .as_deref()
+                    .map(DisplayName::parse)
+                    .transpose()?
+                    .flatten(),
             },
         })
     }
@@ -345,6 +421,48 @@ mod tests {
         ] {
             assert!(IamOperation::try_from(raw).is_err(), "{raw}");
         }
+    }
+
+    #[test]
+    fn spec_realms_create_r7_the_operator_reads_the_name_and_the_display_name() {
+        assert_eq!(
+            IamOperation::try_from(
+                r#"{"type":"realms.create","name":"partners","display_name":" Acme "}"#
+            )
+            .unwrap(),
+            IamOperation::RealmsCreate {
+                name: RealmName::parse("partners").unwrap(),
+                display_name: DisplayName::parse("Acme").unwrap(),
+            }
+        );
+        assert!(matches!(
+            IamOperation::try_from(r#"{"type":"realms.create","name":"p","display_name":" "}"#),
+            Ok(IamOperation::RealmsCreate {
+                display_name: None,
+                ..
+            })
+        ));
+        for raw in [
+            r#"{"type":"realms.create"}"#,
+            r#"{"type":"realms.create","name":""}"#,
+            r#"{"type":"realms.create","name":"a/b"}"#,
+            r#"{"type":"realms.create","name":"../master"}"#,
+            r#"{"type":"realms.create","name":"p","display_name":"a\nb"}"#,
+        ] {
+            assert!(IamOperation::try_from(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_realm_name_and_a_display_name_never_reach_a_log_line() {
+        let operation = IamOperation::try_from(
+            r#"{"type":"realms.create","name":"partners","display_name":"Acme Santé"}"#,
+        )
+        .unwrap();
+
+        let shown = format!("{operation:?}");
+        assert!(!shown.contains("partners"));
+        assert!(!shown.contains("Acme"));
     }
 
     #[test]

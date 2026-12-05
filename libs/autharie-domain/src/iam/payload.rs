@@ -22,6 +22,12 @@ enum OperationPayload<'a> {
     AdminAccessIssue,
     #[serde(rename = "admin_user.issue")]
     AdminUserIssue { email: &'a str },
+    #[serde(rename = "realms.create")]
+    RealmsCreate {
+        name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        display_name: Option<&'a str>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +58,10 @@ impl<'a> OperationPayload<'a> {
             IamOperation::AdminUserIssue => Self::AdminUserIssue {
                 email: requester
                     .ok_or_else(|| IamError::invalid("an admin user is issued to a person"))?,
+            },
+            IamOperation::RealmsCreate { name, display_name } => Self::RealmsCreate {
+                name: name.as_str(),
+                display_name: display_name.as_ref().map(|display| display.as_str()),
             },
         })
     }
@@ -194,6 +204,18 @@ mod tests {
         assert_eq!(
             payload(&IamOperation::ApplicationsGet { id })["operation"],
             json!({ "type": "applications.get", "id": id })
+        );
+    }
+
+    #[test]
+    fn spec_realms_create_r1_creating_a_realm_carries_the_display_name_only_when_there_is_one() {
+        assert_eq!(
+            payload(&IamOperation::realms_create("partners", Some("Acme")).unwrap())["operation"],
+            json!({ "type": "realms.create", "name": "partners", "display_name": "Acme" })
+        );
+        assert_eq!(
+            payload(&IamOperation::realms_create("partners", Some(" ")).unwrap())["operation"],
+            json!({ "type": "realms.create", "name": "partners" })
         );
     }
 

@@ -31,6 +31,12 @@ enum Operation {
     IssueAdminAccess,
     #[serde(rename = "admin_user.issue")]
     IssueAdminUser { email: String },
+    #[serde(rename = "realms.create")]
+    CreateRealm {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+    },
 }
 
 fn first_page() -> u32 {
@@ -212,6 +218,31 @@ mod tests {
             json!({ "type": "admin_user.issue", "email": "alice@acme.test" })
         );
         assert!(parse(&payload(json!({ "type": "admin_user.issue" }))).is_err());
+    }
+
+    #[test]
+    fn spec_realms_create_r7_the_relay_keeps_the_name_and_the_display_name() {
+        let parsed = parse(&payload(
+            json!({ "type": "realms.create", "name": "partners", "display_name": "Acme" }),
+        ))
+        .expect("valid");
+
+        let operation: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+        assert_eq!(
+            operation,
+            json!({ "type": "realms.create", "name": "partners", "display_name": "Acme" })
+        );
+        let bare = parse(&payload(
+            json!({ "type": "realms.create", "name": "partners" }),
+        ))
+        .expect("valid");
+        let operation: Value = serde_json::from_str(&bare.entry.operation).unwrap();
+        assert_eq!(
+            operation,
+            json!({ "type": "realms.create", "name": "partners" })
+        );
+        assert!(parse(&payload(json!({ "type": "realms.create" }))).is_err());
+        assert!(!format!("{parsed:?}").contains("partners"));
     }
 
     #[test]

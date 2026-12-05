@@ -73,6 +73,22 @@ impl fmt::Debug for AdminUser {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct RealmCreated {
+    pub name: String,
+    pub id: String,
+}
+
+impl fmt::Debug for RealmCreated {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RealmCreated")
+            .field("name", &"<redacted>")
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum IamResult {
@@ -80,6 +96,7 @@ pub enum IamResult {
     Application(Box<ApplicationDetail>),
     AdminAccess(AdminAccess),
     AdminUser(AdminUser),
+    Realm(RealmCreated),
 }
 
 impl IamResult {
@@ -139,6 +156,20 @@ mod tests {
             .collect();
         keys.sort_unstable();
         keys
+    }
+
+    #[test]
+    fn spec_realms_create_r8_a_created_realm_is_sealed_as_name_and_id() {
+        let result = IamResult::Realm(RealmCreated {
+            name: "partners".to_string(),
+            id: "r-1".to_string(),
+        });
+
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.to_json().unwrap()).unwrap(),
+            json!({ "name": "partners", "id": "r-1" })
+        );
+        assert!(!format!("{result:?}").contains("partners"));
     }
 
     #[test]
