@@ -61,7 +61,7 @@ fn reset_password_request(
     })))
 }
 
-fn temporary_password() -> String {
+pub(super) fn temporary_password() -> String {
     loop {
         let password: String = OsRng
             .sample_iter(&Alphanumeric)
