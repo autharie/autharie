@@ -283,6 +283,7 @@ fn app(pool: &PgPool, person: &Person, delegated: bool) -> Router {
             quickwit_search: None,
             quickwit_traces: None,
             billing: None,
+            dataplane_releases: None,
         })
 }
 

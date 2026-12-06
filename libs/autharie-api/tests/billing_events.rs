@@ -200,6 +200,7 @@ impl Installation {
             quickwit_search: None,
             quickwit_traces: None,
             billing: billing.map(Arc::new),
+            dataplane_releases: None,
         }
     }
 

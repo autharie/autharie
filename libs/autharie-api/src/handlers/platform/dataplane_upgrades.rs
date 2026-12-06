@@ -6,13 +6,17 @@ use autharie_core::{
     dataplane_upgrade_request::{
         DataplaneUpgradeError, DataplaneUpgradeRequest, DataplaneUpgrades, RequestedUpgrade,
     },
+    platform::{PlatformRight, ports::PlatformService},
+    version::Version,
 };
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{errors::ApiError, response::Response, state::AppState};
+use crate::{
+    dataplane_releases::releasable, errors::ApiError, response::Response, state::AppState,
+};
 
 #[derive(TypedPath)]
 #[typed_path("/platform/dataplanes/upgrade")]
@@ -21,6 +25,10 @@ pub struct DataplaneUpgradeRoute;
 #[derive(TypedPath)]
 #[typed_path("/platform/dataplanes/upgrades")]
 pub struct DataplaneUpgradesRoute;
+
+#[derive(TypedPath)]
+#[typed_path("/platform/dataplanes/versions")]
+pub struct DataplaneVersionsRoute;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +94,72 @@ pub struct DataplaneUpgradeActions {
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct DataplaneUpgradesResponse {
     pub data: Vec<DataplaneUpgradeActions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct DataplaneVersionsResponse {
+    /// Newest first. Empty while `minimum` is null.
+    pub data: Vec<Version>,
+    /// DATAPLANE_UPGRADE_MIN_VERSION. Null while it is unset, and then every
+    /// upgrade request is refused, so no version is offered.
+    pub minimum: Option<Version>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/dataplanes/versions",
+    summary = "list the versions a data plane can be upgraded to",
+    tag = "platform",
+    description = "The versions the operator, Herald and Genesis images are all published \
+                   under in the image registry, at or above DATAPLANE_UPGRADE_MIN_VERSION, \
+                   newest first. Empty while that minimum is unset. Requires view_estate.",
+    responses(
+        (status = 200, description = "The versions an upgrade may target", body = DataplaneVersionsResponse),
+        (status = 401, description = "Unauthorized", body = ApiError),
+        (status = 403, description = "The caller does not hold view_estate", body = ApiError),
+        (status = 500, description = "Internal Server Error", body = ApiError),
+        (status = 502, description = "The image registry could not be read", body = ApiError),
+        (status = 503, description = "No image registry is configured", body = ApiError)
+    ),
+    security(("bearer_auth" = []))
+)]
+pub async fn list_dataplane_versions_handler(
+    _: DataplaneVersionsRoute,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+) -> Result<Response<DataplaneVersionsResponse>, ApiError> {
+    let rights = state.service.my_platform_rights(identity).await?;
+    if !rights.holds(PlatformRight::ViewEstate) {
+        return Err(ApiError::Forbidden {
+            reason: "listing the data plane versions requires view_estate".to_string(),
+        });
+    }
+
+    let Some(minimum) = state.args.dataplane.upgrade_min_version.clone() else {
+        return Ok(Response::OK(DataplaneVersionsResponse {
+            data: Vec::new(),
+            minimum: None,
+        }));
+    };
+    let releases =
+        state
+            .dataplane_releases
+            .as_ref()
+            .ok_or_else(|| ApiError::ServiceUnavailable {
+                reason: "no image registry is configured: set DATAPLANE_RELEASE_REGISTRY"
+                    .to_string(),
+            })?;
+    let published = releases
+        .published()
+        .await
+        .map_err(|error| ApiError::BadGateway {
+            reason: error.to_string(),
+        })?;
+
+    Ok(Response::OK(DataplaneVersionsResponse {
+        data: releasable(&published, &minimum),
+        minimum: Some(minimum),
+    }))
 }
 
 #[utoipa::path(
@@ -335,6 +409,18 @@ mod tests {
             "dataplane_ids": "all",
             "components": "all",
         }))
+        .await;
+
+        assert!(matches!(result, Err(ApiError::Unknown { .. })));
+    }
+
+    #[tokio::test]
+    async fn listing_versions_checks_the_caller_first() {
+        let result = list_dataplane_versions_handler(
+            DataplaneVersionsRoute,
+            State(app_state()),
+            Extension(user_identity("operator-1")),
+        )
         .await;
 
         assert!(matches!(result, Err(ApiError::Unknown { .. })));

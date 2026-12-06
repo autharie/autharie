@@ -143,6 +143,7 @@ fn resizing_state(
         quickwit_search: None,
         quickwit_traces: None,
         billing: None,
+        dataplane_releases: None,
     }
 }
 

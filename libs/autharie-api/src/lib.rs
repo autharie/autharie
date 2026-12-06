@@ -29,6 +29,7 @@ pub mod backup_signal;
 pub mod billing;
 pub mod billing_periods;
 pub mod certificate;
+pub mod dataplane_releases;
 pub mod delegated;
 pub mod deployment_reachability;
 pub mod dns;
@@ -69,6 +70,7 @@ pub(crate) mod test_helpers {
             quickwit_search: None,
             quickwit_traces: None,
             billing: None,
+            dataplane_releases: None,
         }
     }
 

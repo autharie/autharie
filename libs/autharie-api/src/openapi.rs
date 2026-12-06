@@ -290,6 +290,7 @@ fn served_paths() -> Vec<&'static str> {
         <platform::deployment_downtime::DeploymentDowntimeRoute as TypedPath>::PATH,
         <platform::dataplane_upgrades::DataplaneUpgradeRoute as TypedPath>::PATH,
         <platform::dataplane_upgrades::DataplaneUpgradesRoute as TypedPath>::PATH,
+        <platform::dataplane_upgrades::DataplaneVersionsRoute as TypedPath>::PATH,
         <billing::provider_events::ProviderEventsRoute as TypedPath>::PATH,
         <billing::tiers::TiersRoute as TypedPath>::PATH,
         <billing::account::BillingAccountRoute as TypedPath>::PATH,
