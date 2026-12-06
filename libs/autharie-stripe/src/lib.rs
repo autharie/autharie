@@ -1,3 +1,4 @@
+mod catalogue;
 mod client;
 mod form;
 mod invoice;
@@ -31,6 +32,10 @@ const CURRENCY: &str = "eur";
 const CUSTOMERS: &str = "/v1/customers";
 const CUSTOMER: &str = "/v1/customers/{customer}";
 const CHECKOUT_SESSIONS: &str = "/v1/checkout/sessions";
+const PRODUCTS: &str = "/v1/products";
+const PRODUCT: &str = "/v1/products/{product}";
+const PRICES: &str = "/v1/prices";
+const PRICE: &str = "/v1/prices/{price}";
 const PAYMENT_METHOD: &str = "/v1/payment_methods/{payment_method}";
 
 pub struct StripeConfig {
