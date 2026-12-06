@@ -38,6 +38,7 @@ permissions:
 
 jobs:
   quality-rust:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -47,14 +48,15 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # One slot per job: under a single shared key the first job to finish
+      # saved its own target directory and the others restored one that did
+      # not match what they compile. Saved from main only, so pull requests
+      # do not push the repository past GitHub's 10 GB cache budget.
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: quality
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Rust fmt
         run: cargo fmt --all -- --check
@@ -68,6 +70,7 @@ jobs:
   # themselves when DATABASE_URL is unset, and it was unset here, so they
   # reported success without running.
   integration-postgres:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -92,13 +95,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: integration-postgres
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install sqlx-cli
         run: cargo install sqlx-cli --no-default-features --features postgres,rustls --locked
@@ -133,6 +133,7 @@ jobs:
   # applies the rules it was asked for, and whether a rotation leaves an
   # archive taken before it still readable.
   integration-services:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     services:
       rustfs:
@@ -187,13 +188,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: integration-services
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Neither image ships a health check, and an S3 endpoint answers an
       # unauthenticated request with 403, so "answers at all" is the condition
@@ -239,16 +237,29 @@ jobs:
           SQLX_OFFLINE: "true"
           REQUIRE_IGGY_URL: "1"
 
+  # Runs beside quality-rust rather than after it: it compiles its own
+  # instrumented build anyway, so waiting bought nothing but ten minutes.
   coverage-rust:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
-    needs: quality-rust
     steps:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
 
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # A prebuilt binary: compiling it from source took minutes on every run.
       - name: Install llvm-cov
-        run: cargo install cargo-llvm-cov --locked
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
 
       - name: Rust coverage
         run: |
@@ -261,6 +272,7 @@ jobs:
             --ignore-filename-regex '(^|/)(apps/control-plane|apps/operator|libs/autharie-postgres)(/|$)' \
             --fail-under-lines 50
   security-rust:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -278,6 +290,7 @@ jobs:
       - name: Rust CVE audit
         run: cargo audit
   chart-lint:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     steps:
       - name: checkout
@@ -321,14 +334,14 @@ jobs:
 
   # Only on a real release tag, never on an ordinary push to main: a chart
   # published on every commit would be exactly the floating version #274 was
-  # opened to get rid of. Waits on push-manifest so the herald/genesis/
-  # operator images this version's default `image.tag` points at already
-  # exist by the time the chart pointing at them does.
+  # opened to get rid of. Waits on release so the herald/genesis/operator
+  # images this version's default `image.tag` points at already exist by the
+  # time the chart pointing at them does. The chart itself was linted on main,
+  # on the commit this tag names.
   chart-publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
-      - chart-lint
-      - push-manifest
+      - release
     runs-on: ubuntu-24.04
     steps:
       - name: checkout
@@ -345,8 +358,8 @@ jobs:
       # The tag is the version, overriding whatever Chart.yaml says -- one
       # source of truth for a release rather than two that can disagree.
       # appVersion moves with it too: image.tag defaults to appVersion, so
-      # installing this chart version pulls the images this same tag push
-      # just published, with nothing to set by hand.
+      # installing this chart version pulls the images the release job just
+      # tagged, with nothing to set by hand.
       - name: package and push
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -356,15 +369,21 @@ jobs:
             -d /tmp/chart-dist
           helm push "/tmp/chart-dist/autharie-dataplane-${version}.tgz" oci://ghcr.io/autharie/charts
 
+  # One job per platform builds the four images. They share every stage but
+  # the last COPY, so the workspace compiles once and the three images after
+  # the first come out of the builder's own cache in seconds. One job per
+  # image compiled it eight times, and eight layer caches of 1.5 GB each did
+  # not fit in GitHub's 10 GB: every run evicted some and rebuilt them cold.
   build:
+    if: github.ref_type != 'tag'
     needs:
       - quality-rust
       - coverage-rust
       - security-rust
     runs-on: ${{ matrix.runner.name }}
     strategy:
-      # One failing target would otherwise cancel the others before they
-      # finished, and a pull request could never show which ones were green.
+      # One failing platform would otherwise cancel the other before it
+      # finished, and a pull request could never show which one was green.
       fail-fast: false
       matrix:
         runner:
@@ -372,11 +391,8 @@ jobs:
             platform: linux/amd64
           - name: ubuntu-24.04-arm
             platform: linux/arm64
-        target:
-          - control-plane
-          - genesis
-          - herald
-          - operator
+    env:
+      PUSH: ${{ inputs.push || github.ref_name == github.event.repository.default_branch }}
     steps:
       - name: checkout
         uses: actions/checkout@v5
@@ -384,67 +400,85 @@ jobs:
       - name: set up buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: cache layers
-        uses: actions/cache@v4
+      - name: restore the layer cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/.buildx-cache
-          key: buildx-${{ runner.arch }}-${{ matrix.target }}-${{ github.sha }}
+          key: buildx-images-${{ runner.arch }}-${{ github.sha }}
           restore-keys: |
-            buildx-${{ runner.arch }}-${{ matrix.target }}-
+            buildx-images-${{ runner.arch }}-
 
       - name: get image metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/autharie/autharie-${{ matrix.target }}
+          images: ghcr.io/autharie/autharie
 
       - name: log-in to ghcr
-        if: inputs.push || startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch
+        if: env.PUSH == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The first image exports the cache: it carries the builder stage the
+      # others reuse, and their own last layer is a single COPY.
       - name: build and push
-        uses: docker/build-push-action@v6
-        id: build
-        with:
-          context: .
-          target: ${{ matrix.target }}
-          platforms: ${{ matrix.runner.platform }}
-          tags: ghcr.io/autharie/autharie-${{ matrix.target }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=local,src=${{ runner.temp }}/.buildx-cache
-          cache-to: type=local,dest=${{ runner.temp }}/.buildx-cache-new,mode=max
-          outputs: type=image,push-by-digest=true,name-canonical=true,push=${{ inputs.push || startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch }}
-
-      - name: prepare digest
-        id: digest
-        if: inputs.push || startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch
+        env:
+          LABELS: ${{ steps.meta.outputs.labels }}
+          PLATFORM: ${{ matrix.runner.platform }}
+          CACHE: ${{ runner.temp }}/.buildx-cache
         run: |
-          mkdir -p ${{ runner.temp }}/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+          label_args=()
+          while IFS= read -r label; do
+            [ -n "$label" ] && label_args+=(--label "$label")
+          done <<< "$LABELS"
+          export_cache=(--cache-to "type=local,dest=$CACHE-new,mode=max")
+          for target in control-plane operator herald genesis; do
+            docker buildx build . \
+              --target "$target" \
+              --platform "$PLATFORM" \
+              "${label_args[@]}" \
+              --cache-from "type=local,src=$CACHE" \
+              "${export_cache[@]}" \
+              --metadata-file "$RUNNER_TEMP/metadata-$target.json" \
+              --output "type=image,name=ghcr.io/autharie/autharie-$target,push-by-digest=true,name-canonical=true,push=$PUSH"
+            export_cache=()
+            if [ "$PUSH" = true ]; then
+              digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata-$target.json")
+              mkdir -p "$RUNNER_TEMP/digests/$target"
+              touch "$RUNNER_TEMP/digests/$target/${digest#sha256:}"
+            fi
+          done
 
-      - name: upload digest
-        if: inputs.push || startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch
+      - name: upload digests
+        if: env.PUSH == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: digests_${{ matrix.target }}_${{ runner.arch }}
-          path: ${{ runner.temp }}/digests/*
+          name: digests_${{ runner.arch }}
+          path: ${{ runner.temp }}/digests
           if-no-files-found: error
           retention-days: 1
 
       # https://github.com/docker/build-push-action/issues/252
       # https://github.com/moby/buildkit/issues/1896
-      - name: move cache
+      - name: rotate the layer cache
         run: |
           rm -rf ${{ runner.temp }}/.buildx-cache
           mv ${{ runner.temp }}/.buildx-cache-new ${{ runner.temp }}/.buildx-cache
 
+      # From main only: a pull request's cache is scoped to its branch, no
+      # other run can restore it, and it still counts against the budget.
+      - name: save the layer cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/.buildx-cache
+          key: buildx-images-${{ runner.arch }}-${{ github.sha }}
+
   push-manifest:
-    if: inputs.push || startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch
+    if: inputs.push || github.ref_name == github.event.repository.default_branch
     needs:
       - build
     runs-on: ubuntu-latest
@@ -460,15 +494,58 @@ jobs:
       - name: set up builx
         uses: docker/setup-buildx-action@v3
 
+      # One artifact per platform, one directory per image inside it.
       - name: download digests
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/digests
-          # Underscores, because targets contain hyphens: `digests-*-mcp` also
-          # matched the ferriskey-mcp digests and the manifest then failed
-          # with "not found" in the mcp repository.
-          pattern: digests_${{ matrix.target }}_*
+          pattern: digests_*
           merge-multiple: true
+
+      - name: log-in to ghcr
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: get image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/autharie/autharie-${{ matrix.target }}
+          tags: |
+            type=ref,event=pr
+            type=sha
+            # The full commit: Kargo (autharie-infra) promotes this tag and
+            # derives the chart commit from it, which a short sha cannot name.
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: push manifest
+        working-directory: ${{ runner.temp }}/digests/${{ matrix.target }}
+        run: |
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") $(printf 'ghcr.io/autharie/autharie-${{ matrix.target }}@sha256:%s ' *)
+
+  # A version tag names a commit main has already tested and built, so the
+  # release gives the images main pushed for it the version's tags rather
+  # than running the whole pipeline again on the same code. A commit main
+  # never built can still be released: run this workflow on its branch with
+  # push first.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - control-plane
+          - genesis
+          - herald
+          - operator
+    steps:
+      - name: set up buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: log-in to ghcr
         uses: docker/login-action@v3
@@ -486,14 +563,13 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=ref,event=pr
-            type=sha
-            # The full commit: Kargo (autharie-infra) promotes this tag and
-            # derives the chart commit from it, which a short sha cannot name.
-            type=sha,format=long
-            type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: push manifest
-        working-directory: ${{ runner.temp }}/digests
+      - name: tag the images built for this commit
+        env:
+          SOURCE: ghcr.io/autharie/autharie-${{ matrix.target }}:sha-${{ github.sha }}
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") $(printf 'ghcr.io/autharie/autharie-${{ matrix.target }}@sha256:%s ' *)
+          if ! docker buildx imagetools inspect "$SOURCE" > /dev/null; then
+            echo "::error::$SOURCE does not exist. Tag a commit main has built, or run this workflow with push on its branch first."
+            exit 1
+          fi
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") "$SOURCE"
