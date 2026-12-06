@@ -1,5 +1,5 @@
+use rand::Rng;
 use rand::rngs::OsRng;
-use rand::{Rng, distributions::Alphanumeric};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -11,6 +11,11 @@ use super::ferriskey_agents::{Caller, id_of, items, segment, send, text};
 use super::ferriskey_webhooks::{ApiRequest, PAGE_LIMIT};
 
 const PASSWORD_LENGTH: usize = 24;
+/// Specials FerrisKey's password policy counts, without quotes, backslashes or
+/// spaces that make a password awkward to copy from a dialog.
+const PASSWORD_SPECIALS: &[u8] = b"!@#%^*-_=+.?";
+const PASSWORD_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#%^*-_=+.?";
 
 fn find_user_request(realm: &str, email: &str) -> Result<ApiRequest, AgentsError> {
     Ok(
@@ -61,17 +66,19 @@ fn reset_password_request(
     })))
 }
 
+fn meets_policy(password: &str) -> bool {
+    password.chars().any(|c| c.is_ascii_uppercase())
+        && password.chars().any(|c| c.is_ascii_lowercase())
+        && password.chars().any(|c| c.is_ascii_digit())
+        && password.bytes().any(|c| PASSWORD_SPECIALS.contains(&c))
+}
+
 pub(super) fn temporary_password() -> String {
     loop {
-        let password: String = OsRng
-            .sample_iter(&Alphanumeric)
-            .take(PASSWORD_LENGTH)
-            .map(char::from)
+        let password: String = (0..PASSWORD_LENGTH)
+            .map(|_| char::from(PASSWORD_ALPHABET[OsRng.gen_range(0..PASSWORD_ALPHABET.len())]))
             .collect();
-        if password.chars().any(|c| c.is_ascii_uppercase())
-            && password.chars().any(|c| c.is_ascii_lowercase())
-            && password.chars().any(|c| c.is_ascii_digit())
-        {
+        if meets_policy(&password) {
             return password;
         }
     }
@@ -344,5 +351,27 @@ mod tests {
         assert!(first.chars().any(|c| c.is_ascii_uppercase()));
         assert!(first.chars().any(|c| c.is_ascii_lowercase()));
         assert!(first.chars().any(|c| c.is_ascii_digit()));
+    }
+
+    const FERRISKEY_SPECIALS: &str = "!@#$%^&*()_+-=[]{}|;':\"\",./<>?";
+
+    #[test]
+    fn every_temporary_password_passes_the_default_ferriskey_policy() {
+        for _ in 0..1000 {
+            let password = temporary_password();
+
+            assert_eq!(password.chars().count(), PASSWORD_LENGTH);
+            assert!(password.chars().any(|c| c.is_ascii_uppercase()));
+            assert!(password.chars().any(|c| c.is_ascii_lowercase()));
+            assert!(password.chars().any(|c| c.is_ascii_digit()));
+            assert!(password.chars().any(|c| FERRISKEY_SPECIALS.contains(c)));
+        }
+    }
+
+    #[test]
+    fn the_specials_used_are_ones_ferriskey_counts() {
+        for special in PASSWORD_SPECIALS {
+            assert!(FERRISKEY_SPECIALS.contains(char::from(*special)));
+        }
     }
 }
