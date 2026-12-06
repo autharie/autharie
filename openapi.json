@@ -12568,6 +12568,83 @@
         ]
       }
     },
+    "/platform/dataplanes/versions": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "list the versions a data plane can be upgraded to",
+        "description": "The versions the operator, Herald and Genesis images are all published under in the image registry, at or above DATAPLANE_UPGRADE_MIN_VERSION, newest first. Empty while that minimum is unset. Requires view_estate.",
+        "operationId": "list_dataplane_versions_handler",
+        "responses": {
+          "200": {
+            "description": "The versions an upgrade may target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataplaneVersionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The image registry could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No image registry is configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/deployments": {
       "get": {
         "tags": [
@@ -18082,6 +18159,32 @@
             "items": {
               "$ref": "#/components/schemas/DataplaneUpgradeActions"
             }
+          }
+        }
+      },
+      "DataplaneVersionsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            },
+            "description": "Newest first. Empty while `minimum` is null."
+          },
+          "minimum": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Version",
+                "description": "DATAPLANE_UPGRADE_MIN_VERSION. Null while it is unset, and then every\nupgrade request is refused, so no version is offered."
+              }
+            ]
           }
         }
       },

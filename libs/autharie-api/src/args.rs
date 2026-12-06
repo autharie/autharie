@@ -796,6 +796,28 @@ pub struct DataPlaneArgs {
                      refused, as is one for a data plane that reports no version."
     )]
     pub upgrade_min_version: Option<Version>,
+
+    #[arg(
+        long = "dataplane-release-registry",
+        env = "DATAPLANE_RELEASE_REGISTRY",
+        name = "DATAPLANE_RELEASE_REGISTRY",
+        default_value = "https://ghcr.io",
+        long_help = "The registry the data plane images are published to. The versions \
+                     offered for a data plane upgrade are the tags the operator, Herald \
+                     and Genesis images all carry there. Empty to offer none."
+    )]
+    pub release_registry: String,
+
+    #[arg(
+        long = "dataplane-release-repository",
+        env = "DATAPLANE_RELEASE_REPOSITORY",
+        name = "DATAPLANE_RELEASE_REPOSITORY",
+        default_value = "autharie/autharie",
+        long_help = "The repository the data plane images share as a prefix in \
+                     DATAPLANE_RELEASE_REGISTRY: `-operator`, `-herald` and `-genesis` \
+                     are appended to it."
+    )]
+    pub release_repository: String,
 }
 
 impl Default for DataPlaneArgs {
@@ -806,6 +828,8 @@ impl Default for DataPlaneArgs {
             deleted_retention_days: 30,
             provisioning_timeout_minutes: 30,
             upgrade_min_version: None,
+            release_registry: "https://ghcr.io".to_string(),
+            release_repository: "autharie/autharie".to_string(),
         }
     }
 }

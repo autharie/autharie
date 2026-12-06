@@ -11,6 +11,7 @@ use crate::{
     args::Args,
     billing::BillingRuntime,
     certificate::KubeCertificateSource,
+    dataplane_releases::DataplaneReleases,
     errors::ApiError,
     quickwit::{QuickwitLogSearchIndex, QuickwitTraceSearchIndex},
 };
@@ -42,6 +43,11 @@ pub struct AppState {
     pub quickwit_traces: Option<Arc<QuickwitTraceSearchIndex>>,
 
     pub billing: Option<Arc<BillingRuntime>>,
+
+    /// Where the data plane versions an upgrade may target are read from.
+    /// `None` when no registry is configured: the version list then refuses
+    /// plainly, as quickwit_search does.
+    pub dataplane_releases: Option<Arc<DataplaneReleases>>,
 }
 
 pub fn customer_cloud_providers(
@@ -180,6 +186,7 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         .map(|url| Arc::new(QuickwitTraceSearchIndex::new(url)));
 
     let billing = BillingRuntime::from_args(&args.billing)?.map(Arc::new);
+    let dataplane_releases = DataplaneReleases::from_args(&args.dataplane).map(Arc::new);
 
     Ok(AppState {
         args,
@@ -188,6 +195,7 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         quickwit_search,
         quickwit_traces,
         billing,
+        dataplane_releases,
     })
 }
 
