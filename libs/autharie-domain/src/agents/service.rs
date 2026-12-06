@@ -29,7 +29,7 @@ use crate::{
     deployments::{Deployment, DeploymentId, DeploymentKind, ports::DeploymentRepository},
     generate_uuid_v7,
     organisation::{OrganisationId, ports::OrganisationRepository},
-    quotas::{QuotaKind, ports::QuotaRepository, service::require_room},
+    quotas::{QuotaKind, ports::QuotaRepository, service::require_deployment_room},
     user::ports::UserRepository,
 };
 
@@ -477,9 +477,10 @@ where
             .list_policies(deployment_id)
             .await?
             .len();
-        require_room(
+        require_deployment_room(
             &self.quotas,
             organisation_id,
+            deployment_id,
             deployment.offer,
             QuotaKind::Policies,
             held,

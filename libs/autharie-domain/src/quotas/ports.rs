@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     CoreError,
+    billing::TierLimits,
     deployments::DeploymentId,
     organisation::OrganisationId,
     quotas::{
@@ -37,6 +38,15 @@ pub trait QuotaRepository: Send + Sync {
         quota: Option<Quota>,
         change: &QuotaChange,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    /// The limits of the deployment's open subscription when its offer was made
+    /// in the editor; `None` for a legacy offer or no subscription.
+    fn deployment_tier_limits(
+        &self,
+        _deployment_id: DeploymentId,
+    ) -> impl Future<Output = Result<Option<TierLimits>, CoreError>> + Send {
+        async { Ok(None) }
+    }
 
     fn organisation_overrides(
         &self,

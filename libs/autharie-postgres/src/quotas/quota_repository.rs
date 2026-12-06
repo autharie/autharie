@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use autharie_domain::{
     CoreError,
+    billing::TierLimits,
+    deployments::DeploymentId,
     organisation::OrganisationId,
     quotas::{
         OrganisationQuotaKind, Quota, QuotaKind,
@@ -55,6 +57,36 @@ impl QuotaRepository for PostgresQuotaRepository<'_> {
                 Some((kind, quota))
             })
             .collect())
+    }
+
+    async fn deployment_tier_limits(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> Result<Option<TierLimits>, CoreError> {
+        let limits = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query_scalar!(
+                r#"
+                SELECT t.limits AS "limits!"
+                FROM billing_subscriptions s
+                JOIN billing_tiers t ON t.code = s.tier_code
+                WHERE s.deployment_id = $1 AND s.ends_at IS NULL AND NOT t.legacy
+                "#,
+                deployment_id.0
+            )
+            .fetch_optional(&mut ***tx)
+            .await
+        }
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to read the limits of the deployment's offer: {e}"),
+        })?;
+
+        limits
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| CoreError::DatabaseError {
+                message: format!("Column billing_tiers.limits is not valid: {e}"),
+            })
     }
 
     async fn set_override(

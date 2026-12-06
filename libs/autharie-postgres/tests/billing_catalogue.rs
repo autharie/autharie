@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use autharie_domain::{
     CoreError,
-    billing::{Hosting, Money, Tier, TierCode, ports::TierRepository},
+    billing::{BillingUnit, Hosting, Money, Tier, TierCode, TierLimits, ports::TierRepository},
     deployments::DeploymentKind,
     offers::Offer,
     organisation::features::IamFeature,
@@ -213,6 +213,11 @@ async fn a_selectable_paid_tier_is_read_back_whole() {
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared, Hosting::SelfHosted],
             selectable: true,
+            description: None,
+            unit: BillingUnit::PerDeploymentMonth,
+            limits: TierLimits::default(),
+            legacy: true,
+            catalogue: None,
         })
     );
 }

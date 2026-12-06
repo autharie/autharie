@@ -5,6 +5,8 @@ use std::{
 
 use crate::{
     CoreError,
+    billing::TierLimits,
+    deployments::DeploymentId,
     organisation::OrganisationId,
     quotas::{
         OrganisationQuotaKind, Quota, QuotaKind,
@@ -17,6 +19,7 @@ use crate::{
 pub struct InMemoryQuotas {
     overrides: Arc<Mutex<HashMap<(OrganisationId, QuotaKind), Quota>>>,
     organisation_overrides: Arc<Mutex<HashMap<(OrganisationId, OrganisationQuotaKind), Quota>>>,
+    tier_limits: Arc<Mutex<HashMap<DeploymentId, TierLimits>>>,
 }
 
 impl InMemoryQuotas {
@@ -25,6 +28,14 @@ impl InMemoryQuotas {
             .lock()
             .unwrap()
             .insert((organisation_id, kind), quota);
+        self
+    }
+
+    pub fn with_tier_limits(self, deployment_id: DeploymentId, limits: TierLimits) -> Self {
+        self.tier_limits
+            .lock()
+            .unwrap()
+            .insert(deployment_id, limits);
         self
     }
 
@@ -55,6 +66,18 @@ impl QuotaRepository for InMemoryQuotas {
             .filter(|((organisation, _), _)| *organisation == organisation_id)
             .map(|((_, kind), quota)| (*kind, *quota))
             .collect())
+    }
+
+    async fn deployment_tier_limits(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> Result<Option<TierLimits>, CoreError> {
+        Ok(self
+            .tier_limits
+            .lock()
+            .unwrap()
+            .get(&deployment_id)
+            .copied())
     }
 
     async fn set_override(

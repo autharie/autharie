@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use autharie_domain::{
     CoreError,
-    billing::{Hosting, Money, Tier, TierCode, ports::TierRepository},
+    billing::{
+        BillingUnit, CatalogueRefs, Hosting, Money, ProviderPriceId, ProviderProductId, Tier,
+        TierCode, TierLimits, ports::TierRepository,
+    },
     deployments::DeploymentKind,
     offers::Offer,
     organisation::features::IamFeature,
@@ -34,6 +37,12 @@ struct TierRow {
     engines: Vec<String>,
     hostings: Vec<String>,
     selectable: bool,
+    description: Option<String>,
+    unit: String,
+    limits: serde_json::Value,
+    legacy: bool,
+    provider_product_id: Option<String>,
+    provider_price_id: Option<String>,
 }
 
 impl TryFrom<TierRow> for Tier {
@@ -61,6 +70,17 @@ impl TryFrom<TierRow> for Tier {
             .map(|hosting| parsed::<Hosting>("billing_tiers.hostings", hosting))
             .collect::<Result<Vec<_>, _>>()?;
 
+        let limits = serde_json::from_value::<TierLimits>(row.limits)
+            .map_err(|reason| invalid("billing_tiers.limits", "<json>", reason))?;
+
+        let catalogue = match (row.provider_product_id, row.provider_price_id) {
+            (Some(product), Some(price)) => Some(CatalogueRefs {
+                product: ProviderProductId::new(product),
+                price: ProviderPriceId::new(price),
+            }),
+            _ => None,
+        };
+
         Ok(Tier {
             code: parsed::<TierCode>("billing_tiers.code", &row.code)?,
             name: row.name,
@@ -70,6 +90,11 @@ impl TryFrom<TierRow> for Tier {
             engines,
             hostings,
             selectable: row.selectable,
+            description: row.description,
+            unit: parsed::<BillingUnit>("billing_tiers.unit", &row.unit)?,
+            limits,
+            legacy: row.legacy,
+            catalogue,
         })
     }
 }
@@ -82,7 +107,8 @@ impl TierRepository for PostgresTierRepository<'_> {
                 TierRow,
                 r#"
                 SELECT code, name, monthly_price_minor, offer, features, engines, hostings,
-                       selectable
+                       selectable, description, unit, limits, legacy, provider_product_id,
+                       provider_price_id
                 FROM billing_tiers
                 ORDER BY monthly_price_minor, code
                 "#
@@ -102,7 +128,8 @@ impl TierRepository for PostgresTierRepository<'_> {
                 TierRow,
                 r#"
                 SELECT code, name, monthly_price_minor, offer, features, engines, hostings,
-                       selectable
+                       selectable, description, unit, limits, legacy, provider_product_id,
+                       provider_price_id
                 FROM billing_tiers
                 WHERE code = $1
                 "#,
@@ -114,5 +141,121 @@ impl TierRepository for PostgresTierRepository<'_> {
         .map_err(failed("find the tier"))?;
 
         row.map(Tier::try_from).transpose()
+    }
+
+    async fn insert(&self, tier: &Tier) -> Result<(), CoreError> {
+        let columns = Columns::of(tier)?;
+        let mut tx = self.tx.lock().await;
+
+        sqlx::query!(
+            r#"
+            INSERT INTO billing_tiers
+                (code, name, monthly_price_minor, offer, features, engines, hostings,
+                 selectable, description, unit, limits, legacy, provider_product_id,
+                 provider_price_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            "#,
+            tier.code.as_str(),
+            tier.name,
+            tier.monthly_price.minor(),
+            tier.offer.to_string(),
+            &columns.features,
+            &columns.engines,
+            &columns.hostings,
+            tier.selectable,
+            tier.description,
+            tier.unit.to_string(),
+            columns.limits,
+            tier.legacy,
+            tier.catalogue.as_ref().map(|refs| refs.product.as_str()),
+            tier.catalogue.as_ref().map(|refs| refs.price.as_str()),
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(failed("insert the tier"))?;
+
+        Ok(())
+    }
+
+    async fn update(&self, tier: &Tier) -> Result<(), CoreError> {
+        let columns = Columns::of(tier)?;
+        let mut tx = self.tx.lock().await;
+
+        sqlx::query!(
+            r#"
+            UPDATE billing_tiers
+            SET name = $2, monthly_price_minor = $3, selectable = $4, description = $5,
+                limits = $6, provider_product_id = $7, provider_price_id = $8,
+                updated_at = now()
+            WHERE code = $1
+            "#,
+            tier.code.as_str(),
+            tier.name,
+            tier.monthly_price.minor(),
+            tier.selectable,
+            tier.description,
+            columns.limits,
+            tier.catalogue.as_ref().map(|refs| refs.product.as_str()),
+            tier.catalogue.as_ref().map(|refs| refs.price.as_str()),
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(failed("update the tier"))?;
+
+        Ok(())
+    }
+
+    async fn delete(&self, code: &TierCode) -> Result<(), CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        sqlx::query!("DELETE FROM billing_tiers WHERE code = $1", code.as_str())
+            .execute(&mut ***tx)
+            .await
+            .map_err(failed("delete the tier"))?;
+
+        Ok(())
+    }
+
+    async fn count_open_subscriptions(&self, code: &TierCode) -> Result<usize, CoreError> {
+        let count = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query_scalar!(
+                r#"
+                SELECT count(*) AS "count!"
+                FROM billing_subscriptions
+                WHERE tier_code = $1 AND ends_at IS NULL
+                "#,
+                code.as_str()
+            )
+            .fetch_one(&mut ***tx)
+            .await
+        }
+        .map_err(failed("count the open subscriptions of the tier"))?;
+
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+    }
+}
+
+struct Columns {
+    features: Vec<String>,
+    engines: Vec<String>,
+    hostings: Vec<String>,
+    limits: serde_json::Value,
+}
+
+impl Columns {
+    fn of(tier: &Tier) -> Result<Self, CoreError> {
+        Ok(Self {
+            features: tier.features.iter().map(ToString::to_string).collect(),
+            engines: tier.engines.iter().map(ToString::to_string).collect(),
+            hostings: tier.hostings.iter().map(ToString::to_string).collect(),
+            limits: serde_json::to_value(tier.limits).map_err(failed_json)?,
+        })
+    }
+}
+
+fn failed_json(error: serde_json::Error) -> CoreError {
+    CoreError::DatabaseError {
+        message: format!("Failed to write the limits of the tier: {error}"),
     }
 }

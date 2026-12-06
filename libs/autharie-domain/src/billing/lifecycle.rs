@@ -512,6 +512,11 @@ mod tests {
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared],
             selectable: true,
+            description: None,
+            unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            limits: crate::billing::TierLimits::default(),
+            legacy: false,
+            catalogue: None,
         }
     }
 

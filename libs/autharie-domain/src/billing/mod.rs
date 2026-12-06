@@ -1,11 +1,13 @@
 pub mod account;
 pub mod accounts;
 pub mod card;
+pub mod catalogue;
 pub mod closing;
 pub mod collection;
 pub mod events;
 pub mod lifecycle;
 pub mod money;
+pub mod offers_admin;
 pub mod period;
 pub mod ports;
 pub mod rating;
@@ -20,8 +22,13 @@ pub use account::{
     CountryCode, PaymentMethodStatus, ProviderCustomerId, Siren, VatNumber, require_complete,
 };
 pub use card::{CardSummary, CardSummaryInput};
+pub use catalogue::{
+    BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue, ProviderPriceId,
+    ProviderProductId,
+};
 pub use events::{ProviderEvent, ProviderEventId, ProviderEventKind, ProviderPaymentMethodId};
 pub use money::Money;
+pub use offers_admin::{NewOffer, OfferChanges, OfferOverview};
 pub use period::BillingPeriod;
 pub use rating::{FirstInvoice, estimate, first_invoice, rate};
 pub use statement::{
@@ -32,7 +39,7 @@ pub use subscription::{
     Segment, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
 };
 pub use suspension::{BillingSuspension, BillingSuspensionId};
-pub use tier::{Hosting, Tier, TierCode};
+pub use tier::{Hosting, Tier, TierCode, TierLimits};
 
 use thiserror::Error;
 use uuid::Uuid;
@@ -52,6 +59,9 @@ pub enum BillingError {
 
     #[error("'{value}' is not a hosting")]
     InvalidHosting { value: String },
+
+    #[error("'{value}' is not a billing unit")]
+    InvalidBillingUnit { value: String },
 
     #[error("'{value}' is not a payment method status")]
     InvalidPaymentMethodStatus { value: String },
@@ -76,6 +86,27 @@ pub enum BillingError {
     StatementNotFound { period: String },
     #[error("tier '{code}' does not exist")]
     TierNotFound { code: String },
+
+    #[error("invalid {field}: {reason}")]
+    InvalidOffer {
+        field: &'static str,
+        reason: &'static str,
+    },
+
+    #[error("offer '{code}' does not exist")]
+    OfferNotFound { code: String },
+
+    #[error("offer '{code}' already exists")]
+    OfferCodeTaken { code: String },
+
+    #[error("offer '{code}' is held by {subscriptions} open subscriptions")]
+    OfferInUse { code: String, subscriptions: usize },
+
+    #[error("offer '{code}' is a legacy offer and cannot be changed")]
+    OfferIsLegacy { code: String },
+
+    #[error("the payment catalogue is unavailable: {message}")]
+    CatalogueUnavailable { message: String },
 
     #[error("tier '{code}' cannot be selected")]
     TierNotSelectable { code: String },

@@ -21,7 +21,7 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{CoreError, offers::Offer, organisation::value_objects::Plan};
+use crate::{CoreError, billing::TierLimits, offers::Offer, organisation::value_objects::Plan};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
@@ -199,6 +199,45 @@ pub fn resolve(
     organisation_override.unwrap_or_else(|| default_quota(offer, kind))
 }
 
+/// An editor offer's own limit for a kind: no limit unless it sets one.
+pub fn tier_quota(limits: &TierLimits, kind: QuotaKind) -> Quota {
+    let max = match kind {
+        QuotaKind::Users => limits.users,
+        QuotaKind::McpServers => limits.mcp_servers,
+        QuotaKind::Policies => limits.policies,
+        QuotaKind::Webhooks => limits.webhooks,
+    };
+
+    max.map_or(Quota::Unlimited, Quota::Limited)
+}
+
+/// `limits` is the deployment's editor offer, when it has one: its limit
+/// replaces the offer default, an organisation override still wins.
+pub fn resolve_in(
+    organisation_override: Option<Quota>,
+    limits: Option<&TierLimits>,
+    offer: Option<Offer>,
+    kind: QuotaKind,
+) -> Quota {
+    organisation_override.unwrap_or_else(|| match limits {
+        Some(limits) => tier_quota(limits, kind),
+        None => default_quota(offer, kind),
+    })
+}
+
+/// The organisation-scope limit on deployments for the offer being created:
+/// an editor offer's limit replaces the plan constant, an override still wins.
+pub fn resolve_deployments_in(
+    organisation_override: Option<Quota>,
+    limits: Option<&TierLimits>,
+    plan: Plan,
+) -> Quota {
+    organisation_override.unwrap_or_else(|| match limits {
+        Some(limits) => limits.deployments.map_or(Quota::Unlimited, Quota::Limited),
+        None => plan_default(plan, OrganisationQuotaKind::Deployments),
+    })
+}
+
 /// What each plan allows an organisation as a whole.
 pub fn plan_default(plan: Plan, kind: OrganisationQuotaKind) -> Quota {
     let max = match kind {
@@ -296,6 +335,77 @@ pub struct EffectiveQuota {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// @offer-editor-A8
+    #[test]
+    fn an_editor_offer_limit_replaces_the_default_and_an_override_wins() {
+        let limits = TierLimits {
+            mcp_servers: Some(2),
+            ..TierLimits::default()
+        };
+
+        assert_eq!(
+            resolve_in(
+                None,
+                Some(&limits),
+                Some(Offer::Scale),
+                QuotaKind::McpServers
+            ),
+            Quota::Limited(2)
+        );
+        assert_eq!(
+            resolve_in(None, Some(&limits), Some(Offer::Scale), QuotaKind::Webhooks),
+            Quota::Unlimited
+        );
+        assert_eq!(
+            resolve_in(
+                Some(Quota::Limited(5)),
+                Some(&limits),
+                Some(Offer::Scale),
+                QuotaKind::McpServers
+            ),
+            Quota::Limited(5)
+        );
+    }
+
+    /// @offer-editor-A11
+    #[test]
+    fn without_an_editor_offer_the_code_defaults_apply_unchanged() {
+        for offer in [None, Some(Offer::Free), Some(Offer::Scale)] {
+            for kind in QuotaKind::ALL {
+                assert_eq!(
+                    resolve_in(None, None, offer, kind),
+                    default_quota(offer, kind)
+                );
+            }
+        }
+        assert_eq!(
+            resolve_deployments_in(None, None, Plan::Free),
+            plan_default(Plan::Free, OrganisationQuotaKind::Deployments)
+        );
+    }
+
+    /// @offer-editor-A7
+    #[test]
+    fn an_editor_offer_deployments_limit_replaces_the_plan_constant() {
+        let one = TierLimits {
+            deployments: Some(1),
+            ..TierLimits::default()
+        };
+
+        assert_eq!(
+            resolve_deployments_in(None, Some(&one), Plan::Enterprise),
+            Quota::Limited(1)
+        );
+        assert_eq!(
+            resolve_deployments_in(None, Some(&TierLimits::default()), Plan::Free),
+            Quota::Unlimited
+        );
+        assert_eq!(
+            resolve_deployments_in(Some(Quota::Limited(4)), Some(&one), Plan::Free),
+            Quota::Limited(4)
+        );
+    }
 
     #[test]
     fn every_kind_round_trips_through_its_key() {

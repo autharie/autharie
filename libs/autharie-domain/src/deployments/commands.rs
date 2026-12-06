@@ -1,6 +1,6 @@
 use crate::{
     CoreError,
-    billing::{Tier, TierCode},
+    billing::{Tier, TierCode, TierLimits},
     dataplane::value_objects::{DataPlaneId, DeploymentResources, Region},
     deployments::{environment::Environment, topology::Topology},
     offers::{DatabasePlacement, Offer},
@@ -54,6 +54,8 @@ pub struct CreateDeploymentCommand {
     sizing: Sizing,
 
     offer_from_tier: bool,
+
+    editor_limits: Option<TierLimits>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +108,7 @@ impl CreateDeploymentCommand {
             topology: Topology::SINGLE,
             sizing: Sizing::Offer,
             offer_from_tier: false,
+            editor_limits: None,
         })
     }
 
@@ -129,11 +132,16 @@ impl CreateDeploymentCommand {
 
         self.offer = tier.offer;
         self.offer_from_tier = true;
+        self.editor_limits = tier.enforced_limits().copied();
         Ok(self)
     }
 
     pub fn offer_from_tier(&self) -> bool {
         self.offer_from_tier
+    }
+
+    pub fn editor_limits(&self) -> Option<&TierLimits> {
+        self.editor_limits.as_ref()
     }
 
     /// Where it is hosted, refused when this kind cannot be hosted there.
@@ -450,6 +458,11 @@ mod tests {
             engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
             hostings: vec![Hosting::Shared],
             selectable: true,
+            description: None,
+            unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            limits: crate::billing::TierLimits::default(),
+            legacy: false,
+            catalogue: None,
         }
     }
 

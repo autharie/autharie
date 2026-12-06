@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
-    billing::{BillingError, Money, subscription::SubscriptionTerms},
+    billing::{BillingError, BillingUnit, CatalogueRefs, Money, subscription::SubscriptionTerms},
     deployments::{DeploymentKind, distribution::Distribution},
     offers::Offer,
     organisation::features::IamFeature,
@@ -121,6 +121,15 @@ impl FromStr for Hosting {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TierLimits {
+    pub deployments: Option<u32>,
+    pub users: Option<u32>,
+    pub mcp_servers: Option<u32>,
+    pub policies: Option<u32>,
+    pub webhooks: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Tier {
     pub code: TierCode,
@@ -131,9 +140,21 @@ pub struct Tier {
     pub engines: Vec<DeploymentKind>,
     pub hostings: Vec<Hosting>,
     pub selectable: bool,
+    pub description: Option<String>,
+    pub unit: BillingUnit,
+    pub limits: TierLimits,
+    pub legacy: bool,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub catalogue: Option<CatalogueRefs>,
 }
 
 impl Tier {
+    /// The limits that replace the code defaults: none for a legacy tier.
+    pub fn enforced_limits(&self) -> Option<&TierLimits> {
+        (!self.legacy).then_some(&self.limits)
+    }
+
     pub fn is_billable(&self) -> bool {
         self.monthly_price.is_positive()
     }
@@ -180,7 +201,24 @@ mod tests {
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared, Hosting::SelfHosted],
             selectable: true,
+            description: None,
+            unit: BillingUnit::PerDeploymentMonth,
+            limits: TierLimits::default(),
+            legacy: false,
+            catalogue: None,
         }
+    }
+
+    #[test]
+    fn a_legacy_tier_enforces_no_limits_of_its_own() {
+        let mut tier = tier();
+        tier.limits.webhooks = Some(2);
+
+        assert_eq!(tier.enforced_limits(), Some(&tier.limits));
+
+        tier.legacy = true;
+
+        assert_eq!(tier.enforced_limits(), None);
     }
 
     #[test]
