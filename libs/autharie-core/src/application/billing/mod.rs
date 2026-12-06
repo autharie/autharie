@@ -3,12 +3,14 @@ use autharie_domain::{
     CoreError,
     billing::{
         BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
-        ProviderEvent, ProviderEventKind, Statement, StatementLine, StatementStatus, Subscription,
-        SubscriptionTerms, Tier, TierCode,
+        CatalogueOffer, CatalogueRefs, NewOffer, OfferChanges, OfferOverview, PaymentCatalogue,
+        ProviderEvent, ProviderEventKind, ProviderPriceId, Statement, StatementLine,
+        StatementStatus, Subscription, SubscriptionTerms, Tier, TierCode,
         accounts::{keep_details, open_payment_method_session},
         closing::PeriodClose,
         collection::{Collection, adopt_payment_method},
         lifecycle::SubscriptionLifecycle,
+        offers_admin::{OfferAdminService, OfferAdminServiceImpl},
         ports::{
             BillingAccountRepository, BillingPolicy, BillingSuspensionRepository, PaymentProvider,
             ProviderEventLog, StatementRepository, SubscriptionRepository, SubscriptionService,
@@ -26,7 +28,11 @@ use autharie_macros::transactional;
 use chrono::{DateTime, Utc};
 use tracing::error;
 
-use crate::{AutharieService, infrastructure::role::permissions_in, policy::AuthariePolicy};
+use crate::{
+    AutharieService,
+    infrastructure::role::permissions_in,
+    policy::{AuthariePolicy, PlatformRightsPolicy},
+};
 
 pub(crate) mod announce;
 mod power;
@@ -182,7 +188,98 @@ impl SubscriptionService for AutharieService {
     }
 }
 
+struct DetachedCatalogue;
+
+impl PaymentCatalogue for DetachedCatalogue {
+    async fn create_offer(&self, _: &CatalogueOffer) -> Result<CatalogueRefs, CoreError> {
+        Err(BillingError::NotConfigured.into())
+    }
+
+    async fn update_details(
+        &self,
+        _: &CatalogueRefs,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<(), CoreError> {
+        Err(BillingError::NotConfigured.into())
+    }
+
+    async fn replace_price(
+        &self,
+        _: &CatalogueRefs,
+        _: &CatalogueOffer,
+    ) -> Result<ProviderPriceId, CoreError> {
+        Err(BillingError::NotConfigured.into())
+    }
+
+    async fn archive_offer(&self, _: &CatalogueRefs) -> Result<(), CoreError> {
+        Err(BillingError::NotConfigured.into())
+    }
+}
+
 impl AutharieService {
+    #[transactional(tier)]
+    pub async fn list_catalogue_offers(
+        &self,
+        identity: Identity,
+    ) -> Result<Vec<OfferOverview>, CoreError> {
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            DetachedCatalogue,
+            PlatformRightsPolicy::new(),
+        )
+        .list_offers(identity)
+        .await
+    }
+
+    #[transactional(tier)]
+    pub async fn list_selectable_offers(&self) -> Result<Vec<Tier>, CoreError> {
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            DetachedCatalogue,
+            PlatformRightsPolicy::new(),
+        )
+        .list_selectable_offers()
+        .await
+    }
+
+    #[transactional(tier)]
+    pub async fn create_catalogue_offer<C: PaymentCatalogue>(
+        &self,
+        identity: Identity,
+        offer: NewOffer,
+        catalogue: &C,
+    ) -> Result<Tier, CoreError> {
+        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
+            .create_offer(identity, offer)
+            .await
+    }
+
+    #[transactional(tier)]
+    pub async fn update_catalogue_offer<C: PaymentCatalogue>(
+        &self,
+        identity: Identity,
+        code: TierCode,
+        changes: OfferChanges,
+        catalogue: &C,
+    ) -> Result<Tier, CoreError> {
+        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
+            .update_offer(identity, code, changes)
+            .await
+    }
+
+    #[transactional(tier)]
+    pub async fn delete_catalogue_offer<C: PaymentCatalogue>(
+        &self,
+        identity: Identity,
+        code: TierCode,
+        catalogue: &C,
+    ) -> Result<(), CoreError> {
+        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
+            .delete_offer(identity, code)
+            .await
+    }
+
     #[transactional(billing_account)]
     pub async fn billing_account(
         &self,
