@@ -130,7 +130,8 @@ async fn spec_realms_create_r6_every_operation_kind_can_be_stored() {
         for kind in IamOperationKind::ALL {
             let mut asked = request(deployment.id, now);
             asked.operation = kind;
-            assert!(repository.open(&asked, MAX).await?, "{}", kind.as_str());
+            let room = IamOperationKind::ALL.len();
+            assert!(repository.open(&asked, room).await?, "{}", kind.as_str());
             stored.push(repository.get(deployment.id, asked.id, now).await?);
         }
 
