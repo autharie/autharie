@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingPeriod, Money, ProviderInvoice, ProviderInvoiceId, ProviderStatementParts,
-        Statement, StatementId, StatementLine, StatementParts, StatementSource, StatementStatus,
-        SubscriptionId, TierCode, ports::StatementRepository,
+        BillingPeriod, Money, ProviderInvoice, ProviderInvoiceId, Statement, StatementId,
+        StatementLine, StatementParts, StatementStatus, SubscriptionId, TierCode,
+        ports::StatementRepository,
     },
     deployments::DeploymentId,
     organisation::OrganisationId,
@@ -35,7 +35,6 @@ struct StatementRow {
     organisation_id: Uuid,
     period: String,
     status: String,
-    source: String,
     provider_invoice_id: Option<String>,
     hosted_invoice_url: Option<String>,
     created_at: DateTime<Utc>,
@@ -72,74 +71,39 @@ impl TryFrom<LineRow> for StatementLine {
 }
 
 fn statement(row: StatementRow, lines: Vec<StatementLine>) -> Result<Statement, CoreError> {
-    let source = parsed::<StatementSource>("billing_statements.source", &row.source)?;
-    let period = parsed::<BillingPeriod>("billing_statements.period", &row.period)?;
-    let status = parsed::<StatementStatus>("billing_statements.status", &row.status)?;
-    let invoice_id = row
-        .provider_invoice_id
-        .as_deref()
-        .map(|id| {
-            ProviderInvoiceId::parse(id)
-                .map_err(|reason| invalid("billing_statements.provider_invoice_id", id, reason))
-        })
-        .transpose()?;
+    let invoice = match (row.provider_invoice_id, row.hosted_invoice_url) {
+        (Some(id), Some(hosted_url)) => Some(ProviderInvoice {
+            id: ProviderInvoiceId::parse(&id)
+                .map_err(|reason| invalid("billing_statements.provider_invoice_id", &id, reason))?,
+            hosted_url,
+        }),
+        (None, None) => None,
+        (Some(id), None) => {
+            return Err(invalid(
+                "billing_statements.hosted_invoice_url",
+                &id,
+                "the statement has an invoice but no hosted url",
+            ));
+        }
+        (None, Some(hosted_url)) => {
+            return Err(invalid(
+                "billing_statements.provider_invoice_id",
+                &hosted_url,
+                "the statement has a hosted url but no invoice",
+            ));
+        }
+    };
 
-    match (source, invoice_id, row.hosted_invoice_url) {
-        (StatementSource::Rated, Some(id), Some(hosted_url)) => {
-            Ok(Statement::from(StatementParts {
-                id: StatementId(row.id),
-                organisation_id: OrganisationId(row.organisation_id),
-                period,
-                lines,
-                status,
-                invoice: Some(ProviderInvoice { id, hosted_url }),
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-            }))
-        }
-        (StatementSource::Rated, None, None) => Ok(Statement::from(StatementParts {
-            id: StatementId(row.id),
-            organisation_id: OrganisationId(row.organisation_id),
-            period,
-            lines,
-            status,
-            invoice: None,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })),
-        (StatementSource::Rated, Some(id), None) => Err(invalid(
-            "billing_statements.hosted_invoice_url",
-            id.as_str(),
-            "the statement has an invoice but no hosted url",
-        )),
-        (StatementSource::Rated, None, Some(hosted_url)) => Err(invalid(
-            "billing_statements.provider_invoice_id",
-            &hosted_url,
-            "the statement has a hosted url but no invoice",
-        )),
-        (StatementSource::Provider, Some(invoice), None) => {
-            Ok(Statement::from(ProviderStatementParts {
-                id: StatementId(row.id),
-                organisation_id: OrganisationId(row.organisation_id),
-                period,
-                lines,
-                status,
-                invoice,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-            }))
-        }
-        (StatementSource::Provider, Some(invoice), Some(_)) => Err(invalid(
-            "billing_statements.hosted_invoice_url",
-            invoice.as_str(),
-            "a provider statement carries no hosted url",
-        )),
-        (StatementSource::Provider, None, _) => Err(invalid(
-            "billing_statements.provider_invoice_id",
-            &row.id.to_string(),
-            "a provider statement has no invoice",
-        )),
-    }
+    Ok(Statement::from(StatementParts {
+        id: StatementId(row.id),
+        organisation_id: OrganisationId(row.organisation_id),
+        period: parsed::<BillingPeriod>("billing_statements.period", &row.period)?,
+        lines,
+        status: parsed::<StatementStatus>("billing_statements.status", &row.status)?,
+        invoice,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }))
 }
 
 impl PostgresStatementRepository<'_> {
@@ -200,29 +164,24 @@ impl StatementRepository for PostgresStatementRepository<'_> {
     async fn insert(&self, statement: &Statement) -> Result<bool, CoreError> {
         let period = statement.period().to_string();
         let status = statement.status().to_string();
-        let source = statement.source().to_string();
-        let invoice_id = statement.invoice_id().map(ProviderInvoiceId::as_str);
-        let hosted_url = statement
-            .invoice()
-            .map(|invoice| invoice.hosted_url.as_str());
+        let invoice = statement.invoice();
 
         let mut tx = self.tx.lock().await;
         let inserted = sqlx::query!(
             r#"
             INSERT INTO billing_statements
-                (id, organisation_id, period, status, source, total_minor, provider_invoice_id,
+                (id, organisation_id, period, status, total_minor, provider_invoice_id,
                  hosted_invoice_url, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            ON CONFLICT (organisation_id, period, source) DO NOTHING
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (organisation_id, period) DO NOTHING
             "#,
             statement.id().0,
             statement.organisation_id().0,
             period,
             status,
-            source,
             statement.total().minor(),
-            invoice_id,
-            hosted_url,
+            invoice.map(|invoice| invoice.id.as_str()),
+            invoice.map(|invoice| invoice.hosted_url.as_str()),
             statement.created_at(),
             statement.updated_at()
         )
@@ -272,10 +231,7 @@ impl StatementRepository for PostgresStatementRepository<'_> {
 
     async fn update(&self, statement: &Statement) -> Result<(), CoreError> {
         let status = statement.status().to_string();
-        let invoice_id = statement.invoice_id().map(ProviderInvoiceId::as_str);
-        let hosted_url = statement
-            .invoice()
-            .map(|invoice| invoice.hosted_url.as_str());
+        let invoice = statement.invoice();
 
         let mut tx = self.tx.lock().await;
         sqlx::query!(
@@ -289,8 +245,8 @@ impl StatementRepository for PostgresStatementRepository<'_> {
             "#,
             statement.id().0,
             status,
-            invoice_id,
-            hosted_url,
+            invoice.map(|invoice| invoice.id.as_str()),
+            invoice.map(|invoice| invoice.hosted_url.as_str()),
             statement.updated_at()
         )
         .execute(&mut ***tx)
@@ -306,7 +262,7 @@ impl StatementRepository for PostgresStatementRepository<'_> {
             sqlx::query_as!(
                 StatementRow,
                 r#"
-                SELECT id, organisation_id, period, status, source, provider_invoice_id,
+                SELECT id, organisation_id, period, status, provider_invoice_id,
                        hosted_invoice_url, created_at, updated_at
                 FROM billing_statements
                 WHERE id = $1
@@ -326,24 +282,21 @@ impl StatementRepository for PostgresStatementRepository<'_> {
         &self,
         organisation_id: &OrganisationId,
         period: BillingPeriod,
-        source: StatementSource,
     ) -> Result<Option<Statement>, CoreError> {
         let period = period.to_string();
-        let source = source.to_string();
 
         let row = {
             let mut tx = self.tx.lock().await;
             sqlx::query_as!(
                 StatementRow,
                 r#"
-                SELECT id, organisation_id, period, status, source, provider_invoice_id,
+                SELECT id, organisation_id, period, status, provider_invoice_id,
                        hosted_invoice_url, created_at, updated_at
                 FROM billing_statements
-                WHERE organisation_id = $1 AND period = $2 AND source = $3
+                WHERE organisation_id = $1 AND period = $2
                 "#,
                 organisation_id.0,
-                period,
-                source
+                period
             )
             .fetch_optional(&mut ***tx)
             .await
@@ -362,7 +315,7 @@ impl StatementRepository for PostgresStatementRepository<'_> {
             sqlx::query_as!(
                 StatementRow,
                 r#"
-                SELECT id, organisation_id, period, status, source, provider_invoice_id,
+                SELECT id, organisation_id, period, status, provider_invoice_id,
                        hosted_invoice_url, created_at, updated_at
                 FROM billing_statements
                 WHERE provider_invoice_id = $1
@@ -387,7 +340,7 @@ impl StatementRepository for PostgresStatementRepository<'_> {
             sqlx::query_as!(
                 StatementRow,
                 r#"
-                SELECT id, organisation_id, period, status, source, provider_invoice_id,
+                SELECT id, organisation_id, period, status, provider_invoice_id,
                        hosted_invoice_url, created_at, updated_at
                 FROM billing_statements
                 WHERE organisation_id = $1
@@ -409,7 +362,7 @@ impl StatementRepository for PostgresStatementRepository<'_> {
             sqlx::query_as!(
                 StatementRow,
                 r#"
-                SELECT id, organisation_id, period, status, source, provider_invoice_id,
+                SELECT id, organisation_id, period, status, provider_invoice_id,
                        hosted_invoice_url, created_at, updated_at
                 FROM billing_statements
                 WHERE status IN ('held', 'draft')

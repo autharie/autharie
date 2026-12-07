@@ -316,8 +316,7 @@ impl DeploymentService for AutharieService {
             subscription_repository,
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-        )
-        .with_subscriptions(self.provider_billing());
+        );
 
         let choice = lifecycle
             .choose(
@@ -439,7 +438,6 @@ impl DeploymentService for AutharieService {
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
         )
-        .with_subscriptions(self.provider_billing())
         .close_open(deployment.id, deleted_at)
         .await?;
 
@@ -491,7 +489,6 @@ impl DeploymentService for AutharieService {
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
         )
-        .with_subscriptions(self.provider_billing())
         .close_open(deployment.id, deleted_at)
         .await?;
 

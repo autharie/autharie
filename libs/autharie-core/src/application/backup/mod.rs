@@ -409,8 +409,7 @@ impl BackupService for AutharieService {
             subscription_repository,
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-        )
-        .with_subscriptions(self.provider_billing());
+        );
 
         let terms = lifecycle
             .restore_terms(&restorer, source.id, command.organisation_id, planned.offer)

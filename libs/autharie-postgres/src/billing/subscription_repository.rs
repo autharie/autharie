@@ -3,8 +3,7 @@ use std::collections::BTreeSet;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingError, BillingPeriod, ItemRef, Money, ProviderSubscriptionId,
-        ProviderSubscriptionItemId, Subscription, SubscriptionId, SubscriptionParts,
+        BillingError, BillingPeriod, Money, Subscription, SubscriptionId, SubscriptionParts,
         SubscriptionTerms, TierCode, ports::SubscriptionRepository,
     },
     deployments::DeploymentId,
@@ -41,8 +40,6 @@ struct SubscriptionRow {
     features: Vec<String>,
     starts_at: DateTime<Utc>,
     ends_at: Option<DateTime<Utc>>,
-    provider_subscription_id: Option<String>,
-    provider_item_id: Option<String>,
 }
 
 impl TryFrom<SubscriptionRow> for Subscription {
@@ -60,33 +57,6 @@ impl TryFrom<SubscriptionRow> for Subscription {
             monthly_price: Money::from_minor(row.monthly_price_minor),
             offer: parsed::<Offer>("billing_subscriptions.offer", &row.offer)?,
             features,
-            provider_price: None,
-        };
-
-        let provider_item = match (
-            row.provider_subscription_id.as_deref(),
-            row.provider_item_id.as_deref(),
-        ) {
-            (Some(subscription), Some(item)) => Some(ItemRef {
-                subscription: ProviderSubscriptionId::parse(subscription).map_err(|reason| {
-                    invalid(
-                        "billing_subscriptions.provider_subscription_id",
-                        subscription,
-                        reason,
-                    )
-                })?,
-                item: ProviderSubscriptionItemId::parse(item).map_err(|reason| {
-                    invalid("billing_subscriptions.provider_item_id", item, reason)
-                })?,
-            }),
-            (None, None) => None,
-            _ => {
-                return Err(invalid(
-                    "billing_subscriptions.provider_item_id",
-                    row.provider_item_id.as_deref().unwrap_or_default(),
-                    "the item is only partly stored",
-                ));
-            }
         };
 
         Subscription::try_from(SubscriptionParts {
@@ -96,7 +66,6 @@ impl TryFrom<SubscriptionRow> for Subscription {
             terms,
             starts_at: row.starts_at,
             ends_at: row.ends_at,
-            provider_item,
         })
         .map_err(|reason| {
             invalid(
@@ -119,8 +88,8 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
             r#"
             INSERT INTO billing_subscriptions
                 (id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                 features, starts_at, ends_at, provider_subscription_id, provider_item_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                 features, starts_at, ends_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
             subscription.id().0,
             subscription.organisation_id().0,
@@ -130,11 +99,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
             offer,
             &features,
             subscription.starts_at(),
-            subscription.ends_at(),
-            subscription
-                .provider_item()
-                .map(|item| item.subscription.as_str()),
-            subscription.provider_item().map(|item| item.item.as_str())
+            subscription.ends_at()
         )
         .execute(&mut ***tx)
         .await
@@ -182,7 +147,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SubscriptionRow,
                 r#"
                 SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                       features, starts_at, ends_at, provider_subscription_id, provider_item_id
+                       features, starts_at, ends_at
                 FROM billing_subscriptions
                 WHERE deployment_id = $1
                 ORDER BY starts_at DESC, ends_at DESC NULLS FIRST, id DESC
@@ -198,32 +163,6 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
         row.map(Subscription::try_from).transpose()
     }
 
-    async fn for_provider_item(
-        &self,
-        item: &ProviderSubscriptionItemId,
-    ) -> Result<Option<Subscription>, CoreError> {
-        let row = {
-            let mut tx = self.tx.lock().await;
-            sqlx::query_as!(
-                SubscriptionRow,
-                r#"
-                SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                       features, starts_at, ends_at, provider_subscription_id, provider_item_id
-                FROM billing_subscriptions
-                WHERE provider_item_id = $1
-                ORDER BY starts_at DESC, id DESC
-                LIMIT 1
-                "#,
-                item.as_str()
-            )
-            .fetch_optional(&mut ***tx)
-            .await
-        }
-        .map_err(failed("find the subscription of a provider item"))?;
-
-        row.map(Subscription::try_from).transpose()
-    }
-
     async fn list_in_period(
         &self,
         organisation_id: &OrganisationId,
@@ -235,10 +174,9 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SubscriptionRow,
                 r#"
                 SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                       features, starts_at, ends_at, provider_subscription_id, provider_item_id
+                       features, starts_at, ends_at
                 FROM billing_subscriptions
                 WHERE organisation_id = $1
-                  AND provider_item_id IS NULL
                   AND validity && tstzrange($2, $3, '[)')
                 ORDER BY deployment_id, starts_at
                 "#,
@@ -265,7 +203,6 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SELECT DISTINCT organisation_id
                 FROM billing_subscriptions
                 WHERE monthly_price_minor > 0
-                  AND provider_item_id IS NULL
                   AND validity && tstzrange($1, $2, '[)')
                 ORDER BY organisation_id
                 "#,
@@ -293,7 +230,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SubscriptionRow,
                 r#"
                 SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                       features, starts_at, ends_at, provider_subscription_id, provider_item_id
+                       features, starts_at, ends_at
                 FROM billing_subscriptions
                 WHERE organisation_id = $1
                   AND ends_at IS NULL

@@ -6,7 +6,6 @@ use autharie_domain::{ArchiveConfig, DataPlaneConfig};
 
 use std::sync::Arc;
 
-use autharie_stripe::StripePaymentProvider;
 use autharie_transit::TransitKeyProvider;
 
 use crate::{
@@ -96,11 +95,6 @@ pub struct AutharieService {
     credential_keys: Option<Arc<TransitKeyProvider>>,
 
     platform_labels: Vec<String>,
-
-    /// The payment provider that bills paid deployments, when billing is
-    /// enabled. `None` keeps creation, change and deletion exactly as they
-    /// were before subscriptions existed.
-    provider_billing: Option<StripePaymentProvider>,
 }
 
 /// How long a data plane may go without reporting before placement stops
@@ -146,7 +140,6 @@ impl AutharieService {
             resizers: ClusterResizers::default(),
             credential_keys: None,
             platform_labels: Vec::new(),
-            provider_billing: None,
         }
     }
 
@@ -183,15 +176,6 @@ impl AutharieService {
     pub fn with_credential_keys(mut self, keys: Option<TransitKeyProvider>) -> Self {
         self.credential_keys = keys.map(Arc::new);
         self
-    }
-
-    pub fn with_provider_billing(mut self, provider: Option<StripePaymentProvider>) -> Self {
-        self.provider_billing = provider;
-        self
-    }
-
-    pub(crate) fn provider_billing(&self) -> Option<&StripePaymentProvider> {
-        self.provider_billing.as_ref()
     }
 
     pub fn with_cluster_resizers(mut self, resizers: ClusterResizers) -> Self {

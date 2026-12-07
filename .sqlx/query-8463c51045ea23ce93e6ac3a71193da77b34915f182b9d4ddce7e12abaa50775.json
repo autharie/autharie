@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, organisation_id, period, status, source, provider_invoice_id,\n                       hosted_invoice_url, created_at, updated_at\n                FROM billing_statements\n                WHERE organisation_id = $1 AND period = $2 AND source = $3\n                ",
+  "query": "\n                SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,\n                       features, starts_at, ends_at\n                FROM billing_subscriptions\n                WHERE deployment_id = $1\n                ORDER BY starts_at DESC, ends_at DESC NULLS FIRST, id DESC\n                LIMIT 1\n                ",
   "describe": {
     "columns": [
       {
@@ -15,45 +15,43 @@
       },
       {
         "ordinal": 2,
-        "name": "period",
-        "type_info": "Text"
+        "name": "deployment_id",
+        "type_info": "Uuid"
       },
       {
         "ordinal": 3,
-        "name": "status",
+        "name": "tier_code",
         "type_info": "Text"
       },
       {
         "ordinal": 4,
-        "name": "source",
-        "type_info": "Text"
+        "name": "monthly_price_minor",
+        "type_info": "Int8"
       },
       {
         "ordinal": 5,
-        "name": "provider_invoice_id",
+        "name": "offer",
         "type_info": "Text"
       },
       {
         "ordinal": 6,
-        "name": "hosted_invoice_url",
-        "type_info": "Text"
+        "name": "features",
+        "type_info": "TextArray"
       },
       {
         "ordinal": 7,
-        "name": "created_at",
+        "name": "starts_at",
         "type_info": "Timestamptz"
       },
       {
         "ordinal": 8,
-        "name": "updated_at",
+        "name": "ends_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Text",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -62,11 +60,11 @@
       false,
       false,
       false,
-      true,
-      true,
       false,
-      false
+      false,
+      false,
+      true
     ]
   },
-  "hash": "5990fc4b0a1b5f050cc1b63503195c9dbbc302d18160e241e7743a59d7eb5380"
+  "hash": "8463c51045ea23ce93e6ac3a71193da77b34915f182b9d4ddce7e12abaa50775"
 }

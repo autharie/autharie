@@ -118,7 +118,6 @@ async fn billed_deleted_deployment(tx: &SharedTx<'_>) -> Result<Billed, CoreErro
             monthly_price: Money::from_minor(4900),
             offer: Offer::Standard,
             features: Default::default(),
-            provider_price: None,
         },
         at(10, 1),
     );

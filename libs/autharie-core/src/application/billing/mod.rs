@@ -5,7 +5,7 @@ use autharie_domain::{
         BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
         CatalogueOffer, CatalogueRefs, NewOffer, OfferChanges, OfferOverview, PaymentCatalogue,
         ProviderEvent, ProviderEventKind, ProviderPriceId, Statement, StatementLine,
-        StatementSource, StatementStatus, Subscription, SubscriptionTerms, Tier, TierCode,
+        StatementStatus, Subscription, SubscriptionTerms, Tier, TierCode,
         accounts::{keep_details, open_payment_method_session},
         closing::PeriodClose,
         collection::{Collection, adopt_payment_method},
@@ -161,8 +161,7 @@ impl SubscriptionService for AutharieService {
             subscription_repository,
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-        )
-        .with_subscriptions(self.provider_billing());
+        );
 
         let before = lifecycle.terms_of(deployment.id).await?;
         let subscription = lifecycle
@@ -391,23 +390,14 @@ impl AutharieService {
 
             Ok(StatementView::Estimate { period, lines })
         } else {
-            let rated = statement_repository
-                .find_by_period(&organisation_id, period, StatementSource::Rated)
-                .await?;
-            let stored = match rated {
-                Some(rated) => Some(rated),
-                None => {
-                    statement_repository
-                        .find_by_period(&organisation_id, period, StatementSource::Provider)
-                        .await?
-                }
-            };
-
-            Ok(StatementView::Stored(stored.ok_or_else(|| {
-                BillingError::StatementNotFound {
-                    period: period.to_string(),
-                }
-            })?))
+            Ok(StatementView::Stored(
+                statement_repository
+                    .find_by_period(&organisation_id, period)
+                    .await?
+                    .ok_or_else(|| BillingError::StatementNotFound {
+                        period: period.to_string(),
+                    })?,
+            ))
         }
     }
 
@@ -552,17 +542,6 @@ impl AutharieService {
             }
             ProviderEventKind::InvoiceUncollectible { invoice, statement } => {
                 collection.uncollectible(&invoice, statement, now).await
-            }
-            ProviderEventKind::SubscriptionInvoice {
-                customer,
-                invoice,
-                period,
-                lines,
-                state,
-            } => {
-                collection
-                    .subscription_invoice(&customer, &invoice, period, &lines, state, now)
-                    .await
             }
             ProviderEventKind::Ignored => Ok(()),
         }
