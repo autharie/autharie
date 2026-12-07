@@ -12,6 +12,9 @@ pub mod action;
 pub mod agents;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod announcements;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod audit;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -104,6 +107,7 @@ pub mod registry {
     pub mod domain {
         pub struct Action;
         pub struct Agent;
+        pub struct Announcement;
         pub struct Audit;
         pub struct Backup;
         pub struct BackupSchedule;
@@ -178,6 +182,7 @@ mod registry_completeness {
     fn every_domain_has_a_postgres_repository() {
         assert_registered::<domain::Action>();
         assert_registered::<domain::Agent>();
+        assert_registered::<domain::Announcement>();
         assert_registered::<domain::Audit>();
         assert_registered::<domain::Backup>();
         assert_registered::<domain::BackupSchedule>();

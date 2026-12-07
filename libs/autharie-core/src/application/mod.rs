@@ -19,6 +19,7 @@ use crate::{
 
 mod action;
 pub mod agents;
+mod announcements;
 mod audit;
 mod auth;
 mod backup;

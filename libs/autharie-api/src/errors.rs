@@ -1,7 +1,7 @@
 use autharie_core::{
-    CoreError, agents::AgentError, backups::keys::KeyError, billing::BillingError,
-    dataplane::credential::CredentialError, iam::IamError, smtp::SmtpError, themes::ThemeError,
-    webhooks::WebhookError,
+    CoreError, agents::AgentError, announcements::AnnouncementError, backups::keys::KeyError,
+    billing::BillingError, dataplane::credential::CredentialError, iam::IamError, smtp::SmtpError,
+    themes::ThemeError, webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -517,6 +517,17 @@ impl From<CoreError> for ApiError {
             ) => ApiError::Conflict {
                 reason: value.to_string(),
             },
+            CoreError::Announcement(AnnouncementError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::Announcement(AnnouncementError::NotFound { .. }) => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::Announcement(AnnouncementError::AlreadyPublished { .. }) => {
+                ApiError::Conflict {
+                    reason: value.to_string(),
+                }
+            }
             CoreError::Agent(AgentError::InvalidCedar { .. }) => ApiError::Unprocessable {
                 reason: value.to_string(),
             },
@@ -708,6 +719,37 @@ mod tests {
         ] {
             assert_eq!(status_of(conflict), StatusCode::CONFLICT);
         }
+    }
+
+    #[test]
+    fn the_announcement_refusals_get_the_status_that_means_something() {
+        use autharie_core::announcements::AnnouncementId;
+
+        let id = AnnouncementId(uuid::Uuid::nil());
+        let status_of = |error: AnnouncementError| {
+            ApiError::from(CoreError::Announcement(error))
+                .into_response()
+                .status()
+        };
+
+        let invalid = AnnouncementError::Invalid {
+            field: "title",
+            reason: "must hold between 1 and 120 characters".to_string(),
+        };
+        assert!(
+            ApiError::from(CoreError::Announcement(invalid.clone()))
+                .to_string()
+                .contains("title")
+        );
+        assert_eq!(status_of(invalid), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            status_of(AnnouncementError::NotFound { id }),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status_of(AnnouncementError::AlreadyPublished { id }),
+            StatusCode::CONFLICT
+        );
     }
 
     #[test]

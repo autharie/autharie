@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO fleet_audit_log (\n                id,\n                actor_type,\n                actor_subject,\n                actor_client_id,\n                action,\n                target_dataplane_id,\n                target_subject,\n                target_feature,\n                target_announcement_id,\n                change_before,\n                change_after,\n                recorded_at\n            )\n            VALUES (\n                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Jsonb",
+        "Jsonb",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "43d80e7004257c27ea1b1d48027c2a3371d0945db673755d2207223e621f15d4"
+}

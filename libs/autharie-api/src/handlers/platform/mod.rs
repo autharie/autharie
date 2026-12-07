@@ -4,6 +4,13 @@ use utoipa::OpenApi;
 
 use crate::{
     handlers::platform::{
+        announcements::{
+            __path_create_announcement_handler, __path_delete_announcement_handler,
+            __path_list_platform_announcements_handler, __path_publish_announcement_handler,
+            __path_update_announcement_handler, create_announcement_handler,
+            delete_announcement_handler, list_platform_announcements_handler,
+            publish_announcement_handler, update_announcement_handler,
+        },
         dataplane_upgrades::{
             __path_list_dataplane_upgrades_handler, __path_list_dataplane_versions_handler,
             __path_upgrade_dataplanes_handler, list_dataplane_upgrades_handler,
@@ -48,6 +55,7 @@ use crate::{
     state::AppState,
 };
 
+pub mod announcements;
 pub mod dataplane_upgrades;
 pub mod deployment_downtime;
 pub mod deployment_uptime;
@@ -65,6 +73,11 @@ pub mod signals;
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        list_platform_announcements_handler,
+        create_announcement_handler,
+        update_announcement_handler,
+        publish_announcement_handler,
+        delete_announcement_handler,
         upgrade_dataplanes_handler,
         list_dataplane_upgrades_handler,
         list_dataplane_versions_handler,
@@ -96,6 +109,11 @@ pub struct PlatformApiDoc;
 
 pub fn platform_routes(app_state: AppState) -> Router<AppState> {
     Router::new()
+        .typed_get(list_platform_announcements_handler)
+        .typed_post(create_announcement_handler)
+        .typed_patch(update_announcement_handler)
+        .typed_put(publish_announcement_handler)
+        .typed_delete(delete_announcement_handler)
         .typed_post(upgrade_dataplanes_handler)
         .typed_get(list_dataplane_upgrades_handler)
         .typed_get(list_dataplane_versions_handler)
