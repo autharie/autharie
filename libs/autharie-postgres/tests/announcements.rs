@@ -3,7 +3,7 @@ use autharie_domain::{
     announcements::{
         Action, ActionLabel, ActionTarget, Announcement, AnnouncementCategory, AnnouncementCursor,
         AnnouncementError, AnnouncementId, AnnouncementStats, AnnouncementTitle, Audience,
-        ConsolePage, Point, Points, ports::AnnouncementRepository,
+        ConsolePage, ImageKey, Point, Points, ports::AnnouncementRepository,
     },
     audit::fleet::{
         FleetActor, FleetAuditAction, FleetAuditEntry, FleetAuditEntryId, FleetTarget,
@@ -191,6 +191,7 @@ async fn an_announcement_round_trips_with_everything_it_holds() {
             let written = Announcement {
                 category: AnnouncementCategory::Maintenance,
                 important: true,
+                image: Some(ImageKey::generate()),
                 points: Points::try_from(vec![
                     Point::parse("shield", "First", "one\ntwo").unwrap(),
                     Point::parse("bolt", "Second", "<b>kept as text</b>").unwrap(),
@@ -218,6 +219,34 @@ async fn an_announcement_round_trips_with_everything_it_holds() {
 
     let (written, found) = result.expect("the transaction");
     assert_eq!(found, Some(written));
+}
+
+#[tokio::test]
+async fn an_update_sets_replaces_and_clears_the_image_key() {
+    let (pool, _serial) = pool_or_skip!();
+
+    type WrittenAndFound = (Option<ImageKey>, Option<ImageKey>);
+    let result: Result<Vec<WrittenAndFound>, CoreError> =
+        in_scratch_tx(&pool, map_err, async |tx| {
+            let announcements = PostgresAnnouncementRepository::new(&tx);
+            let mut written = draft(1, "Hello", now());
+            announcements.insert(&written).await?;
+
+            let mut seen = Vec::new();
+            for image in [Some(ImageKey::generate()), Some(ImageKey::generate()), None] {
+                written.image = image.clone();
+                announcements.update(&written).await?;
+                let found = announcements.find_for_update(written.id).await?;
+                seen.push((image, found.and_then(|found| found.image)));
+            }
+
+            Ok(seen)
+        })
+        .await;
+
+    for (written, found) in result.expect("the transaction") {
+        assert_eq!(found, written);
+    }
 }
 
 #[tokio::test]
@@ -943,6 +972,14 @@ async fn the_table_accepts_a_well_formed_row_and_refuses_what_the_domain_would()
         return;
     };
     assert!(!accepted);
+    assert_eq!(
+        the_table_refuses(
+            "category, audience, points, image_key",
+            &format!("'new', 'everyone', {ONE_POINT}, '0123456789abcdef0123456789abcdef'"),
+        )
+        .await,
+        Some(false)
+    );
 
     let seven = format!(
         "'[{}]'",
@@ -972,6 +1009,14 @@ async fn the_table_accepts_a_well_formed_row_and_refuses_what_the_domain_would()
         (
             "category, audience, points, published_at, expires_at",
             format!("'new', 'everyone', {ONE_POINT}, now(), now() - interval '1 second'"),
+        ),
+        (
+            "category, audience, points, image_key",
+            format!("'new', 'everyone', {ONE_POINT}, '../backups/archive.tar'"),
+        ),
+        (
+            "category, audience, points, image_key",
+            format!("'new', 'everyone', {ONE_POINT}, '0123456789ABCDEF0123456789ABCDEF'"),
         ),
     ] {
         assert_eq!(

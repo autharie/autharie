@@ -11,7 +11,7 @@ use autharie_domain::{
     announcements::{
         Action, ActionLabel, ActionTarget, Announcement, AnnouncementCursor, AnnouncementError,
         AnnouncementId, AnnouncementLink, AnnouncementPage, AnnouncementStats, AnnouncementTitle,
-        Audience, ConsolePage, Point, Points, ReportedAnnouncement, UnreadAnnouncements,
+        Audience, ConsolePage, ImageKey, Point, Points, ReportedAnnouncement, UnreadAnnouncements,
         ports::AnnouncementRepository,
     },
     organisation::OrganisationId,
@@ -95,6 +95,7 @@ struct AnnouncementRow {
     title: String,
     category: String,
     important: bool,
+    image_key: Option<String>,
     points: Value,
     action: Option<Value>,
     audience: String,
@@ -130,6 +131,12 @@ impl AnnouncementRow {
             .map(Action::try_from)
             .transpose()
             .map_err(invalid)?;
+        let image = self
+            .image_key
+            .as_deref()
+            .map(ImageKey::try_from)
+            .transpose()
+            .map_err(invalid)?;
         let audience = match self.audience.as_str() {
             "everyone" => Audience::Everyone,
             "organisations" => Audience::Organisations(
@@ -150,6 +157,7 @@ impl AnnouncementRow {
             title: AnnouncementTitle::try_from(self.title.as_str()).map_err(invalid)?,
             category: self.category.parse().map_err(invalid)?,
             important: self.important,
+            image,
             points,
             action,
             audience,
@@ -293,14 +301,15 @@ impl AnnouncementRepository for PostgresAnnouncementRepository<'_> {
             sqlx::query!(
                 r#"
                 INSERT INTO announcements
-                    (id, title, category, important, points, action, audience,
+                    (id, title, category, important, image_key, points, action, audience,
                      published_at, expires_at, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                 "#,
                 announcement.id.0,
                 announcement.title.as_str(),
                 announcement.category.as_str(),
                 announcement.important,
+                announcement.image.as_ref().map(ImageKey::as_str),
                 points_json(&announcement.points),
                 announcement.action.as_ref().map(action_json),
                 announcement.audience.kind(),
@@ -322,7 +331,8 @@ impl AnnouncementRepository for PostgresAnnouncementRepository<'_> {
         let row = sqlx::query_as!(
             AnnouncementRow,
             r#"
-            SELECT a.id, a.title, a.category, a.important, a.points, a.action, a.audience,
+            SELECT a.id, a.title, a.category, a.important, a.image_key, a.points, a.action,
+                   a.audience,
                    ARRAY(
                        SELECT o.organisation_id
                        FROM announcement_organisations o
@@ -349,14 +359,16 @@ impl AnnouncementRepository for PostgresAnnouncementRepository<'_> {
             sqlx::query!(
                 r#"
                 UPDATE announcements
-                SET title = $2, category = $3, important = $4, points = $5, action = $6,
-                    audience = $7, published_at = $8, expires_at = $9, updated_at = $10
+                SET title = $2, category = $3, important = $4, image_key = $5, points = $6,
+                    action = $7, audience = $8, published_at = $9, expires_at = $10,
+                    updated_at = $11
                 WHERE id = $1
                 "#,
                 announcement.id.0,
                 announcement.title.as_str(),
                 announcement.category.as_str(),
                 announcement.important,
+                announcement.image.as_ref().map(ImageKey::as_str),
                 points_json(&announcement.points),
                 announcement.action.as_ref().map(action_json),
                 announcement.audience.kind(),
@@ -420,7 +432,8 @@ impl AnnouncementRepository for PostgresAnnouncementRepository<'_> {
             sqlx::query_as!(
                 AnnouncementRow,
                 r#"
-                SELECT a.id, a.title, a.category, a.important, a.points, a.action, a.audience,
+                SELECT a.id, a.title, a.category, a.important, a.image_key, a.points, a.action,
+                       a.audience,
                        ARRAY(
                            SELECT o.organisation_id
                            FROM announcement_organisations o
@@ -461,7 +474,8 @@ impl AnnouncementRepository for PostgresAnnouncementRepository<'_> {
             sqlx::query_as!(
                 AnnouncementRow,
                 r#"
-                SELECT a.id, a.title, a.category, a.important, a.points, a.action, a.audience,
+                SELECT a.id, a.title, a.category, a.important, a.image_key, a.points, a.action,
+                       a.audience,
                        ARRAY(
                            SELECT o.organisation_id
                            FROM announcement_organisations o
@@ -537,7 +551,8 @@ impl AnnouncementRepository for PostgresAnnouncementRepository<'_> {
         let important = sqlx::query_as!(
             AnnouncementRow,
             r#"
-            SELECT a.id, a.title, a.category, a.important, a.points, a.action, a.audience,
+            SELECT a.id, a.title, a.category, a.important, a.image_key, a.points, a.action,
+                   a.audience,
                    ARRAY(
                        SELECT o.organisation_id
                        FROM announcement_organisations o
@@ -673,6 +688,7 @@ mod tests {
             title: "title".to_string(),
             category: "fix".to_string(),
             important: true,
+            image_key: None,
             points: json!([{ "icon": "bolt", "title": "p", "text": "t" }]),
             action: None,
             audience: "everyone".to_string(),

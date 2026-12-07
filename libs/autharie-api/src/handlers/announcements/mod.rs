@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     handlers::announcements::{
         click::{__path_record_announcement_click_handler, record_announcement_click_handler},
+        image::{__path_announcement_image_handler, announcement_image_handler},
         list_announcements::{__path_list_announcements_handler, list_announcements_handler},
         mark_seen::{
             __path_mark_announcement_seen_handler, __path_mark_announcements_seen_handler,
@@ -28,6 +29,7 @@ use crate::{
 };
 
 pub mod click;
+pub mod image;
 pub mod list_announcements;
 pub mod mark_seen;
 pub mod unread;
@@ -47,6 +49,10 @@ pub mod unread;
 )]
 pub struct AnnouncementApiDoc;
 
+#[derive(OpenApi)]
+#[openapi(paths(announcement_image_handler))]
+pub struct AnnouncementImageApiDoc;
+
 pub fn announcement_routes(app_state: AppState) -> Router<AppState> {
     Router::new()
         .typed_get(list_announcements_handler)
@@ -58,7 +64,13 @@ pub fn announcement_routes(app_state: AppState) -> Router<AppState> {
             app_state.clone(),
             service_auth_middleware,
         ))
+        .typed_get(announcement_image_handler)
 }
+
+/// An image as it travels: its bytes, and nothing around them.
+#[derive(ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct AnnouncementImageFile(pub Vec<u8>);
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +195,8 @@ pub struct AnnouncementView {
     pub title: String,
     pub category: AnnouncementCategory,
     pub important: bool,
+    /// Where the header image is read, relative to the root of this API.
+    pub image_path: Option<String>,
     pub points: Vec<AnnouncementPoint>,
     pub action: Option<AnnouncementAction>,
     pub published_at: Option<DateTime<Utc>>,
@@ -203,6 +217,7 @@ impl From<Announcement> for AnnouncementView {
             title: announcement.title.as_str().to_string(),
             category: announcement.category,
             important: announcement.important,
+            image_path: announcement.image.as_ref().map(domain::ImageKey::path),
             points: announcement
                 .points
                 .as_slice()
@@ -229,6 +244,8 @@ pub struct PlatformAnnouncementView {
     pub title: String,
     pub category: AnnouncementCategory,
     pub important: bool,
+    /// Where the header image is read, relative to the root of this API.
+    pub image_path: Option<String>,
     pub points: Vec<AnnouncementPoint>,
     pub action: Option<AnnouncementAction>,
     pub state: AnnouncementState,
@@ -252,6 +269,7 @@ impl PlatformAnnouncementView {
             title: announcement.title.as_str().to_string(),
             category: announcement.category,
             important: announcement.important,
+            image_path: announcement.image.as_ref().map(domain::ImageKey::path),
             points: announcement
                 .points
                 .as_slice()
@@ -410,6 +428,43 @@ mod tests {
         let _router = announcement_routes(app_state());
     }
 
+    #[tokio::test]
+    async fn an_image_is_asked_for_without_a_token_and_nothing_else_is() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+
+        let state = app_state();
+        let app = announcement_routes(state.clone()).with_state(state);
+        let status_of = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                app.oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+
+        assert_eq!(
+            status_of("/announcement-images/0123456789abcdef0123456789abcdef").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            status_of("/announcement-images/nope").await,
+            StatusCode::NOT_FOUND
+        );
+        for guarded in ["/announcements", "/announcements/unread"] {
+            assert_eq!(
+                status_of(guarded).await,
+                StatusCode::UNAUTHORIZED,
+                "{guarded}"
+            );
+        }
+    }
+
     #[test]
     fn a_reader_receives_the_content_and_nothing_about_the_audience() {
         let written = serde_json::to_value(AnnouncementView::from(Announcement {
@@ -440,6 +495,30 @@ mod tests {
         for hidden in ["audience", "expires_at", "state", "stats"] {
             assert!(written.get(hidden).is_none(), "{hidden}");
         }
+        assert_eq!(written["image_path"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn an_image_is_named_by_the_path_it_is_read_at() {
+        let key = domain::ImageKey::try_from("0123456789abcdef0123456789abcdef").unwrap();
+        let with_image = Announcement {
+            image: Some(key),
+            ..announcement()
+        };
+        let path = json!("/announcement-images/0123456789abcdef0123456789abcdef");
+
+        let read = serde_json::to_value(AnnouncementView::from(with_image.clone())).unwrap();
+        let staff = serde_json::to_value(PlatformAnnouncementView::at(
+            ReportedAnnouncement {
+                announcement: with_image,
+                stats: AnnouncementStats::default(),
+            },
+            at(),
+        ))
+        .unwrap();
+
+        assert_eq!(read["image_path"], path);
+        assert_eq!(staff["image_path"], path);
     }
 
     #[test]

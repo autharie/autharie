@@ -6,13 +6,13 @@ use crate::{
     CoreError,
     announcements::{
         Action, Announcement, AnnouncementError, AnnouncementId, AnnouncementPage,
-        AnnouncementStats, AnnouncementTitle, Audience, Points, ReportedAnnouncement,
-        UnreadAnnouncements,
+        AnnouncementStats, AnnouncementTitle, Audience, ImageBytes, ImageKey, Points,
+        ReplacedImage, ReportedAnnouncement, UnreadAnnouncements,
         commands::{
             AudienceInput, CreateAnnouncementCommand, ListAnnouncementsCommand,
             UpdateAnnouncementCommand,
         },
-        ports::{AnnouncementRepository, AnnouncementService},
+        ports::{AnnouncementImageStore, AnnouncementRepository, AnnouncementService},
     },
     audit::{
         AuditChange,
@@ -26,33 +26,178 @@ use crate::{
     user::{UserId, ports::UserRepository},
 };
 
-pub struct AnnouncementServiceImpl<R, P, U, FA>
+pub async fn discard_image<I: AnnouncementImageStore>(images: &I, key: Option<ImageKey>) {
+    let Some(key) = key else {
+        return;
+    };
+
+    if let Err(error) = images.delete(&key).await {
+        tracing::warn!(%key, %error, "an announcement image nothing points to stays in the store");
+    }
+}
+
+pub async fn read_image<I: AnnouncementImageStore>(
+    images: &I,
+    key: &str,
+) -> Result<ImageBytes, CoreError> {
+    let key = ImageKey::try_from(key)?;
+    let bytes = images
+        .get(&key)
+        .await?
+        .ok_or(AnnouncementError::ImageNotFound)?;
+
+    ImageBytes::try_from(bytes).map_err(|error| {
+        CoreError::InternalError(format!(
+            "stored announcement image {key} is invalid: {error}"
+        ))
+    })
+}
+
+pub struct AnnouncementServiceImpl<R, P, U, FA, I>
 where
     R: AnnouncementRepository,
     P: PlatformPolicy,
     U: UserRepository,
     FA: FleetAuditRepository,
+    I: AnnouncementImageStore,
 {
     announcements: R,
     policy: P,
     users: U,
     fleet_audit: FA,
+    images: I,
 }
 
-impl<R, P, U, FA> AnnouncementServiceImpl<R, P, U, FA>
+impl<R, P, U, FA, I> AnnouncementServiceImpl<R, P, U, FA, I>
 where
     R: AnnouncementRepository,
     P: PlatformPolicy,
     U: UserRepository,
     FA: FleetAuditRepository,
+    I: AnnouncementImageStore,
 {
-    pub fn new(announcements: R, policy: P, users: U, fleet_audit: FA) -> Self {
+    pub fn new(announcements: R, policy: P, users: U, fleet_audit: FA, images: I) -> Self {
         Self {
             announcements,
             policy,
             users,
             fleet_audit,
+            images,
         }
+    }
+
+    /// Changes the row and hands back the key it no longer points to. The
+    /// caller deletes that object once the row is durable, with
+    /// [`discard_image`]: deleted any earlier, a failed write would leave the
+    /// announcement pointing at nothing.
+    pub async fn replace_image(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<ReplacedImage, CoreError> {
+        self.policy
+            .require(identity.clone(), PlatformRight::OperateFleet)
+            .await?;
+
+        let image = bytes.map(ImageBytes::try_from).transpose()?;
+        let mut announcement = self.existing(id).await?;
+        let discarded = announcement.image.take();
+
+        let Some(image) = image else {
+            if discarded.is_none() {
+                return Ok(ReplacedImage {
+                    announcement: self.reported(announcement).await?,
+                    discarded: None,
+                });
+            }
+
+            return self
+                .write_image(
+                    &identity,
+                    announcement,
+                    FleetAuditAction::AnnouncementImageRemoved,
+                    None,
+                )
+                .await
+                .map(|announcement| ReplacedImage {
+                    announcement,
+                    discarded,
+                });
+        };
+
+        let key = ImageKey::generate();
+        self.images.put(&key, &image).await?;
+        announcement.image = Some(key.clone());
+
+        let change = AuditChange::new(
+            json!({}),
+            json!({
+                "content_type": image.format().content_type(),
+                "bytes": image.as_slice().len(),
+            }),
+        )?;
+        let written = self
+            .write_image(
+                &identity,
+                announcement,
+                FleetAuditAction::AnnouncementImageSet,
+                Some(change),
+            )
+            .await;
+
+        match written {
+            Ok(announcement) => Ok(ReplacedImage {
+                announcement,
+                discarded,
+            }),
+            Err(error) => {
+                discard_image(&self.images, Some(key)).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn write_image(
+        &self,
+        identity: &Identity,
+        mut announcement: Announcement,
+        action: FleetAuditAction,
+        change: Option<AuditChange>,
+    ) -> Result<ReportedAnnouncement, CoreError> {
+        let now = Utc::now();
+        announcement.updated_at = now;
+
+        self.announcements.update(&announcement).await?;
+        self.record(identity, action, announcement.id, change, now)
+            .await?;
+
+        self.reported(announcement).await
+    }
+
+    /// Deletes the row and hands back the key of its image, for the caller to
+    /// [`discard_image`] once the deletion is durable.
+    pub async fn delete(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+    ) -> Result<Option<ImageKey>, CoreError> {
+        self.policy
+            .require(identity.clone(), PlatformRight::OperateFleet)
+            .await?;
+
+        let announcement = self.existing(id).await?;
+        self.announcements.delete(id).await?;
+        self.record(
+            &identity,
+            FleetAuditAction::AnnouncementDeleted,
+            id,
+            None,
+            Utc::now(),
+        )
+        .await?;
+
+        Ok(announcement.image)
     }
 
     async fn caller(&self, identity: &Identity) -> Result<UserId, CoreError> {
@@ -118,12 +263,13 @@ where
     }
 }
 
-impl<R, P, U, FA> AnnouncementService for AnnouncementServiceImpl<R, P, U, FA>
+impl<R, P, U, FA, I> AnnouncementService for AnnouncementServiceImpl<R, P, U, FA, I>
 where
     R: AnnouncementRepository,
     P: PlatformPolicy,
     U: UserRepository,
     FA: FleetAuditRepository,
+    I: AnnouncementImageStore,
 {
     async fn list_published_announcements(
         &self,
@@ -362,22 +508,37 @@ where
         identity: Identity,
         id: AnnouncementId,
     ) -> Result<(), CoreError> {
-        self.policy
-            .require(identity.clone(), PlatformRight::OperateFleet)
-            .await?;
+        let image = self.delete(identity, id).await?;
+        discard_image(&self.images, image).await;
 
-        if !self.announcements.delete(id).await? {
-            return Err(AnnouncementError::NotFound { id }.into());
-        }
+        Ok(())
+    }
 
-        self.record(
-            &identity,
-            FleetAuditAction::AnnouncementDeleted,
-            id,
-            None,
-            Utc::now(),
-        )
-        .await
+    async fn set_announcement_image(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+        bytes: Vec<u8>,
+    ) -> Result<ReportedAnnouncement, CoreError> {
+        let replaced = self.replace_image(identity, id, Some(bytes)).await?;
+        discard_image(&self.images, replaced.discarded).await;
+
+        Ok(replaced.announcement)
+    }
+
+    async fn remove_announcement_image(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+    ) -> Result<ReportedAnnouncement, CoreError> {
+        let replaced = self.replace_image(identity, id, None).await?;
+        discard_image(&self.images, replaced.discarded).await;
+
+        Ok(replaced.announcement)
+    }
+
+    async fn announcement_image(&self, key: String) -> Result<ImageBytes, CoreError> {
+        read_image(&self.images, &key).await
     }
 }
 
@@ -394,7 +555,7 @@ mod tests {
     use super::*;
     use crate::{
         announcements::{
-            AnnouncementCursor, AnnouncementState,
+            AnnouncementCursor, AnnouncementState, ImageFormat,
             commands::{ActionInput, ActionTargetInput, PointInput},
         },
         audit::fleet::fixtures::Recording,
@@ -697,7 +858,58 @@ mod tests {
         }
     }
 
-    type Service = AnnouncementServiceImpl<Shared, Holding, Shared, Recording>;
+    #[derive(Clone, Default)]
+    struct Images {
+        objects: Arc<Mutex<HashMap<ImageKey, Vec<u8>>>>,
+        keeps_everything: bool,
+    }
+
+    impl Images {
+        fn keys(&self) -> Vec<ImageKey> {
+            self.objects.lock().unwrap().keys().cloned().collect()
+        }
+    }
+
+    impl AnnouncementImageStore for Images {
+        async fn put(&self, key: &ImageKey, image: &ImageBytes) -> Result<(), CoreError> {
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(key.clone(), image.as_slice().to_vec());
+            Ok(())
+        }
+
+        async fn get(&self, key: &ImageKey) -> Result<Option<Vec<u8>>, CoreError> {
+            Ok(self.objects.lock().unwrap().get(key).cloned())
+        }
+
+        async fn delete(&self, key: &ImageKey) -> Result<(), CoreError> {
+            if self.keeps_everything {
+                return Err(CoreError::InternalError("the store is away".to_string()));
+            }
+
+            self.objects.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    struct NoImages;
+
+    impl AnnouncementImageStore for NoImages {
+        async fn put(&self, _key: &ImageKey, _image: &ImageBytes) -> Result<(), CoreError> {
+            Err(AnnouncementError::ImagesUnavailable.into())
+        }
+
+        async fn get(&self, _key: &ImageKey) -> Result<Option<Vec<u8>>, CoreError> {
+            Err(AnnouncementError::ImagesUnavailable.into())
+        }
+
+        async fn delete(&self, _key: &ImageKey) -> Result<(), CoreError> {
+            Err(AnnouncementError::ImagesUnavailable.into())
+        }
+    }
+
+    type Service<I = Images> = AnnouncementServiceImpl<Shared, Holding, Shared, Recording, I>;
 
     fn identity(sub: &str) -> Identity {
         Identity::User(autharie_auth::User {
@@ -712,6 +924,13 @@ mod tests {
     }
 
     fn service(rights: PlatformRights) -> (Service, Shared, Recording) {
+        service_storing(rights, Images::default())
+    }
+
+    fn service_storing<I: AnnouncementImageStore>(
+        rights: PlatformRights,
+        images: I,
+    ) -> (Service<I>, Shared, Recording) {
         let world = Shared::default();
         let fleet = Recording::new();
 
@@ -721,10 +940,21 @@ mod tests {
                 Holding(rights),
                 world.clone(),
                 fleet.clone(),
+                images,
             ),
             world,
             fleet,
         )
+    }
+
+    fn png(length: usize) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.resize(length.max(bytes.len()), 0);
+        bytes
+    }
+
+    fn jpeg() -> Vec<u8> {
+        vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F']
     }
 
     fn operator() -> PlatformRights {
@@ -1276,6 +1506,18 @@ mod tests {
             .await
             .expect("unpublished");
         service
+            .set_announcement_image(staff.clone(), created.id, png(64))
+            .await
+            .expect("an image");
+        service
+            .remove_announcement_image(staff.clone(), created.id)
+            .await
+            .expect("no image");
+        service
+            .remove_announcement_image(staff.clone(), created.id)
+            .await
+            .expect("still no image");
+        service
             .delete_announcement(staff, created.id)
             .await
             .expect("deleted");
@@ -1290,6 +1532,8 @@ mod tests {
                 FleetAuditAction::AnnouncementScheduled,
                 FleetAuditAction::AnnouncementPublished,
                 FleetAuditAction::AnnouncementUnpublished,
+                FleetAuditAction::AnnouncementImageSet,
+                FleetAuditAction::AnnouncementImageRemoved,
                 FleetAuditAction::AnnouncementDeleted,
             ]
         );
@@ -1322,6 +1566,14 @@ mod tests {
                 .await
                 .map(drop),
             service.unpublish_announcement(reader(), id).await.map(drop),
+            service
+                .set_announcement_image(reader(), id, png(64))
+                .await
+                .map(drop),
+            service
+                .remove_announcement_image(reader(), id)
+                .await
+                .map(drop),
             service.delete_announcement(reader(), id).await,
         ];
 
@@ -1332,6 +1584,7 @@ mod tests {
             ));
         }
         assert!(fleet.entries().is_empty());
+        assert!(service.images.keys().is_empty());
 
         let (writer_only, _, _) = self::service(PlatformRights::of([PlatformRight::OperateFleet]));
         assert!(matches!(
@@ -1359,6 +1612,14 @@ mod tests {
                 .unpublish_announcement(staff(), unknown)
                 .await
                 .map(drop),
+            service
+                .set_announcement_image(staff(), unknown, png(64))
+                .await
+                .map(drop),
+            service
+                .remove_announcement_image(staff(), unknown)
+                .await
+                .map(drop),
             service.delete_announcement(staff(), unknown).await,
         ];
 
@@ -1369,6 +1630,194 @@ mod tests {
             ));
         }
         assert!(fleet.entries().is_empty());
+        assert!(service.images.keys().is_empty());
+    }
+
+    #[tokio::test]
+    async fn spec_ann2_9_an_image_too_heavy_or_of_another_kind_is_refused_and_nothing_is_stored() {
+        let (service, world, fleet) = service(operator());
+        let created = drafted(&service, create("title")).await;
+        let entries_before = fleet.entries().len();
+        let staff = || identity("staff");
+
+        let too_heavy = service
+            .set_announcement_image(staff(), created.id, png(3 * 1024 * 1024))
+            .await;
+        let svg = service
+            .set_announcement_image(
+                staff(),
+                created.id,
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
+            )
+            .await;
+        let text = service
+            .set_announcement_image(staff(), created.id, b"not an image".to_vec())
+            .await;
+
+        assert!(matches!(
+            too_heavy,
+            Err(CoreError::Announcement(
+                AnnouncementError::ImageTooLarge { .. }
+            ))
+        ));
+        for refused in [svg, text] {
+            assert!(matches!(
+                refused,
+                Err(CoreError::Announcement(AnnouncementError::UnsupportedImage))
+            ));
+        }
+        assert!(service.images.keys().is_empty());
+        assert_eq!(world.stored()[0].image, None);
+        assert_eq!(fleet.entries().len(), entries_before);
+    }
+
+    #[tokio::test]
+    async fn spec_ann2_10_an_image_is_read_by_its_key_until_another_upload_replaces_it() {
+        let (service, world, _) = service(operator());
+        let created = drafted(&service, create("title")).await;
+        let staff = || identity("staff");
+
+        let first = service
+            .set_announcement_image(staff(), created.id, png(64))
+            .await
+            .expect("a first image")
+            .announcement
+            .image
+            .expect("its key");
+        let read = service
+            .announcement_image(first.to_string())
+            .await
+            .expect("read without an identity");
+        assert_eq!(read.format(), ImageFormat::Png);
+        assert_eq!(read.into_vec(), png(64));
+
+        let second = service
+            .set_announcement_image(staff(), created.id, jpeg())
+            .await
+            .expect("a second image")
+            .announcement
+            .image
+            .expect("its key");
+
+        assert_ne!(first, second);
+        assert_eq!(world.stored()[0].image, Some(second.clone()));
+        assert_eq!(service.images.keys(), vec![second.clone()]);
+        assert!(matches!(
+            service.announcement_image(first.to_string()).await,
+            Err(CoreError::Announcement(AnnouncementError::ImageNotFound))
+        ));
+        assert_eq!(
+            service
+                .announcement_image(second.to_string())
+                .await
+                .expect("the second image")
+                .format(),
+            ImageFormat::Jpeg
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_not_one_reads_as_no_image() {
+        let (service, _, _) = service(operator());
+
+        for key in ["", "nope", "../0123456789abcdef0123456789abcd"] {
+            assert!(matches!(
+                service.announcement_image(key.to_string()).await,
+                Err(CoreError::Announcement(AnnouncementError::ImageNotFound))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_the_image_or_deleting_the_announcement_empties_the_store() {
+        let (service, world, _) = service(operator());
+        let kept = drafted(&service, create("kept")).await;
+        let deleted = drafted(&service, create("deleted")).await;
+        let staff = || identity("staff");
+        for id in [kept.id, deleted.id] {
+            service
+                .set_announcement_image(staff(), id, png(64))
+                .await
+                .expect("an image");
+        }
+
+        let removed = service
+            .remove_announcement_image(staff(), kept.id)
+            .await
+            .expect("removed");
+        service
+            .delete_announcement(staff(), deleted.id)
+            .await
+            .expect("deleted");
+
+        assert_eq!(removed.announcement.image, None);
+        assert_eq!(world.stored()[0].image, None);
+        assert!(service.images.keys().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_object_the_store_would_not_delete_does_not_fail_the_write() {
+        let images = Images {
+            keeps_everything: true,
+            ..Images::default()
+        };
+        let (service, world, _) = service_storing(operator(), images);
+        let created = drafted(&service, create("title")).await;
+        let staff = || identity("staff");
+        service
+            .set_announcement_image(staff(), created.id, png(64))
+            .await
+            .expect("a first image");
+
+        let replaced = service
+            .set_announcement_image(staff(), created.id, jpeg())
+            .await
+            .expect("a second image");
+        service
+            .delete_announcement(staff(), created.id)
+            .await
+            .expect("deleted");
+
+        assert!(replaced.announcement.image.is_some());
+        assert!(world.stored().is_empty());
+        assert_eq!(service.images.keys().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn without_a_store_an_image_is_unavailable_and_the_rest_works() {
+        let (service, world, fleet) = service_storing(operator(), NoImages);
+        let created = service
+            .create_announcement(identity("staff"), create("title"))
+            .await
+            .expect("created")
+            .announcement;
+        let entries_before = fleet.entries().len();
+
+        let set = service
+            .set_announcement_image(identity("staff"), created.id, png(64))
+            .await;
+        let read = service
+            .announcement_image(ImageKey::generate().to_string())
+            .await;
+
+        assert!(matches!(
+            set,
+            Err(CoreError::Announcement(
+                AnnouncementError::ImagesUnavailable
+            ))
+        ));
+        assert!(matches!(
+            read,
+            Err(CoreError::Announcement(
+                AnnouncementError::ImagesUnavailable
+            ))
+        ));
+        assert_eq!(world.stored()[0].image, None);
+        assert_eq!(fleet.entries().len(), entries_before);
+        service
+            .delete_announcement(identity("staff"), created.id)
+            .await
+            .expect("deleted");
     }
 
     #[tokio::test]

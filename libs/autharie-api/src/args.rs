@@ -494,6 +494,18 @@ pub struct ObjectStoreArgs {
                      different mechanism and is not this setting."
     )]
     pub encryption: String,
+
+    #[arg(
+        long = "announcement-image-bucket",
+        env = "ANNOUNCEMENT_IMAGE_BUCKET",
+        name = "ANNOUNCEMENT_IMAGE_BUCKET",
+        default_value = "autharie-announcements",
+        long_help = "The bucket announcement header images are written to, in the same \
+                     store and with the same credentials as the archives. Never the \
+                     archive bucket itself. Empty switches images off: the image routes \
+                     answer 503 and announcements work without one."
+    )]
+    pub announcement_image_bucket: String,
 }
 
 /// Where wrapping keys come from.
@@ -741,6 +753,7 @@ impl Default for ObjectStoreArgs {
             secret_access_key: "autharieautharie".to_string(),
             force_path_style: true,
             encryption: "managed".to_string(),
+            announcement_image_bucket: "autharie-announcements".to_string(),
         }
     }
 }

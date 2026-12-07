@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT a.id, a.title, a.category, a.important, a.points, a.action, a.audience,\n                       ARRAY(\n                           SELECT o.organisation_id\n                           FROM announcement_organisations o\n                           WHERE o.announcement_id = a.id\n                           ORDER BY o.organisation_id\n                       ) AS \"organisation_ids!\",\n                       a.published_at, a.expires_at, a.created_at, a.updated_at\n                FROM announcements a\n                WHERE announcement_reaches(a, $1, $2)\n                  AND ($3::timestamptz IS NULL OR (a.published_at, a.id) < ($3, $4::uuid))\n                ORDER BY a.published_at DESC, a.id DESC\n                LIMIT $5\n                ",
+  "query": "\n                SELECT a.id, a.title, a.category, a.important, a.image_key, a.points, a.action,\n                       a.audience,\n                       ARRAY(\n                           SELECT o.organisation_id\n                           FROM announcement_organisations o\n                           WHERE o.announcement_id = a.id\n                           ORDER BY o.organisation_id\n                       ) AS \"organisation_ids!\",\n                       a.published_at, a.expires_at, a.created_at, a.updated_at\n                FROM announcements a\n                WHERE announcement_reaches(a, $1, $2)\n                  AND ($3::timestamptz IS NULL OR (a.published_at, a.id) < ($3, $4::uuid))\n                ORDER BY a.published_at DESC, a.id DESC\n                LIMIT $5\n                ",
   "describe": {
     "columns": [
       {
@@ -25,41 +25,46 @@
       },
       {
         "ordinal": 4,
+        "name": "image_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
         "name": "points",
         "type_info": "Jsonb"
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "action",
         "type_info": "Jsonb"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "audience",
         "type_info": "Text"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "organisation_ids!",
         "type_info": "UuidArray"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "published_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "expires_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -78,6 +83,7 @@
       false,
       false,
       false,
+      true,
       false,
       true,
       false,
@@ -88,5 +94,5 @@
       false
     ]
   },
-  "hash": "015d2cbf9b5648875ebf574e97ff32fb612482c020eca8f8ab22ab14c8657034"
+  "hash": "0a86503b9a22a699c81d9b58ef37ec97ec1f88779ba362a33bdfd39b2bce44ab"
 }

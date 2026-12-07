@@ -607,6 +607,7 @@ dependencies = [
  "autharie-permission",
  "autharie-persistence",
  "autharie-postgres",
+ "autharie-s3",
  "autharie-scaleway",
  "autharie-transit",
  "chrono",

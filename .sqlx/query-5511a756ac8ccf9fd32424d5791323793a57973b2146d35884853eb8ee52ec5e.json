@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE announcements\n                SET title = $2, category = $3, important = $4, image_key = $5, points = $6,\n                    action = $7, audience = $8, published_at = $9, expires_at = $10,\n                    updated_at = $11\n                WHERE id = $1\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5511a756ac8ccf9fd32424d5791323793a57973b2146d35884853eb8ee52ec5e"
+}

@@ -5,6 +5,7 @@ use autharie_api::{
     handlers::{
         announcements::{
             click::record_announcement_click_handler,
+            image::announcement_image_handler,
             list_announcements::list_announcements_handler,
             mark_seen::{mark_announcement_seen_handler, mark_announcements_seen_handler},
             unread::unread_announcements_handler,
@@ -12,17 +13,18 @@ use autharie_api::{
         platform::announcements::{
             create_announcement_handler, delete_announcement_handler,
             list_platform_announcements_handler, publish_announcement_handler,
+            remove_announcement_image_handler, set_announcement_image_handler,
             unpublish_announcement_handler, update_announcement_handler,
         },
     },
     state::AppState,
 };
 use autharie_auth::{Identity, User};
-use autharie_core::AutharieService;
+use autharie_core::{AnnouncementImages, AutharieService, MemoryAnnouncementImages};
 use axum::{
     Extension, Router,
     body::Body,
-    http::{Method, Request, StatusCode},
+    http::{HeaderMap, Method, Request, StatusCode},
 };
 use axum_extra::routing::RouterExt;
 use serde_json::{Value, json};
@@ -119,6 +121,13 @@ impl Person {
     }
 
     async fn app(&self, pool: &PgPool) -> Client {
+        self.app_storing(
+            pool,
+            AnnouncementImages::Memory(MemoryAnnouncementImages::default()),
+        )
+    }
+
+    fn app_storing(&self, pool: &PgPool, images: AnnouncementImages) -> Client {
         Client(
             Router::new()
                 .typed_get(list_announcements_handler)
@@ -131,11 +140,14 @@ impl Person {
                 .typed_patch(update_announcement_handler)
                 .typed_put(publish_announcement_handler)
                 .typed_delete(unpublish_announcement_handler)
+                .typed_put(set_announcement_image_handler)
+                .typed_delete(remove_announcement_image_handler)
                 .typed_delete(delete_announcement_handler)
                 .layer(Extension(self.identity()))
+                .typed_get(announcement_image_handler)
                 .with_state(AppState {
                     args: Arc::new(Args::default()),
-                    service: AutharieService::new(pool.clone()),
+                    service: AutharieService::new(pool.clone()).with_announcement_images(images),
                     certificate_source: None,
                     quickwit_search: None,
                     quickwit_traces: None,
@@ -169,6 +181,16 @@ fn uri_of(announcement: &Value) -> String {
     )
 }
 
+fn png(length: usize) -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    bytes.resize(length.max(bytes.len()), 0);
+    bytes
+}
+
+fn jpeg() -> Vec<u8> {
+    vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F']
+}
+
 fn ids(listed: &Value) -> Vec<Value> {
     listed["data"]
         .as_array()
@@ -200,6 +222,50 @@ impl Client {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    async fn raw(
+        &self,
+        method: Method,
+        uri: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", content_type)
+            .body(Body::from(body))
+            .expect("a request");
+
+        let response = self.0.clone().oneshot(request).await.expect("a response");
+        let (status, headers) = (response.status(), response.headers().clone());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+
+        (status, headers, bytes.to_vec())
+    }
+
+    async fn upload(&self, announcement: &Value, image: Vec<u8>) -> (StatusCode, Value) {
+        let (status, _, answer) = self
+            .raw(
+                Method::PUT,
+                &format!("{}/image", uri_of(announcement)),
+                "application/octet-stream",
+                image,
+            )
+            .await;
+
+        (
+            status,
+            serde_json::from_slice(&answer).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn image(&self, path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+        self.raw(Method::GET, path, "application/json", Vec::new())
+            .await
     }
 
     async fn create(&self, body: Value) -> Value {
@@ -703,6 +769,143 @@ async fn spec_ann2_8_a_value_outside_its_bounds_answers_400_naming_the_field_and
 }
 
 #[tokio::test]
+async fn spec_ann2_9_an_image_too_heavy_or_of_another_kind_is_refused() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let api = staff.app(&pool).await;
+    let created = api.create(announcement("ann2-9")).await;
+    let uri = format!("{}/image", uri_of(&created));
+
+    let (too_heavy, heavy_answer) = api.upload(&created, png(3 * 1024 * 1024)).await;
+    let (svg, svg_answer) = api
+        .upload(
+            &created,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
+        )
+        .await;
+    let (text, _, _) = api
+        .raw(Method::PUT, &uri, "image/png", b"not an image".to_vec())
+        .await;
+    let kept = api.staff_view(&created).await;
+    forget(&pool, &[&created], &[], &[&staff]).await;
+
+    assert_eq!(too_heavy, StatusCode::PAYLOAD_TOO_LARGE, "{heavy_answer}");
+    assert_eq!(svg, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{svg_answer}");
+    assert_eq!(text, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(kept["image_path"], Value::Null);
+}
+
+#[tokio::test]
+async fn spec_ann2_10_an_image_is_served_without_a_token_until_another_upload_replaces_it() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let api = staff.app(&pool).await;
+    let created = api.live(announcement("ann2-10")).await;
+
+    let (first_status, first) = api.upload(&created, png(64)).await;
+    let first_path = first["data"]["image_path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (read_status, headers, bytes) = api.image(&first_path).await;
+    let read_by_users = api
+        .call(Method::GET, "/announcements?limit=50", None)
+        .await
+        .1["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == created["id"])
+        .map(|item| item["image_path"].clone());
+
+    let (_, second) = api.upload(&created, jpeg()).await;
+    let second_path = second["data"]["image_path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (first_after, _, _) = api.image(&first_path).await;
+    let (second_status, second_headers, _) = api.image(&second_path).await;
+
+    let (removed_status, removed) = api
+        .call(Method::DELETE, &format!("{}/image", uri_of(&created)), None)
+        .await;
+    let (second_after, _, _) = api.image(&second_path).await;
+    forget(&pool, &[&created], &[], &[&staff]).await;
+
+    assert_eq!(first_status, StatusCode::OK, "{first}");
+    assert!(first_path.starts_with("/announcement-images/"), "{first}");
+    assert_eq!(read_status, StatusCode::OK);
+    assert_eq!(bytes, png(64));
+    assert_eq!(headers["content-type"], "image/png");
+    assert_eq!(
+        headers["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(read_by_users, Some(json!(first_path)));
+
+    assert_ne!(first_path, second_path);
+    assert_eq!(first_after, StatusCode::NOT_FOUND);
+    assert_eq!(second_status, StatusCode::OK);
+    assert_eq!(second_headers["content-type"], "image/jpeg");
+
+    assert_eq!(removed_status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["data"]["image_path"], Value::Null);
+    assert_eq!(second_after, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn deleting_an_announcement_takes_its_image_out_of_the_store() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let images = MemoryAnnouncementImages::default();
+    let api = staff.app_storing(&pool, AnnouncementImages::Memory(images.clone()));
+    let created = api.create(announcement("deleted with its image")).await;
+    api.upload(&created, png(64)).await;
+    let held_before = images.keys().len();
+
+    let (deleted, _) = api.call(Method::DELETE, &uri_of(&created), None).await;
+    forget(&pool, &[], &[], &[&staff]).await;
+
+    assert_eq!(held_before, 1);
+    assert_eq!(deleted, StatusCode::NO_CONTENT);
+    assert!(images.keys().is_empty());
+}
+
+#[tokio::test]
+async fn without_an_image_bucket_the_image_routes_answer_503_and_the_rest_works() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let api = staff.app_storing(&pool, AnnouncementImages::Unconfigured);
+    let created = api.live(announcement("no bucket")).await;
+
+    let (upload, answer) = api.upload(&created, png(64)).await;
+    let (read, _, _) = api
+        .image("/announcement-images/0123456789abcdef0123456789abcdef")
+        .await;
+    let (malformed, _, _) = api.image("/announcement-images/nope").await;
+    let listed = api.listed().await;
+    forget(&pool, &[&created], &[], &[&staff]).await;
+
+    assert_eq!(upload, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(read, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(malformed, StatusCode::NOT_FOUND);
+    assert!(listed.contains(&created["id"]));
+}
+
+#[tokio::test]
 async fn spec_ann2_11_a_publication_that_makes_no_sense_is_refused() {
     let Some(pool) = pool().await else {
         return;
@@ -848,6 +1051,9 @@ async fn spec_ann2_14_each_write_adds_one_fleet_trail_entry_and_none_carries_a_p
     api.call(Method::PUT, &publication, Some(json!({}))).await;
     let after_the_refusal = trail().await.len();
     api.call(Method::DELETE, &publication, None).await;
+    api.upload(&created, png(64)).await;
+    api.call(Method::DELETE, &format!("{uri}/image"), None)
+        .await;
     let (deleted, _) = api.call(Method::DELETE, &uri, None).await;
     let entries = trail().await;
     forget(&pool, &[], &[], &[&staff]).await;
@@ -863,6 +1069,8 @@ async fn spec_ann2_14_each_write_adds_one_fleet_trail_entry_and_none_carries_a_p
             "announcement.scheduled",
             "announcement.published",
             "announcement.unpublished",
+            "announcement.image_set",
+            "announcement.image_removed",
             "announcement.deleted"
         ]
     );
@@ -894,6 +1102,8 @@ async fn spec_ann2_15_every_write_and_the_staff_list_refuse_a_caller_without_the
         (Method::PATCH, uri.clone(), Some(json!({ "title": "x" }))),
         (Method::PUT, format!("{uri}/publication"), Some(json!({}))),
         (Method::DELETE, format!("{uri}/publication"), None),
+        (Method::PUT, format!("{uri}/image"), Some(json!({}))),
+        (Method::DELETE, format!("{uri}/image"), None),
         (Method::DELETE, uri.clone(), None),
     ];
     let mut statuses = Vec::new();

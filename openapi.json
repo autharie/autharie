@@ -13,6 +13,84 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/announcement-images/{key}": {
+      "get": {
+        "tags": [
+          "announcements"
+        ],
+        "summary": "read the header image of an announcement",
+        "description": "Answers without a token, because an `<img>` cannot send one: the key is the secret. It is 128 random bits and changes on every upload, so the answer never changes and may be cached for good. The content type is the one read from the first bytes of the image.",
+        "operationId": "announcement_image_handler",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "An image as it travels: its bytes, and nothing around them."
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "An image as it travels: its bytes, and nothing around them."
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "An image as it travels: its bytes, and nothing around them."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No image under this key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This installation stores no announcement images",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/announcements": {
       "get": {
         "tags": [
@@ -13001,6 +13079,203 @@
         ]
       }
     },
+    "/platform/announcements/{announcement_id}/image": {
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "set the header image of an announcement",
+        "description": "The body is the image itself, not a form. PNG, JPEG or WebP, at most 2 MB;                    which of the three is read from its first bytes and the `Content-Type`                    header is ignored. A new upload replaces the image and changes                    `image_path`. Requires operate_fleet.",
+        "operationId": "set_announcement_image_handler",
+        "parameters": [
+          {
+            "name": "announcement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The bytes of the image",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "An image as it travels: its bytes, and nothing around them."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The announcement with its new image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAnnouncementResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such announcement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The image weighs more than 2 MB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The image is not a PNG, a JPEG or a WebP",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This installation stores no announcement images",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "remove the header image of an announcement",
+        "description": "The announcement goes back to its gradient header. Answers the same on an                    announcement that had no image. Requires operate_fleet.",
+        "operationId": "remove_announcement_image_handler",
+        "parameters": [
+          {
+            "name": "announcement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The announcement without an image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAnnouncementResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such announcement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/announcements/{announcement_id}/publication": {
       "put": {
         "tags": [
@@ -17683,6 +17958,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "image_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the header image is read, relative to the root of this API."
+          },
           "important": {
             "type": "boolean"
           },
@@ -17960,6 +18242,44 @@
             ],
             "properties": {
               "ServiceUnavailable": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "PayloadTooLarge"
+            ],
+            "properties": {
+              "PayloadTooLarge": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "UnsupportedMediaType"
+            ],
+            "properties": {
+              "UnsupportedMediaType": {
                 "type": "object",
                 "required": [
                   "reason"
@@ -20805,6 +21125,8 @@
           "announcement.published",
           "announcement.scheduled",
           "announcement.unpublished",
+          "announcement.image_set",
+          "announcement.image_removed",
           "announcement.deleted"
         ]
       },
@@ -23098,6 +23420,13 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "image_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the header image is read, relative to the root of this API."
           },
           "important": {
             "type": "boolean"
