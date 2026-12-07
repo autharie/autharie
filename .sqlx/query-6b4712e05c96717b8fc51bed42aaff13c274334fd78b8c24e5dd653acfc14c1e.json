@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO billing_tier_data_planes (tier_code, data_plane_id)\n        SELECT $1, UNNEST($2::uuid[])\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6b4712e05c96717b8fc51bed42aaff13c274334fd78b8c24e5dd653acfc14c1e"
+}

@@ -8,6 +8,7 @@ use crate::{
         BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Hosting, Money, OfferVisibility,
         PaymentCatalogue, Tier, TierCode, TierLimits, ports::TierRepository,
     },
+    dataplane::value_objects::DataPlaneId,
     deployments::DeploymentKind,
     offers::Offer,
     organisation::features::IamFeature,
@@ -36,6 +37,8 @@ pub struct NewOffer {
     /// The VAT rate of the offer, in basis points (2000 is 20 %).
     pub vat_rate_bp: u32,
     pub unit: BillingUnit,
+    /// Empty means any shared data plane with room.
+    pub data_planes: Vec<DataPlaneId>,
     pub limits: TierLimits,
     pub profile: Offer,
     pub availability: OfferVisibility,
@@ -48,6 +51,8 @@ pub struct OfferChanges {
     pub description: Option<Option<String>>,
     pub price: Option<Money>,
     pub vat_rate_bp: Option<u32>,
+    /// Replaces the data planes of the offer; an empty list frees it from any.
+    pub data_planes: Option<Vec<DataPlaneId>>,
     pub limits: Option<TierLimits>,
     pub availability: Option<OfferVisibility>,
 }
@@ -76,6 +81,26 @@ fn valid_description(raw: Option<&str>) -> Result<Option<String>, BillingError> 
     }
 
     Ok(Some(description.to_string()))
+}
+
+impl Tier {
+    /// An offer cannot be made public without a data plane to run on.
+    fn available_with_a_data_plane(self) -> Result<Self, BillingError> {
+        if self.availability == OfferVisibility::Available && !self.is_valid() {
+            return Err(invalid(
+                "data_planes",
+                "an available offer needs at least one data plane",
+            ));
+        }
+
+        Ok(self)
+    }
+}
+
+fn distinct(mut ids: Vec<DataPlaneId>) -> Vec<DataPlaneId> {
+    let mut seen = BTreeSet::new();
+    ids.retain(|id| seen.insert(id.0));
+    ids
 }
 
 fn valid_vat_rate(basis_points: u32) -> Result<u32, BillingError> {
@@ -112,10 +137,12 @@ impl NewOffer {
             availability: self.availability,
             description: valid_description(self.description.as_deref())?,
             unit: self.unit,
+            data_planes: distinct(self.data_planes),
             limits: self.limits,
             legacy: false,
             catalogue: None,
         })
+        .and_then(|tier| tier.available_with_a_data_plane())
     }
 }
 
@@ -137,6 +164,9 @@ impl OfferChanges {
         }
         if self.price.is_some() || self.vat_rate_bp.is_some() {
             changed.monthly_price = changed.entered_price.with_tax(changed.vat_rate_bp);
+        }
+        if let Some(data_planes) = self.data_planes {
+            changed.data_planes = distinct(data_planes);
         }
         if let Some(limits) = self.limits {
             changed.limits = limits;
@@ -238,6 +268,14 @@ where
         }
     }
 
+    async fn check_data_planes(&self, ids: &[DataPlaneId]) -> Result<(), CoreError> {
+        if ids.is_empty() || self.tiers.all_shared_data_planes(ids).await? {
+            return Ok(());
+        }
+
+        Err(invalid("data_planes", "must be existing shared data planes").into())
+    }
+
     async fn push_to_catalogue(&self, before: &Tier, after: &mut Tier) -> Result<(), CoreError> {
         let Some(refs) = after.catalogue.clone() else {
             let refs = self
@@ -307,6 +345,7 @@ where
             .await?;
 
         let mut tier = offer.into_tier()?;
+        self.check_data_planes(&tier.data_planes).await?;
 
         if self.tiers.find(&tier.code).await?.is_some() {
             return Err(BillingError::OfferCodeTaken {
@@ -338,7 +377,14 @@ where
             .await?;
 
         let before = editable(self.tiers.find(&code).await?, &code)?;
+        let touches_publication = changes.availability.is_some() || changes.data_planes.is_some();
         let mut after = changes.applied_to(&before)?;
+        if touches_publication {
+            after = after.available_with_a_data_plane()?;
+        }
+        if after.data_planes != before.data_planes {
+            self.check_data_planes(&after.data_planes).await?;
+        }
 
         if after == before {
             return Ok(before);
@@ -516,6 +562,10 @@ mod tests {
         }
     }
 
+    fn plane() -> DataPlaneId {
+        DataPlaneId(uuid::Uuid::from_u128(0xda7a))
+    }
+
     fn new_offer() -> NewOffer {
         NewOffer {
             code: code(),
@@ -524,6 +574,7 @@ mod tests {
             price: Money::from_minor(4900),
             vat_rate_bp: 0,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            data_planes: vec![plane()],
             limits: TierLimits {
                 deployments: Some(1),
                 ..TierLimits::default()
@@ -575,6 +626,9 @@ mod tests {
     }
 
     fn finding(tiers: &mut MockTierRepository, found: Option<Tier>) {
+        tiers
+            .expect_all_shared_data_planes()
+            .returning(|_| Box::pin(async { Ok(true) }));
         tiers.expect_find().returning(move |_| {
             let found = found.clone();
             Box::pin(async move { Ok(found) })
@@ -771,6 +825,96 @@ mod tests {
         assert_eq!(dearer.monthly_price, Money::from_minor(2400));
         assert_eq!(taxed.entered_price, Money::from_minor(1000));
         assert_eq!(taxed.monthly_price, Money::from_minor(1100));
+    }
+
+    /// @offer-data-planes-A1
+    #[test]
+    fn an_available_offer_needs_a_data_plane_and_a_hidden_one_may_wait_for_it() {
+        let available = NewOffer {
+            data_planes: Vec::new(),
+            ..new_offer()
+        }
+        .into_tier();
+        let hidden = NewOffer {
+            data_planes: Vec::new(),
+            availability: OfferVisibility::Hidden,
+            ..new_offer()
+        }
+        .into_tier();
+
+        assert!(matches!(
+            available,
+            Err(BillingError::InvalidOffer {
+                field: "data_planes",
+                ..
+            })
+        ));
+        assert!(hidden.is_ok());
+        assert!(!hidden.unwrap().is_valid());
+    }
+
+    /// @offer-data-planes-A1
+    #[test]
+    fn the_same_plane_named_twice_counts_once() {
+        let tier = NewOffer {
+            data_planes: vec![plane(), plane()],
+            ..new_offer()
+        }
+        .into_tier()
+        .unwrap();
+
+        assert_eq!(tier.data_planes, vec![plane()]);
+    }
+
+    /// @offer-data-planes-A1
+    #[tokio::test]
+    async fn a_plane_that_is_not_a_shared_one_is_refused_before_the_catalogue_is_called() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        tiers
+            .expect_all_shared_data_planes()
+            .returning(|_| Box::pin(async { Ok(false) }));
+
+        let refused = service(tiers, Catalogue::working(&log), operator())
+            .create_offer(caller(), new_offer())
+            .await;
+
+        assert!(matches!(
+            billing_error(refused),
+            BillingError::InvalidOffer {
+                field: "data_planes",
+                ..
+            }
+        ));
+        assert!(entries(&log).is_empty(), "nothing reached the provider");
+    }
+
+    /// @offer-data-planes-A2
+    #[tokio::test]
+    async fn the_last_plane_of_an_available_offer_cannot_be_removed() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, Some(stored()));
+        writing(&mut tiers, &log);
+
+        let refused = service(tiers, Catalogue::working(&log), operator())
+            .update_offer(
+                caller(),
+                code(),
+                OfferChanges {
+                    data_planes: Some(Vec::new()),
+                    ..OfferChanges::default()
+                },
+            )
+            .await;
+
+        assert!(matches!(
+            billing_error(refused),
+            BillingError::InvalidOffer {
+                field: "data_planes",
+                ..
+            }
+        ));
     }
 
     #[test]

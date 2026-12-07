@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM billing_tier_data_planes WHERE tier_code = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6acd17cff65805da39db2662a9744797a1e516cbc7f95a3dce71dee37c4b51b9"
+}

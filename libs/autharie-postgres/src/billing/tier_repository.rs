@@ -6,12 +6,14 @@ use autharie_domain::{
         BillingUnit, CatalogueRefs, Hosting, Money, OfferVisibility, ProviderPriceId,
         ProviderProductId, Tier, TierCode, TierLimits, ports::TierRepository,
     },
+    dataplane::value_objects::DataPlaneId,
     deployments::DeploymentKind,
     offers::Offer,
     organisation::features::IamFeature,
 };
 use autharie_macros::repository;
 use autharie_persistence::SharedTx;
+use uuid::Uuid;
 
 use super::columns::{failed, invalid, parsed};
 
@@ -102,6 +104,7 @@ impl TryFrom<TierRow> for Tier {
             )?,
             description: row.description,
             unit: parsed::<BillingUnit>("billing_tiers.unit", &row.unit)?,
+            data_planes: Vec::new(),
             limits,
             legacy: row.legacy,
             catalogue,
@@ -129,7 +132,13 @@ impl TierRepository for PostgresTierRepository<'_> {
         }
         .map_err(failed("list the tiers"))?;
 
-        rows.into_iter().map(Tier::try_from).collect()
+        let mut tiers = rows
+            .into_iter()
+            .map(Tier::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.attach_data_planes(&mut tiers).await?;
+
+        Ok(tiers)
     }
 
     async fn find(&self, code: &TierCode) -> Result<Option<Tier>, CoreError> {
@@ -152,7 +161,13 @@ impl TierRepository for PostgresTierRepository<'_> {
         }
         .map_err(failed("find the tier"))?;
 
-        row.map(Tier::try_from).transpose()
+        let Some(mut tier) = row.map(Tier::try_from).transpose()? else {
+            return Ok(None);
+        };
+        self.attach_data_planes(std::slice::from_mut(&mut tier))
+            .await?;
+
+        Ok(Some(tier))
     }
 
     async fn insert(&self, tier: &Tier) -> Result<(), CoreError> {
@@ -189,6 +204,8 @@ impl TierRepository for PostgresTierRepository<'_> {
         .await
         .map_err(failed("insert the tier"))?;
 
+        write_data_planes(&mut tx, tier).await?;
+
         Ok(())
     }
 
@@ -220,6 +237,8 @@ impl TierRepository for PostgresTierRepository<'_> {
         .await
         .map_err(failed("update the tier"))?;
 
+        write_data_planes(&mut tx, tier).await?;
+
         Ok(())
     }
 
@@ -232,6 +251,26 @@ impl TierRepository for PostgresTierRepository<'_> {
             .map_err(failed("delete the tier"))?;
 
         Ok(())
+    }
+
+    async fn all_shared_data_planes(&self, ids: &[DataPlaneId]) -> Result<bool, CoreError> {
+        let wanted: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
+        let found = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query_scalar!(
+                r#"
+                SELECT count(*) AS "count!"
+                FROM data_planes
+                WHERE id = ANY($1) AND mode = 'shared'
+                "#,
+                &wanted
+            )
+            .fetch_one(&mut ***tx)
+            .await
+        }
+        .map_err(failed("check the data planes of an offer"))?;
+
+        Ok(usize::try_from(found).is_ok_and(|found| found == wanted.len()))
     }
 
     async fn count_open_subscriptions(&self, code: &TierCode) -> Result<usize, CoreError> {
@@ -276,4 +315,68 @@ fn failed_json(error: serde_json::Error) -> CoreError {
     CoreError::DatabaseError {
         message: format!("Failed to write the limits of the tier: {error}"),
     }
+}
+
+impl PostgresTierRepository<'_> {
+    async fn attach_data_planes(&self, tiers: &mut [Tier]) -> Result<(), CoreError> {
+        if tiers.is_empty() {
+            return Ok(());
+        }
+
+        let codes: Vec<String> = tiers.iter().map(|tier| tier.code.to_string()).collect();
+        let rows = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query!(
+                r#"
+                SELECT tier_code, data_plane_id
+                FROM billing_tier_data_planes
+                WHERE tier_code = ANY($1)
+                ORDER BY tier_code, data_plane_id
+                "#,
+                &codes
+            )
+            .fetch_all(&mut ***tx)
+            .await
+        }
+        .map_err(failed("read the data planes of the offers"))?;
+
+        for tier in tiers.iter_mut() {
+            tier.data_planes = rows
+                .iter()
+                .filter(|row| row.tier_code == tier.code.as_str())
+                .map(|row| DataPlaneId(row.data_plane_id))
+                .collect();
+        }
+
+        Ok(())
+    }
+}
+
+async fn write_data_planes(tx: &mut sqlx::PgConnection, tier: &Tier) -> Result<(), CoreError> {
+    sqlx::query!(
+        "DELETE FROM billing_tier_data_planes WHERE tier_code = $1",
+        tier.code.as_str()
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(failed("clear the data planes of the offer"))?;
+
+    if tier.data_planes.is_empty() {
+        return Ok(());
+    }
+
+    let ids: Vec<Uuid> = tier.data_planes.iter().map(|id| id.0).collect();
+    sqlx::query!(
+        r#"
+        INSERT INTO billing_tier_data_planes (tier_code, data_plane_id)
+        SELECT $1, UNNEST($2::uuid[])
+        "#,
+        tier.code.as_str(),
+        &ids
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(failed("write the data planes of the offer"))?;
+
+    Ok(())
 }

@@ -5,6 +5,7 @@ use autharie_core::{
         BillingError, BillingUnit, Money, NewOffer, OfferChanges, OfferOverview, OfferVisibility,
         Tier, TierCode, TierLimits,
     },
+    dataplane::value_objects::DataPlaneId,
     offers::Offer,
 };
 use axum::{
@@ -14,6 +15,7 @@ use axum::{
 use axum_extra::routing::TypedPath;
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
 
 use crate::{
     errors::ApiError, handlers::billing::tiers::CURRENCY, response::Response, state::AppState,
@@ -45,6 +47,11 @@ pub struct OfferView {
     #[schema(example = "EUR")]
     pub currency: &'static str,
     pub unit: BillingUnit,
+    /// The shared data planes the deployments of this offer run on.
+    pub data_plane_ids: Vec<Uuid>,
+    /// False while the offer names no data plane: it is then never offered to customers,
+    /// whatever its availability says.
+    pub valid: bool,
     pub limits: TierLimits,
     pub profile: Offer,
     pub availability: OfferVisibility,
@@ -65,6 +72,8 @@ impl OfferView {
             monthly_price_including_tax_minor: tier.monthly_price.minor(),
             currency: CURRENCY,
             unit: tier.unit,
+            data_plane_ids: tier.data_planes.iter().map(|id| id.0).collect(),
+            valid: tier.is_valid(),
             limits: tier.limits,
             profile: tier.offer,
             availability: tier.availability,
@@ -103,11 +112,15 @@ pub struct CreateOfferRequest {
     pub vat_rate_bp: Option<u32>,
     /// What the price is counted on. Defaults to `per_deployment_month`.
     pub unit: Option<BillingUnit>,
+    /// The shared data planes its deployments run on. An offer needs at least one to be
+    /// `available`.
+    pub data_plane_ids: Option<Vec<Uuid>>,
     /// Defaults to no limit on every kind.
     pub limits: Option<TierLimits>,
     /// The sizing profile, `free` when absent. Fixed once the offer exists.
     pub profile: Option<Offer>,
-    /// Defaults to `available`.
+    /// Defaults to `available` when the offer names a data plane, and to `hidden` when it
+    /// does not: an offer without a data plane cannot be offered.
     pub availability: Option<OfferVisibility>,
 }
 
@@ -129,6 +142,8 @@ pub struct UpdateOfferRequest {
     pub price_minor: Option<i64>,
     /// The VAT rate in basis points. The price including tax is recomputed.
     pub vat_rate_bp: Option<u32>,
+    /// Replaces the data planes of the offer; an empty list removes them all.
+    pub data_plane_ids: Option<Vec<Uuid>>,
     /// Replaces every limit at once.
     pub limits: Option<TierLimits>,
     pub availability: Option<OfferVisibility>,
@@ -219,6 +234,10 @@ pub async fn create_offer_handler(
     let runtime = state.billing.as_deref().ok_or_else(billing_off)?;
     let Json(request) = request.map_err(refused)?;
 
+    let has_planes = request
+        .data_plane_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty());
     let offer = NewOffer {
         code: code_of(&request.code)?,
         name: request.name,
@@ -226,9 +245,19 @@ pub async fn create_offer_handler(
         price: Money::from_minor(request.price_minor),
         vat_rate_bp: request.vat_rate_bp.unwrap_or(runtime.vat_rate_bp),
         unit: request.unit.unwrap_or(BillingUnit::PerDeploymentMonth),
+        data_planes: request
+            .data_plane_ids
+            .unwrap_or_default()
+            .into_iter()
+            .map(DataPlaneId)
+            .collect(),
         limits: request.limits.unwrap_or_default(),
         profile: request.profile.unwrap_or(Offer::Free),
-        availability: request.availability.unwrap_or(OfferVisibility::Available),
+        availability: request.availability.unwrap_or(if has_planes {
+            OfferVisibility::Available
+        } else {
+            OfferVisibility::Hidden
+        }),
     };
 
     let tier = state
@@ -277,6 +306,9 @@ pub async fn update_offer_handler(
         description: request.description,
         price: request.price_minor.map(Money::from_minor),
         vat_rate_bp: request.vat_rate_bp,
+        data_planes: request
+            .data_plane_ids
+            .map(|ids| ids.into_iter().map(DataPlaneId).collect()),
         limits: request.limits,
         availability: request.availability,
     };

@@ -56,6 +56,8 @@ pub struct CreateDeploymentCommand {
     offer_from_tier: bool,
 
     editor_limits: Option<TierLimits>,
+
+    candidate_planes: Vec<DataPlaneId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +111,7 @@ impl CreateDeploymentCommand {
             sizing: Sizing::Offer,
             offer_from_tier: false,
             editor_limits: None,
+            candidate_planes: Vec::new(),
         })
     }
 
@@ -133,11 +136,17 @@ impl CreateDeploymentCommand {
         self.offer = tier.offer;
         self.offer_from_tier = true;
         self.editor_limits = tier.enforced_limits().copied();
+        self.candidate_planes = tier.data_planes.clone();
         Ok(self)
     }
 
     pub fn offer_from_tier(&self) -> bool {
         self.offer_from_tier
+    }
+
+    /// The data planes the offer is hosted on, when it names any.
+    pub fn candidate_planes(&self) -> &[DataPlaneId] {
+        &self.candidate_planes
     }
 
     pub fn editor_limits(&self) -> Option<&TierLimits> {
@@ -462,6 +471,7 @@ mod tests {
             availability: OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            data_planes: Vec::new(),
             limits: crate::billing::TierLimits::default(),
             legacy: false,
             catalogue: None,

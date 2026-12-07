@@ -119,13 +119,36 @@ impl Fixture {
             })
     }
 
+    /// A shared data plane of this scenario, to name in an offer. It is removed with it.
+    async fn plane(&self) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO data_planes \
+             (id, mode, region, status, capacity_cpu_millis, capacity_memory_mib, \
+              capacity_storage_gib, created_at, updated_at) \
+             VALUES ($1, 'shared', $2, 'active', 8000, 16384, 200, now(), now())",
+        )
+        .bind(id)
+        .bind(format!("oa-{}", self.tag))
+        .execute(&self.pool)
+        .await
+        .expect("a data plane");
+
+        id
+    }
+
+    /// An offer that names a data plane, so it is valid and available.
     async fn create(&self, server: &MockServer, name: &str, price: i64) -> String {
         let code = self.code(name);
+        let plane = self.plane().await;
         let (status, body) = call(
             &self.app(operator(), Some(server)),
             Method::POST,
             "/platform/offers",
-            Some(json!({"code": code, "name": name, "price_minor": price})),
+            Some(json!({
+                "code": code, "name": name, "price_minor": price,
+                "data_plane_ids": [plane]
+            })),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -192,6 +215,11 @@ impl Fixture {
             .expect("cleanup");
         sqlx::query("DELETE FROM billing_tiers WHERE code LIKE $1")
             .bind(&pattern)
+            .execute(&self.pool)
+            .await
+            .expect("cleanup");
+        sqlx::query("DELETE FROM data_planes WHERE region = $1")
+            .bind(format!("oa-{}", self.tag))
             .execute(&self.pool)
             .await
             .expect("cleanup");
@@ -395,6 +423,89 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
         assert_eq!(provider.product.hits(), 1);
         assert_eq!(provider.price.hits(), 1);
         assert!(!body.to_lowercase().contains("prod_1"), "{body}");
+    })
+    .await;
+}
+
+/// @offer-data-planes-A2
+#[tokio::test]
+async fn an_offer_without_a_data_plane_is_hidden_invalid_and_cannot_be_made_available() {
+    scenario(async |fixture| {
+        let server = MockServer::start();
+        catalogue(&server);
+        let code = fixture.code("nowhere");
+        let app = fixture.app(operator(), Some(&server));
+
+        let (status, body) = call(
+            &app,
+            Method::POST,
+            "/platform/offers",
+            Some(json!({"code": code, "name": "Nowhere", "price_minor": 1000})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let created = json_of(&body)["data"].clone();
+        assert_eq!(created["availability"], "hidden");
+        assert_eq!(created["valid"], false);
+        assert_eq!(created["data_plane_ids"], json!([]));
+
+        let (status, body) = call(
+            &app,
+            Method::PUT,
+            &format!("/platform/offers/{code}"),
+            Some(json!({"availability": "available"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("data plane"), "{body}");
+
+        let plane = fixture.plane().await;
+        let (status, body) = call(
+            &app,
+            Method::PUT,
+            &format!("/platform/offers/{code}"),
+            Some(json!({"availability": "available", "data_plane_ids": [plane]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let offer = json_of(&body)["data"].clone();
+        assert_eq!(offer["valid"], true);
+        assert_eq!(offer["availability"], "available");
+        assert_eq!(offer["data_plane_ids"], json!([plane]));
+    })
+    .await;
+}
+
+/// @offer-data-planes-A5
+#[tokio::test]
+async fn an_available_offer_that_lost_its_last_data_plane_is_no_longer_offered() {
+    scenario(async |fixture| {
+        let server = MockServer::start();
+        catalogue(&server);
+        let code = fixture.create(&server, "stranded", 100).await;
+        let offered = async |fixture: &Fixture| {
+            let (_, body) = call(&fixture.app(member(), None), Method::GET, "/offers", None).await;
+            json_of(&body)["data"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .any(|offer| offer["code"] == code)
+        };
+        assert!(offered(fixture).await);
+
+        sqlx::query("DELETE FROM billing_tier_data_planes WHERE tier_code = $1")
+            .bind(&code)
+            .execute(&fixture.pool)
+            .await
+            .expect("a data plane gone");
+
+        assert!(!offered(fixture).await, "invalid, so invisible");
+        let listed = fixture
+            .listed(&code)
+            .await
+            .expect("still in the back-office");
+        assert_eq!(listed["availability"], "available");
+        assert_eq!(listed["valid"], false);
     })
     .await;
 }

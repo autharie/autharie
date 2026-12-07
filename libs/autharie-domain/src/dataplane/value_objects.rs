@@ -600,6 +600,9 @@ pub struct PlacementRequest {
     pub organisation_id: OrganisationId,
     pub mode: DataPlaneMode,
     pub resources: DeploymentResources,
+    /// When not empty, only these data planes are considered: the ones an offer names.
+    /// The first with room, by `policy`, is chosen.
+    pub candidates: Vec<DataPlaneId>,
     pub policy: PlacementPolicy,
     /// A data plane that has not reported since this instant is treated as
     /// gone.

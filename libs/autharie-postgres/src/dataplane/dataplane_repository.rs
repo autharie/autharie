@@ -242,6 +242,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         let memory = i64::from(request.resources.memory_mib);
         let storage = i64::from(request.resources.storage_gib);
         let organisation_id = request.organisation_id.0;
+        let candidates: Vec<Uuid> = request.candidates.iter().map(|id| id.0).collect();
 
         // The ordering is the policy, expressed as a sign rather than as two
         // near-identical queries: least-used first spreads, most-used first
@@ -289,6 +290,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                       AND dp.status = 'active'
                       AND dp.last_seen_at >= $5
                       AND (dp.mode = 'shared' OR dp.organisation_id = $8)
+                      AND (cardinality($9::uuid[]) = 0 OR dp.id = ANY($9))
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,
                              dp.capacity_storage_gib, dp.capacity_max_deployments,
@@ -308,7 +310,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                     request.seen_since,
                     mode,
                     ordering,
-                    organisation_id
+                    organisation_id,
+                    &candidates
                 )
                 .fetch_optional(&mut ***tx)
                 .await
@@ -343,6 +346,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                       AND dp.status = 'active'
                       AND dp.last_seen_at >= $4
                       AND (dp.mode = 'shared' OR dp.organisation_id = $7)
+                      AND (cardinality($8::uuid[]) = 0 OR dp.id = ANY($8))
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,
                              dp.capacity_storage_gib, dp.capacity_max_deployments,
@@ -361,7 +365,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                     request.seen_since,
                     mode,
                     ordering,
-                    organisation_id
+                    organisation_id,
+                    &candidates
                 )
                 .fetch_optional(&mut ***tx)
                 .await
