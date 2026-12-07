@@ -1,18 +1,21 @@
 use autharie_domain::billing::{
     BillingError, ProviderCustomerId, ProviderInvoice, ProviderInvoiceId, Statement, StatementLine,
 };
+use std::collections::HashMap;
+
 use reqwest::Method;
 
 use crate::{
     CURRENCY,
     client::{Client, failure, https_url, malformed},
     form::Form,
-    wire::{Created, Finalized, Found, InvoiceStatus, Search},
+    wire::{Created, Finalized, Found, InvoiceStatus, ProductSearch, Search},
 };
 
 const INVOICES: &str = "/v1/invoices";
 const INVOICE_SEARCH: &str = "/v1/invoices/search";
 const INVOICE_ITEMS: &str = "/v1/invoiceitems";
+const PRODUCT_SEARCH: &str = "/v1/products/search";
 const FINALIZE: &str = "/v1/invoices/{invoice}/finalize";
 
 async fn add_item(
@@ -20,6 +23,7 @@ async fn add_item(
     customer: &ProviderCustomerId,
     invoice: &ProviderInvoiceId,
     line: &StatementLine,
+    product: Option<&str>,
     key: &str,
 ) -> Result<(), BillingError> {
     let amount = line.amount.minor().to_string();
@@ -38,18 +42,37 @@ async fn add_item(
     let form = Form::new()
         .field("customer", customer.as_str())
         .field("invoice", invoice.as_str())
-        .field("currency", CURRENCY)
-        .field("amount", &amount)
         .field("description", &description)
         .field("period[start]", &starts_at)
         .field("period[end]", &ends_at)
         .field("metadata[deployment_id]", &deployment)
         .field("metadata[subscription_id]", &subscription);
 
+    let form = match product {
+        Some(product) => form
+            .field("price_data[product]", product)
+            .field("price_data[currency]", CURRENCY)
+            .field("price_data[unit_amount]", &amount)
+            .field("quantity", "1"),
+        None => form.field("currency", CURRENCY).field("amount", &amount),
+    };
+
     client
         .post::<Created>(INVOICE_ITEMS, &[], &form, key)
         .await
         .map(drop)
+}
+
+/// The catalogue product an offer was mirrored to, found by the offer code the
+/// product carries. Offers that predate the catalogue have none, and their
+/// lines keep a free amount.
+async fn product_of(client: &Client, tier: &str) -> Result<Option<String>, BillingError> {
+    let query = format!("metadata['offer_code']:'{tier}' AND active:'true'");
+    let found: ProductSearch = client
+        .get(PRODUCT_SEARCH, &[], &[("query", query.as_str())])
+        .await?;
+
+    Ok(found.data.into_iter().next().map(|product| product.id))
 }
 
 async fn find(client: &Client, statement_id: &str) -> Result<Option<Found>, BillingError> {
@@ -94,9 +117,17 @@ async fn complete(
     statement_id: &str,
     invoice: ProviderInvoiceId,
 ) -> Result<ProviderInvoice, BillingError> {
+    let mut products: HashMap<&str, Option<String>> = HashMap::new();
+
     for (index, line) in statement.lines().iter().enumerate() {
+        let tier = line.tier.as_str();
+        if !products.contains_key(tier) {
+            products.insert(tier, product_of(client, tier).await?);
+        }
+
         let key = format!("statement:{statement_id}:line:{index}");
-        add_item(client, customer, &invoice, line, &key).await?;
+        let product = products.get(tier).and_then(Option::as_deref);
+        add_item(client, customer, &invoice, line, product, &key).await?;
     }
 
     let form = Form::new().field("auto_advance", "true");

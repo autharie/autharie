@@ -69,3 +69,8 @@ pub(crate) struct Price {
     pub(crate) currency: String,
     pub(crate) unit_amount: i64,
 }
+
+#[derive(Deserialize)]
+pub(crate) struct ProductSearch {
+    pub(crate) data: Vec<Created>,
+}

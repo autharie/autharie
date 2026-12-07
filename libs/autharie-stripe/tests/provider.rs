@@ -32,7 +32,16 @@ fn no_invoice_yet(server: &MockServer) -> httpmock::Mock<'_> {
     found_invoices(server, json!([]))
 }
 
+/// An offer with no product in the catalogue: its lines keep a free amount.
+fn no_catalogue_product(server: &MockServer) -> httpmock::Mock<'_> {
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/products/search");
+        then.status(200).json_body(search_result(json!([])));
+    })
+}
+
 fn found_invoices(server: &MockServer, data: Value) -> httpmock::Mock<'_> {
+    no_catalogue_product(server);
     server.mock(|when, then| {
         when.method(GET)
             .path("/v1/invoices/search")
@@ -1189,4 +1198,53 @@ fn the_debug_of_the_config_and_of_the_provider_hides_both_secrets() {
     assert!(!shown.contains(SECRET_KEY), "{shown}");
     assert!(!shown.contains(WEBHOOK_SECRET), "{shown}");
     assert!(!shown.contains("sk_test"), "{shown}");
+}
+
+#[tokio::test]
+async fn a_line_of_an_offer_in_the_catalogue_points_at_its_product() {
+    let server = MockServer::start();
+    let statement = statement(vec![line(0xd1, 0x51, 4900)]);
+    let sid = statement_id();
+
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/invoices/search");
+        then.status(200).json_body(search_result(json!([])));
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/invoices");
+        then.status(200).json_body(json!({"id": "in_77"}));
+    });
+    let product = server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/products/search")
+            .query_param("query", "metadata['offer_code']:'pro' AND active:'true'");
+        then.status(200)
+            .json_body(search_result(json!([{"id": "prod_9"}])));
+    });
+    let item = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/invoiceitems")
+            .header("Idempotency-Key", format!("statement:{sid}:line:0"))
+            .x_www_form_urlencoded_tuple("invoice", "in_77")
+            .x_www_form_urlencoded_tuple("price_data[product]", "prod_9")
+            .x_www_form_urlencoded_tuple("price_data[currency]", "eur")
+            .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
+            .x_www_form_urlencoded_tuple("quantity", "1");
+        then.status(200).json_body(json!({"id": "ii_1"}));
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/invoices/in_77/finalize");
+        then.status(200).json_body(json!({
+            "id": "in_77",
+            "hosted_invoice_url": "https://invoice.stripe.test/i/in_77"
+        }));
+    });
+
+    provider(&server)
+        .issue_invoice(&customer(), &statement)
+        .await
+        .unwrap();
+
+    product.assert();
+    item.assert();
 }
