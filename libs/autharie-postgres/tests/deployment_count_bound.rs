@@ -162,6 +162,7 @@ async fn a_plane_at_its_count_is_excluded_with_resources_to_spare() {
                     organisation_id,
                     mode: DataPlaneMode::Shared,
                     resources: DeploymentResources::DEFAULT,
+                    candidates: Vec::new(),
                     policy: PlacementPolicy::default(),
                     seen_since: Utc::now() - Duration::seconds(90),
                 })
@@ -238,6 +239,7 @@ async fn a_plane_with_no_count_bound_is_never_reported_as_blocked_by_count() {
                     organisation_id,
                     mode: DataPlaneMode::Shared,
                     resources: DeploymentResources::DEFAULT,
+                    candidates: Vec::new(),
                     policy: PlacementPolicy::default(),
                     seen_since: Utc::now() - Duration::seconds(90),
                 })

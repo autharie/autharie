@@ -123,6 +123,25 @@ fn code() -> TierCode {
     TierCode::parse("editor-offer").unwrap()
 }
 
+async fn shared_plane(
+    tx: &SharedTx<'_>,
+) -> Result<autharie_domain::dataplane::value_objects::DataPlaneId, CoreError> {
+    let id = Uuid::new_v4();
+    let mut guard = tx.lock().await;
+    sqlx::query(
+        "INSERT INTO data_planes \
+         (id, mode, region, status, capacity_cpu_millis, capacity_memory_mib, \
+          capacity_storage_gib, created_at, updated_at) \
+         VALUES ($1, 'shared', 'billing-offers-test', 'active', 8000, 16384, 200, now(), now())",
+    )
+    .bind(id)
+    .execute(&mut ***guard)
+    .await
+    .map_err(map_err)?;
+
+    Ok(autharie_domain::dataplane::value_objects::DataPlaneId(id))
+}
+
 fn new_offer() -> NewOffer {
     NewOffer {
         code: code(),
@@ -131,13 +150,16 @@ fn new_offer() -> NewOffer {
         price: Money::from_minor(4900),
         vat_rate_bp: 0,
         unit: BillingUnit::PerDeploymentMonth,
+        data_planes: Vec::new(),
         limits: TierLimits {
             deployments: Some(1),
             mcp_servers: Some(2),
             ..TierLimits::default()
         },
         profile: Offer::Free,
-        availability: OfferVisibility::Available,
+        // Hidden: an available offer needs a data plane, which most of these tests are
+        // not about.
+        availability: OfferVisibility::Hidden,
     }
 }
 
@@ -263,12 +285,14 @@ async fn an_availability_is_stored_and_read_back() {
             Some(OfferVisibility::Hidden)
         );
 
+        let plane = shared_plane(&tx).await?;
         let shown = service
             .update_offer(
                 caller(),
                 code(),
                 OfferChanges {
                     availability: Some(OfferVisibility::Available),
+                    data_planes: Some(vec![plane]),
                     ..OfferChanges::default()
                 },
             )

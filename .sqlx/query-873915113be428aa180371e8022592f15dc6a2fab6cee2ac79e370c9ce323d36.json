@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT tier_code, data_plane_id\n                FROM billing_tier_data_planes\n                WHERE tier_code = ANY($1)\n                ORDER BY tier_code, data_plane_id\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tier_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "data_plane_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "873915113be428aa180371e8022592f15dc6a2fab6cee2ac79e370c9ce323d36"
+}

@@ -516,6 +516,9 @@ mod tests {
             availability: OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            data_planes: vec![crate::dataplane::value_objects::DataPlaneId(
+                uuid::Uuid::from_u128(0xda7a),
+            )],
             limits: crate::billing::TierLimits::default(),
             legacy: false,
             catalogue: None,

@@ -185,14 +185,18 @@ where
         region: &Region,
         mode: DataPlaneMode,
         resources: DeploymentResources,
+        candidates: &[DataPlaneId],
     ) -> Result<DataPlane, CoreError> {
         let dataplane = self
             .dataplane_repository
             .find_available(PlacementRequest {
-                region: Some(region.clone()),
+                // An offer that names its data planes decides where its deployments
+                // run, whatever the region asked for.
+                region: candidates.is_empty().then(|| region.clone()),
                 organisation_id,
                 mode,
                 resources,
+                candidates: candidates.to_vec(),
                 // Spreading, as it has always done -- now stated rather than
                 // buried in an ORDER BY. Switching to packing is one value.
                 policy: PlacementPolicy::default(),
@@ -205,6 +209,16 @@ where
         // failed -- the happy path pays nothing for the distinction.
         match dataplane {
             Some(dataplane) => Ok(dataplane),
+            None if !candidates.is_empty() => {
+                error!(
+                    planes = candidates.len(),
+                    "none of the data planes of the offer has room"
+                );
+                Err(CoreError::NoDataPlaneAvailable {
+                    region: "the data planes of this offer".to_string(),
+                    mode: format!("{mode:?}").to_lowercase(),
+                })
+            }
             None => {
                 let region_name = region.as_str().to_string();
                 let mode_name = format!("{mode:?}").to_lowercase();
@@ -529,8 +543,14 @@ where
                 .await?
             }
             (_, DataPlaneMode::Shared) => {
-                self.place_on_shared(command.organisation_id, &command.region, mode, resources)
-                    .await?
+                self.place_on_shared(
+                    command.organisation_id,
+                    &command.region,
+                    mode,
+                    resources,
+                    command.candidate_planes(),
+                )
+                .await?
             }
             (_, DataPlaneMode::Dedicated) => {
                 self.place_on_dedicated(command.organisation_id, &command.region, resources)
@@ -1187,6 +1207,9 @@ mod tests {
             availability: crate::billing::OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            data_planes: vec![crate::dataplane::value_objects::DataPlaneId(
+                uuid::Uuid::from_u128(0xda7a),
+            )],
             entered_price: crate::billing::Money::from_minor(4900),
             vat_rate_bp: 0,
             limits: crate::billing::TierLimits::default(),

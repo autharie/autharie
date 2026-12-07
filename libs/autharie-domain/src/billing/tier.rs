@@ -5,6 +5,7 @@ use utoipa::ToSchema;
 
 use crate::{
     billing::{BillingError, BillingUnit, CatalogueRefs, Money, subscription::SubscriptionTerms},
+    dataplane::value_objects::DataPlaneId,
     deployments::{DeploymentKind, distribution::Distribution},
     offers::Offer,
     organisation::features::IamFeature,
@@ -180,6 +181,11 @@ pub struct Tier {
     pub availability: OfferVisibility,
     pub description: Option<String>,
     pub unit: BillingUnit,
+    /// The shared data planes this offer's deployments run on. Empty means any shared
+    /// data plane that has room, in the region asked for.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub data_planes: Vec<DataPlaneId>,
     /// The monthly price excluding tax, as the operator entered it.
     pub entered_price: Money,
     /// The VAT rate of this offer, in basis points (2000 is 20 %).
@@ -197,8 +203,16 @@ impl Tier {
         (!self.legacy).then_some(&self.limits)
     }
 
+    /// An editor offer is only valid once it names the data planes it runs on. A legacy
+    /// offer predates that and keeps the default placement.
+    pub fn is_valid(&self) -> bool {
+        self.legacy || !self.data_planes.is_empty()
+    }
+
+    /// What a customer may pick: available, and valid. An offer that lost its last data
+    /// plane drops out of the public list whatever its visibility says.
     pub fn is_selectable(&self) -> bool {
-        self.availability == OfferVisibility::Available
+        self.availability == OfferVisibility::Available && self.is_valid()
     }
 
     pub fn is_billable(&self) -> bool {
@@ -251,6 +265,7 @@ mod tests {
             availability: OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            data_planes: vec![DataPlaneId(uuid::Uuid::from_u128(0xda7a))],
             limits: TierLimits::default(),
             legacy: false,
             catalogue: None,
@@ -381,6 +396,24 @@ mod tests {
         tier.availability = OfferVisibility::Hidden;
 
         assert!(!tier.is_selectable());
+    }
+
+    /// @offer-data-planes-A2
+    #[test]
+    fn an_available_offer_without_a_data_plane_is_invalid_and_not_selectable() {
+        let mut tier = tier();
+        tier.data_planes.clear();
+
+        assert!(!tier.is_valid());
+        assert!(!tier.is_selectable());
+
+        tier.legacy = true;
+
+        assert!(
+            tier.is_valid(),
+            "a legacy offer keeps the default placement"
+        );
+        assert!(tier.is_selectable());
     }
 
     #[test]

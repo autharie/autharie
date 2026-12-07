@@ -11,6 +11,7 @@ use crate::{
         ProviderInvoice, ProviderInvoiceId, ProviderPaymentMethodId, Statement, StatementId,
         Subscription, Tier, TierCode,
     },
+    dataplane::value_objects::DataPlaneId,
     deployments::DeploymentId,
     organisation::OrganisationId,
 };
@@ -32,6 +33,12 @@ pub trait TierRepository: Send + Sync {
         &self,
         code: &TierCode,
     ) -> impl Future<Output = Result<usize, CoreError>> + Send;
+
+    /// Whether every one of `ids` is an existing shared data plane.
+    fn all_shared_data_planes(
+        &self,
+        ids: &[DataPlaneId],
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

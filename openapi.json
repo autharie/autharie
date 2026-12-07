@@ -18858,13 +18858,24 @@
               },
               {
                 "$ref": "#/components/schemas/OfferVisibility",
-                "description": "Defaults to `available`."
+                "description": "Defaults to `available` when the offer names a data plane, and to `hidden` when it\ndoes not: an offer without a data plane cannot be offered."
               }
             ]
           },
           "code": {
             "type": "string",
             "example": "pro-2026"
+          },
+          "data_plane_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The shared data planes its deployments run on. An offer needs at least one to be\n`available`."
           },
           "description": {
             "type": [
@@ -22306,6 +22317,8 @@
           "monthly_price_including_tax_minor",
           "currency",
           "unit",
+          "data_plane_ids",
+          "valid",
           "limits",
           "profile",
           "availability",
@@ -22321,6 +22334,14 @@
           "currency": {
             "type": "string",
             "example": "EUR"
+          },
+          "data_plane_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The shared data planes the deployments of this offer run on."
           },
           "description": {
             "type": [
@@ -22364,6 +22385,10 @@
           },
           "unit": {
             "$ref": "#/components/schemas/BillingUnit"
+          },
+          "valid": {
+            "type": "boolean",
+            "description": "False while the offer names no data plane: it is then never offered to customers,\nwhatever its availability says."
           },
           "vat_rate_bp": {
             "type": "integer",
@@ -25932,6 +25957,17 @@
                 "$ref": "#/components/schemas/OfferVisibility"
               }
             ]
+          },
+          "data_plane_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Replaces the data planes of the offer; an empty list removes them all."
           },
           "description": {
             "type": [
