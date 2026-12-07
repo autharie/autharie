@@ -146,9 +146,12 @@ fn subscription_invoice(data: &Value, state: InvoiceState) -> ProviderEventKind 
         .pointer("/object/lines/data")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let started = raw_lines
-        .iter()
-        .find_map(|line| instant(line.pointer("/period/start")))
+    let started = instant(data.pointer("/object/created"))
+        .or_else(|| {
+            raw_lines
+                .iter()
+                .find_map(|line| instant(line.pointer("/period/start")))
+        })
         .or_else(|| instant(data.pointer("/object/period_start")));
 
     match (invoice_of(data), customer, started) {

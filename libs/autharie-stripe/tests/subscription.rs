@@ -345,6 +345,7 @@ fn subscription_invoice(extra: Value) -> Value {
         "id": "in_1",
         "customer": "cus_1",
         "subscription": "sub_1",
+        "created": instant(2026, 12, 1),
         "period_start": instant(2026, 11, 15),
         "lines": {"data": [
             {
@@ -413,10 +414,28 @@ fn the_four_invoice_events_of_a_subscription_carry_its_lines_and_state() {
 }
 
 #[test]
+fn the_period_is_the_month_the_invoice_was_issued_even_when_a_line_looks_back() {
+    let kind = read(
+        "invoice.paid",
+        subscription_invoice(json!({"lines": {"data": [{
+            "amount": -1200,
+            "description": "Unused time",
+            "metadata": {"deployment_id": "00000000-0000-7000-8000-000000000001"},
+            "period": {"start": instant(2026, 11, 20), "end": instant(2026, 12, 1)},
+        }]}})),
+    );
+
+    let ProviderEventKind::SubscriptionInvoice { period, .. } = kind else {
+        panic!("not a subscription invoice");
+    };
+    assert_eq!(period, BillingPeriod::new(2026, 12).unwrap());
+}
+
+#[test]
 fn the_period_falls_back_to_the_invoice_start_when_there_are_no_lines() {
     let kind = read(
         "invoice.paid",
-        subscription_invoice(json!({"lines": {"data": []}})),
+        subscription_invoice(json!({"created": null, "lines": {"data": []}})),
     );
 
     let ProviderEventKind::SubscriptionInvoice { period, lines, .. } = kind else {
@@ -467,7 +486,7 @@ fn a_partial_subscription_invoice_is_ignored() {
         json!({"id": "in_1", "subscription": "sub_1"}),
         json!({"subscription": "sub_1", "customer": "cus_1", "period_start": 1}),
         subscription_invoice(json!({"customer": null})),
-        subscription_invoice(json!({"lines": "nope", "period_start": null})),
+        subscription_invoice(json!({"lines": "nope", "created": null, "period_start": null})),
     ] {
         assert_eq!(
             read("invoice.finalized", object),
