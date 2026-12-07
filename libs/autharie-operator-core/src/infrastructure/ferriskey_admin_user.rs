@@ -7,8 +7,16 @@ use crate::domain::agents::AgentsError;
 use crate::domain::iam::result::AdminUser;
 
 use super::ferriskey_admin_access::{ADMIN_REALM, ADMIN_ROLE, assign_role_request, ensure_role};
-use super::ferriskey_agents::{Caller, id_of, items, segment, send, text};
+use super::ferriskey_agents::{Caller, client_path, id_of, items, malformed, segment, send, text};
 use super::ferriskey_webhooks::{ApiRequest, PAGE_LIMIT};
+
+/// FerrisKey lists a user's realms from the roles held on the client `<realm>-realm`
+/// that lives in `master`, and ignores a role that belongs to no client. `autharie-admin`
+/// is such a role, so on its own it leaves `master` out of the realm switcher: the
+/// admin also holds one on the client of `master` itself.
+const MASTER_REALM_CLIENT: &str = "master-realm";
+const MASTER_REALM_ROLE: &str = "autharie-master-realm-admin";
+const MASTER_REALM_PERMISSIONS: [&str; 1] = ["manage_realm"];
 
 const PASSWORD_LENGTH: usize = 24;
 /// Specials FerrisKey's password policy counts, without quotes, backslashes or
@@ -31,6 +39,28 @@ fn create_user_request(realm: &str, email: &str) -> Result<ApiRequest, AgentsErr
             "username": email,
             "email": email,
             "email_verified": true,
+        })),
+    )
+}
+
+fn find_realm_client_request(realm: &str) -> Result<ApiRequest, AgentsError> {
+    Ok(
+        ApiRequest::new(Method::GET, format!("/realms/{}/clients", segment(realm)?))
+            .query("client_id_exact", MASTER_REALM_CLIENT)
+            .query("limit", 10),
+    )
+}
+
+fn client_roles_path(realm: &str, client: &str) -> Result<String, AgentsError> {
+    Ok(format!("{}/roles", client_path(realm, client)?))
+}
+
+fn create_client_role_request(realm: &str, client: &str) -> Result<ApiRequest, AgentsError> {
+    Ok(
+        ApiRequest::new(Method::POST, client_roles_path(realm, client)?).body(json!({
+            "name": MASTER_REALM_ROLE,
+            "description": "Lets the admin Autharie issued see master in the realm switcher",
+            "permissions": MASTER_REALM_PERMISSIONS,
         })),
     )
 }
@@ -109,16 +139,47 @@ async fn ensure_user<C: Caller>(
     }
 }
 
+/// The role on the client of `master`, which FerrisKey reads to list a user's realms.
+async fn ensure_realm_client_role<C: Caller>(
+    caller: &C,
+    realm: &str,
+) -> Result<String, AgentsError> {
+    let clients = send(caller, find_realm_client_request(realm)?).await?;
+    let client = items(&clients)
+        .into_iter()
+        .find(|client| text(client, "client_id") == Some(MASTER_REALM_CLIENT))
+        .ok_or_else(|| malformed("a realm without its 'master-realm' client"))
+        .and_then(|client| id_of(client, "a client"))?;
+
+    let roles = send(
+        caller,
+        ApiRequest::new(Method::GET, client_roles_path(realm, &client)?),
+    )
+    .await?;
+
+    match items(&roles)
+        .into_iter()
+        .find(|role| text(role, "name") == Some(MASTER_REALM_ROLE))
+    {
+        Some(role) => id_of(role, "a role"),
+        None => id_of(
+            &send(caller, create_client_role_request(realm, &client)?).await?,
+            "a role",
+        ),
+    }
+}
+
 async fn ensure_assigned<C: Caller>(
     caller: &C,
     realm: &str,
     user: &str,
     role: &str,
+    name: &str,
 ) -> Result<(), AgentsError> {
     let body = send(caller, roles_of_request(realm, user)?).await?;
     let held = items(&body)
         .into_iter()
-        .any(|held| text(held, "id") == Some(role) || text(held, "name") == Some(ADMIN_ROLE));
+        .any(|held| text(held, "id") == Some(role) || text(held, "name") == Some(name));
 
     if held {
         return Ok(());
@@ -141,8 +202,10 @@ pub(super) async fn issue<C: Caller>(
     }
 
     let role = ensure_role(caller, realm).await?;
+    let realm_role = ensure_realm_client_role(caller, realm).await?;
     let user = ensure_user(caller, realm, email).await?;
-    ensure_assigned(caller, realm, &user, &role).await?;
+    ensure_assigned(caller, realm, &user, &role, ADMIN_ROLE).await?;
+    ensure_assigned(caller, realm, &user, &realm_role, MASTER_REALM_ROLE).await?;
     let password = temporary_password();
     send(caller, reset_password_request(realm, &user, &password)?).await?;
 
@@ -161,6 +224,8 @@ mod tests {
 
     const EMAIL: &str = "alice@acme.test";
     const ROLE: &str = "00000000-0000-4000-8000-0000000000b1";
+    const REALM_ROLE: &str = "00000000-0000-4000-8000-0000000000b2";
+    const REALM_CLIENT: &str = "00000000-0000-4000-8000-0000000000d1";
     const USER: &str = "00000000-0000-4000-8000-0000000000c1";
 
     type Logged = (Method, String, Option<Value>);
@@ -169,6 +234,8 @@ mod tests {
         log: Mutex<Vec<Logged>>,
         existing_user: Option<Value>,
         held_roles: Value,
+        realm_client: bool,
+        realm_role: bool,
         fail_on: Option<(Method, &'static str)>,
     }
 
@@ -178,6 +245,8 @@ mod tests {
                 log: Mutex::new(Vec::new()),
                 existing_user: None,
                 held_roles: json!([]),
+                realm_client: true,
+                realm_role: false,
                 fail_on: None,
             }
         }
@@ -215,6 +284,7 @@ mod tests {
                 return Err(ApiFailure::Retry("FerrisKey is unreachable".to_string()));
             }
             let roles_path = format!("/realms/master/users/{USER}/roles");
+            let client_roles = format!("/realms/master/clients/{REALM_CLIENT}/roles");
             Ok(match (request.method.as_str(), request.path.as_str()) {
                 ("GET", "/realms/master/roles") => {
                     json!({ "data": [{ "id": ROLE, "name": "autharie-admin" }] })
@@ -226,6 +296,15 @@ mod tests {
                     ] }),
                     None => json!({ "data": [] }),
                 },
+                ("GET", "/realms/master/clients") if self.realm_client => {
+                    json!({ "data": [{ "id": REALM_CLIENT, "client_id": "master-realm" }] })
+                }
+                ("GET", "/realms/master/clients") => json!({ "data": [] }),
+                ("GET", path) if path == client_roles && self.realm_role => {
+                    json!({ "data": [{ "id": REALM_ROLE, "name": "autharie-master-realm-admin" }] })
+                }
+                ("GET", path) if path == client_roles => json!({ "data": [] }),
+                ("POST", path) if path == client_roles => json!({ "data": { "id": REALM_ROLE } }),
                 ("POST", "/realms/master/users") => json!({ "data": { "id": USER } }),
                 ("GET", path) if path == roles_path => json!({ "data": self.held_roles }),
                 _ => json!({}),
@@ -248,10 +327,24 @@ mod tests {
             world.calls(),
             vec![
                 step("GET", "/realms/master/roles"),
+                step("GET", "/realms/master/clients"),
+                step(
+                    "GET",
+                    &format!("/realms/master/clients/{REALM_CLIENT}/roles")
+                ),
+                step(
+                    "POST",
+                    &format!("/realms/master/clients/{REALM_CLIENT}/roles")
+                ),
                 step("GET", "/realms/master/users"),
                 step("POST", "/realms/master/users"),
                 step("GET", &format!("/realms/master/users/{USER}/roles")),
                 step("POST", &format!("/realms/master/users/{USER}/roles/{ROLE}")),
+                step("GET", &format!("/realms/master/users/{USER}/roles")),
+                step(
+                    "POST",
+                    &format!("/realms/master/users/{USER}/roles/{REALM_ROLE}")
+                ),
                 step(
                     "PUT",
                     &format!("/realms/master/users/{USER}/reset-password")
@@ -289,7 +382,11 @@ mod tests {
     async fn an_existing_user_with_the_role_is_reused_and_only_gets_a_new_password() {
         let mut world = World::new();
         world.existing_user = Some(json!({ "id": USER, "username": "Alice@Acme.test" }));
-        world.held_roles = json!([{ "id": ROLE, "name": "autharie-admin" }]);
+        world.realm_role = true;
+        world.held_roles = json!([
+            { "id": ROLE, "name": "autharie-admin" },
+            { "id": REALM_ROLE, "name": "autharie-master-realm-admin" }
+        ]);
 
         issue(&world, "master", EMAIL).await.expect("issued");
 
@@ -320,6 +417,56 @@ mod tests {
             "POST",
             &format!("/realms/master/users/{USER}/roles/{ROLE}")
         )));
+    }
+
+    /// FerrisKey lists a user's realms from the roles held on the `<realm>-realm` client:
+    /// without one on `master-realm`, the admin does not see `master` in the switcher.
+    #[tokio::test]
+    async fn the_admin_also_gets_a_role_on_the_master_realm_client_with_manage_realm() {
+        let world = World::new();
+
+        issue(&world, "master", EMAIL).await.expect("issued");
+
+        let created = world
+            .body_of(
+                Method::POST,
+                &format!("/realms/master/clients/{REALM_CLIENT}/roles"),
+            )
+            .expect("a role on the client");
+        assert_eq!(created["permissions"], json!(["manage_realm"]));
+        assert!(world.calls().contains(&step(
+            "POST",
+            &format!("/realms/master/users/{USER}/roles/{REALM_ROLE}")
+        )));
+    }
+
+    #[tokio::test]
+    async fn the_role_on_the_master_realm_client_is_reused_and_not_created_twice() {
+        let mut world = World::new();
+        world.realm_role = true;
+
+        issue(&world, "master", EMAIL).await.expect("issued");
+
+        assert!(!world.calls().contains(&step(
+            "POST",
+            &format!("/realms/master/clients/{REALM_CLIENT}/roles")
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_missing_master_realm_client_hands_out_nothing() {
+        let mut world = World::new();
+        world.realm_client = false;
+
+        let failed = issue(&world, "master", EMAIL).await.unwrap_err();
+
+        assert!(matches!(failed, AgentsError::Retry { .. }));
+        assert!(
+            !world
+                .calls()
+                .iter()
+                .any(|(method, path)| method == "PUT" && path.ends_with("/reset-password"))
+        );
     }
 
     #[tokio::test]
