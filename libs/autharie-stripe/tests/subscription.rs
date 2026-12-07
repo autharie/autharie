@@ -101,7 +101,7 @@ async fn a_later_deployment_adds_an_item_to_the_existing_subscription() {
             .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
             .x_www_form_urlencoded_tuple("price_data[recurring][interval]", "month")
             .x_www_form_urlencoded_tuple("metadata[deployment_id]", deployment().to_string())
-            .x_www_form_urlencoded_tuple("proration_behavior", "create_prorations")
+            .x_www_form_urlencoded_tuple("proration_behavior", "always_invoice")
             .x_www_form_urlencoded_tuple("payment_behavior", "error_if_incomplete");
         then.status(200).json_body(json!({"id": "si_2"}));
     });
@@ -232,7 +232,7 @@ async fn changing_the_price_updates_the_item_with_a_proration() {
             .x_www_form_urlencoded_tuple("price_data[currency]", "eur")
             .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
             .x_www_form_urlencoded_tuple("price_data[recurring][interval]", "month")
-            .x_www_form_urlencoded_tuple("proration_behavior", "create_prorations");
+            .x_www_form_urlencoded_tuple("proration_behavior", "always_invoice");
         then.status(200).json_body(json!({"id": "si_1"}));
     });
 

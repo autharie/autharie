@@ -21,6 +21,7 @@ const SUBSCRIPTION_ITEMS: &str = "/v1/subscription_items";
 const SUBSCRIPTION_ITEM: &str = "/v1/subscription_items/{item}";
 
 const PRORATE: &str = "create_prorations";
+const INVOICE_NOW: &str = "always_invoice";
 const FAIL_UNPAID: &str = "error_if_incomplete";
 
 fn refused() -> BillingError {
@@ -100,7 +101,7 @@ async fn join(
         .field("price_data[recurring][interval]", "month")
         .field("metadata[deployment_id]", &deployment)
         .field("payment_behavior", FAIL_UNPAID)
-        .field("proration_behavior", PRORATE);
+        .field("proration_behavior", INVOICE_NOW);
 
     let created: Created = client
         .post(
@@ -162,7 +163,7 @@ impl PaymentSubscriptions for StripePaymentProvider {
             .field("price_data[currency]", &terms.currency)
             .field("price_data[unit_amount]", &amount)
             .field("price_data[recurring][interval]", "month")
-            .field("proration_behavior", PRORATE);
+            .field("proration_behavior", INVOICE_NOW);
 
         self.client
             .post::<Created>(
