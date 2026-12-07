@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT code, name, monthly_price_minor, offer, features, engines, hostings,\n                       selectable, description, unit, limits, legacy, provider_product_id,\n                       provider_price_id\n                FROM billing_tiers\n                ORDER BY monthly_price_minor, code\n                ",
+  "query": "\n                SELECT code, name, monthly_price_minor, offer, features, engines, hostings,\n                       availability, description, unit, limits, legacy, provider_product_id,\n                       provider_price_id\n                FROM billing_tiers\n                ORDER BY monthly_price_minor, code\n                ",
   "describe": {
     "columns": [
       {
@@ -40,8 +40,8 @@
       },
       {
         "ordinal": 7,
-        "name": "selectable",
-        "type_info": "Bool"
+        "name": "availability",
+        "type_info": "Text"
       },
       {
         "ordinal": 8,
@@ -94,5 +94,5 @@
       true
     ]
   },
-  "hash": "084889b1818ced2b941db2089be5ef59e5adb6d3516a99b37feb48dbcb87e7af"
+  "hash": "cf5915e537ddd94ef877b3ea5903cf088e8abf367de44d8281f02079cfaa65ba"
 }

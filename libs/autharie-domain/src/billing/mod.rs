@@ -39,7 +39,7 @@ pub use subscription::{
     Segment, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
 };
 pub use suspension::{BillingSuspension, BillingSuspensionId};
-pub use tier::{Hosting, Tier, TierCode, TierLimits};
+pub use tier::{Hosting, OfferVisibility, Tier, TierCode, TierLimits};
 
 use thiserror::Error;
 use uuid::Uuid;
@@ -59,6 +59,9 @@ pub enum BillingError {
 
     #[error("'{value}' is not a hosting")]
     InvalidHosting { value: String },
+
+    #[error("'{value}' is not an offer availability")]
+    InvalidAvailability { value: String },
 
     #[error("'{value}' is not a billing unit")]
     InvalidBillingUnit { value: String },

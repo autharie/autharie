@@ -120,7 +120,7 @@ pub async fn list_tiers_handler(
 mod tests {
     use std::collections::BTreeSet;
 
-    use autharie_core::billing::{BillingUnit, Money, TierLimits};
+    use autharie_core::billing::{BillingUnit, Money, OfferVisibility, TierLimits};
     use chrono::TimeZone;
     use serde_json::json;
 
@@ -140,7 +140,7 @@ mod tests {
             features: BTreeSet::from([IamFeature::Mfa, IamFeature::Branding]),
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared],
-            selectable: true,
+            availability: OfferVisibility::Available,
         }
     }
 

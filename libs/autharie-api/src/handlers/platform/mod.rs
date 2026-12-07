@@ -40,6 +40,11 @@ use crate::{
             __path_list_tenant_offers_handler, __path_set_tenant_offer_handler,
             list_tenant_offers_handler, set_tenant_offer_handler,
         },
+        offers_catalogue::{
+            __path_create_offer_handler, __path_delete_offer_handler,
+            __path_list_platform_offers_handler, __path_update_offer_handler, create_offer_handler,
+            delete_offer_handler, list_platform_offers_handler, update_offer_handler,
+        },
         organisation_quotas::{
             __path_list_tenant_organisation_quotas_handler,
             __path_set_tenant_organisation_quota_handler, list_tenant_organisation_quotas_handler,
@@ -66,6 +71,7 @@ pub mod list_tenants;
 pub mod move_tenant_plan;
 pub mod my_rights;
 pub mod offers;
+pub mod offers_catalogue;
 pub mod organisation_quotas;
 pub mod quotas;
 pub mod signals;
@@ -95,6 +101,10 @@ pub mod signals;
         set_tenant_organisation_quota_handler,
         list_tenant_offers_handler,
         set_tenant_offer_handler,
+        list_platform_offers_handler,
+        create_offer_handler,
+        update_offer_handler,
+        delete_offer_handler,
         list_signals_handler,
         list_tenants_handler,
         get_tenant_handler,
@@ -131,6 +141,10 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_put(set_tenant_organisation_quota_handler)
         .typed_get(list_tenant_offers_handler)
         .typed_put(set_tenant_offer_handler)
+        .typed_get(list_platform_offers_handler)
+        .typed_post(create_offer_handler)
+        .typed_put(update_offer_handler)
+        .typed_delete(delete_offer_handler)
         .typed_get(list_signals_handler)
         .typed_get(list_tenants_handler)
         .typed_get(get_tenant_handler)

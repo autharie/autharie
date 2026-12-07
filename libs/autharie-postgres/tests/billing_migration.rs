@@ -238,6 +238,79 @@ async fn walk(migrator: &Migrator, pool: &PgPool) -> Result<Observed, String> {
     })
 }
 
+const BEFORE_AVAILABILITY: i64 = 20261209000001;
+
+async fn availability_walk(
+    migrator: &Migrator,
+    pool: &PgPool,
+) -> Result<Vec<(String, String)>, String> {
+    migrator.run(pool).await.map_err(text)?;
+    migrator
+        .undo(pool, BEFORE_AVAILABILITY)
+        .await
+        .map_err(text)?;
+
+    for (code, selectable) in [("open-offer", true), ("closed-offer", false)] {
+        sqlx::query(
+            "INSERT INTO billing_tiers \
+             (code, name, monthly_price_minor, offer, features, engines, hostings, selectable) \
+             VALUES ($1, $1, 0, 'free', '{mfa}', '{ferriskey}', '{shared}', $2)",
+        )
+        .bind(code)
+        .bind(selectable)
+        .execute(pool)
+        .await
+        .map_err(text)?;
+    }
+
+    migrator.run(pool).await.map_err(text)?;
+
+    sqlx::query_as(
+        "SELECT code, availability FROM billing_tiers \
+         WHERE code IN ('open-offer', 'closed-offer') ORDER BY code",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(text)
+}
+
+#[tokio::test]
+async fn the_availability_migration_maps_selectable_rows_to_available_and_the_rest_to_hidden() {
+    let Some(admin) = pool().await else {
+        return;
+    };
+
+    let name = format!("billing_availability_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .expect("a scratch database can be created");
+
+    let options: PgConnectOptions = (*admin.connect_options()).clone().database(&name);
+    let scratch = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .expect("the scratch database is reachable");
+
+    let migrator = sqlx::migrate!("../autharie-core/migrations");
+    let observed = availability_walk(&migrator, &scratch).await;
+
+    scratch.close().await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .expect("the scratch database can be dropped");
+
+    assert_eq!(
+        observed.expect("the migrations walked"),
+        [
+            ("closed-offer".to_string(), "hidden".to_string()),
+            ("open-offer".to_string(), "available".to_string())
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_billing_migration_applies_backfills_and_reverts_with_data_present() {
     let Some(admin) = pool().await else {

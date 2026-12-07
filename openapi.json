@@ -1703,6 +1703,53 @@
         ]
       }
     },
+    "/offers": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "list the offers a deployment can be created on",
+        "description": "The available offers created in the editor, the legacy ones excluded. Any signed-in member may read them.",
+        "operationId": "list_selectable_offers_handler",
+        "responses": {
+          "200": {
+            "description": "The available offers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OffersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/organisations": {
       "post": {
         "tags": [
@@ -13682,6 +13729,393 @@
         ]
       }
     },
+    "/platform/offers": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "list every offer",
+        "description": "Every offer, the legacy ones included, with the number of live subscriptions on each.",
+        "operationId": "list_platform_offers_handler",
+        "responses": {
+          "200": {
+            "description": "Every offer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OffersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the view_estate right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "create an offer",
+        "description": "Creates the offer and its entry in the payment catalogue. Nothing is created when the catalogue refuses.",
+        "operationId": "create_offer_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The offer was created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is malformed; the message names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An offer already has this code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The payment provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Billing is not enabled on this installation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/offers/{code}": {
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "change an offer",
+        "description": "Only the fields sent change. The code, the profile and the unit are fixed. `limits` replaces every limit. A new price applies to new subscriptions only.",
+        "operationId": "update_offer_handler",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The offer as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is malformed or not changeable; the message names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such offer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A legacy offer cannot be changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The payment provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Billing is not enabled on this installation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "delete an offer",
+        "description": "Archives the offer in the payment catalogue, then removes it. Refused while any open subscription uses it, and the message says how many.",
+        "operationId": "delete_offer_handler",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The offer is gone"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such offer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Subscriptions still use the offer, or it is a legacy offer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The payment provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Billing is not enabled on this installation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/organisations": {
       "get": {
         "tags": [
@@ -17675,6 +18109,12 @@
         ],
         "pattern": "^[0-9]{4}-[0-9]{2}$"
       },
+      "BillingUnit": {
+        "type": "string",
+        "enum": [
+          "per_deployment_month"
+        ]
+      },
       "Branding": {
         "type": "object",
         "properties": {
@@ -18398,6 +18838,78 @@
             "$ref": "#/components/schemas/Deployment"
           }
         }
+      },
+      "CreateOfferRequest": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "price_minor"
+        ],
+        "properties": {
+          "availability": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OfferVisibility",
+                "description": "Defaults to `available`."
+              }
+            ]
+          },
+          "code": {
+            "type": "string",
+            "example": "pro-2026"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limits": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TierLimits",
+                "description": "Defaults to no limit on every kind."
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "price_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profile": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Offer",
+                "description": "The sizing profile, `free` when absent. Fixed once the offer exists."
+              }
+            ]
+          },
+          "unit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BillingUnit",
+                "description": "Defaults to `per_deployment_month`."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "CreateOrganisationRequest": {
         "type": "object",
@@ -21758,6 +22270,96 @@
           }
         }
       },
+      "OfferResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OfferView"
+          }
+        }
+      },
+      "OfferView": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "price_minor",
+          "currency",
+          "unit",
+          "limits",
+          "profile",
+          "availability",
+          "legacy"
+        ],
+        "properties": {
+          "availability": {
+            "$ref": "#/components/schemas/OfferVisibility"
+          },
+          "code": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "example": "EUR"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legacy": {
+            "type": "boolean"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/TierLimits"
+          },
+          "name": {
+            "type": "string"
+          },
+          "price_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/Offer"
+          },
+          "subscriptions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "unit": {
+            "$ref": "#/components/schemas/BillingUnit"
+          }
+        }
+      },
+      "OfferVisibility": {
+        "type": "string",
+        "enum": [
+          "available",
+          "hidden"
+        ]
+      },
+      "OffersResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferView"
+            }
+          }
+        }
+      },
       "Organisation": {
         "type": "object",
         "description": "Organisation aggregate root",
@@ -24990,6 +25592,51 @@
         "type": "string",
         "example": "legacy-standard"
       },
+      "TierLimits": {
+        "type": "object",
+        "properties": {
+          "deployments": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "mcp_servers": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "policies": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "users": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "webhooks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "TierResponse": {
         "type": "object",
         "required": [
@@ -25238,6 +25885,53 @@
             "$ref": "#/components/schemas/Deployment"
           }
         }
+      },
+      "UpdateOfferRequest": {
+        "type": "object",
+        "properties": {
+          "availability": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OfferVisibility"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent leaves the description, `null` clears it."
+          },
+          "limits": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TierLimits",
+                "description": "Replaces every limit at once."
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price_minor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateOrganisationRequest": {
         "type": "object",

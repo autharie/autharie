@@ -407,8 +407,8 @@ impl Installation {
         let code = format!("ba-{}-{}", self.tag, self.tiers.len());
         sqlx::query(
             "INSERT INTO billing_tiers \
-             (code, name, monthly_price_minor, offer, features, engines, hostings, selectable) \
-             VALUES ($1, $1, $2, 'standard', '{mfa}', '{ferriskey}', '{shared}', false)",
+             (code, name, monthly_price_minor, offer, features, engines, hostings, availability) \
+             VALUES ($1, $1, $2, 'standard', '{mfa}', '{ferriskey}', '{shared}', 'hidden')",
         )
         .bind(&code)
         .bind(price)

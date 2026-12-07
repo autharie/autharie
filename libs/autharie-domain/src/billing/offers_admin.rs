@@ -5,8 +5,8 @@ use autharie_auth::Identity;
 use crate::{
     CoreError,
     billing::{
-        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Hosting, Money, PaymentCatalogue,
-        Tier, TierCode, TierLimits, ports::TierRepository,
+        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Hosting, Money, OfferVisibility,
+        PaymentCatalogue, Tier, TierCode, TierLimits, ports::TierRepository,
     },
     deployments::DeploymentKind,
     offers::Offer,
@@ -32,7 +32,7 @@ pub struct NewOffer {
     pub unit: BillingUnit,
     pub limits: TierLimits,
     pub profile: Offer,
-    pub selectable: bool,
+    pub availability: OfferVisibility,
 }
 
 /// `description: Some(None)` clears the description, `None` leaves it.
@@ -42,7 +42,7 @@ pub struct OfferChanges {
     pub description: Option<Option<String>>,
     pub price: Option<Money>,
     pub limits: Option<TierLimits>,
-    pub selectable: Option<bool>,
+    pub availability: Option<OfferVisibility>,
 }
 
 fn invalid(field: &'static str, reason: &'static str) -> BillingError {
@@ -89,7 +89,7 @@ impl NewOffer {
             features: IamFeature::ALL.into_iter().collect::<BTreeSet<_>>(),
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared],
-            selectable: self.selectable,
+            availability: self.availability,
             description: valid_description(self.description.as_deref())?,
             unit: self.unit,
             limits: self.limits,
@@ -115,8 +115,8 @@ impl OfferChanges {
         if let Some(limits) = self.limits {
             changed.limits = limits;
         }
-        if let Some(selectable) = self.selectable {
-            changed.selectable = selectable;
+        if let Some(availability) = self.availability {
+            changed.availability = availability;
         }
 
         Ok(changed)
@@ -351,7 +351,7 @@ where
             .list()
             .await?
             .into_iter()
-            .filter(|tier| tier.selectable && !tier.legacy)
+            .filter(|tier| tier.is_selectable() && !tier.legacy)
             .collect())
     }
 }
@@ -497,7 +497,7 @@ mod tests {
                 ..TierLimits::default()
             },
             profile: Offer::Free,
-            selectable: true,
+            availability: OfferVisibility::Available,
         }
     }
 
@@ -828,7 +828,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn changing_only_limits_or_selectable_does_not_call_the_catalogue() {
+    async fn changing_only_limits_or_availability_does_not_call_the_catalogue() {
         let log = new_log();
         let mut tiers = MockTierRepository::new();
         finding(&mut tiers, Some(stored()));
@@ -840,7 +840,7 @@ mod tests {
                 code(),
                 OfferChanges {
                     limits: Some(TierLimits::default()),
-                    selectable: Some(false),
+                    availability: Some(OfferVisibility::Hidden),
                     ..OfferChanges::default()
                 },
             )
@@ -848,7 +848,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(entries(&log).len(), 1);
-        assert!(!updated.selectable);
+        assert_eq!(updated.availability, OfferVisibility::Hidden);
         assert_eq!(updated.limits, TierLimits::default());
     }
 
@@ -1055,11 +1055,11 @@ mod tests {
             Box::pin(async {
                 Ok(vec![
                     Tier {
-                        selectable: true,
+                        availability: OfferVisibility::Available,
                         ..legacy()
                     },
                     Tier {
-                        selectable: false,
+                        availability: OfferVisibility::Hidden,
                         code: TierCode::parse("hidden").unwrap(),
                         ..stored()
                     },

@@ -220,7 +220,7 @@ impl UpdateDeploymentCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::billing::{Hosting, Money};
+    use crate::billing::{Hosting, Money, OfferVisibility};
     use std::collections::BTreeSet;
     use uuid::Uuid;
 
@@ -457,7 +457,7 @@ mod tests {
             features: BTreeSet::new(),
             engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
             hostings: vec![Hosting::Shared],
-            selectable: true,
+            availability: OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
             limits: crate::billing::TierLimits::default(),

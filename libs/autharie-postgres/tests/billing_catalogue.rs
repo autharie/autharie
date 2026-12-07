@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use autharie_domain::{
     CoreError,
-    billing::{BillingUnit, Hosting, Money, Tier, TierCode, TierLimits, ports::TierRepository},
+    billing::{
+        BillingUnit, Hosting, Money, OfferVisibility, Tier, TierCode, TierLimits,
+        ports::TierRepository,
+    },
     deployments::DeploymentKind,
     offers::Offer,
     organisation::features::IamFeature,
@@ -80,7 +83,7 @@ async fn the_seed_lists_the_five_legacy_tiers_with_every_feature() {
             tier.code
         );
         assert_eq!(tier.hostings, Hosting::ALL, "{}", tier.code);
-        assert!(!tier.selectable, "{}", tier.code);
+        assert!(!tier.is_selectable(), "{}", tier.code);
         assert!(!tier.is_billable(), "{}", tier.code);
     }
 }
@@ -186,9 +189,9 @@ async fn a_selectable_paid_tier_is_read_back_whole() {
             sqlx::query(
                 "INSERT INTO billing_tiers \
                  (code, name, monthly_price_minor, offer, features, engines, hostings, \
-                  selectable) \
+                  availability) \
                  VALUES ('standard-2026', 'Standard', 4900, 'standard', '{mfa,branding}', \
-                         '{ferriskey}', '{shared,self_hosted}', true)",
+                         '{ferriskey}', '{shared,self_hosted}', 'available')",
             )
             .execute(&mut ***guard)
             .await
@@ -212,7 +215,7 @@ async fn a_selectable_paid_tier_is_read_back_whole() {
             features: BTreeSet::from([IamFeature::Mfa, IamFeature::Branding]),
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared, Hosting::SelfHosted],
-            selectable: true,
+            availability: OfferVisibility::Available,
             description: None,
             unit: BillingUnit::PerDeploymentMonth,
             limits: TierLimits::default(),

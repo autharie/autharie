@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE billing_tiers\n            SET name = $2, monthly_price_minor = $3, availability = $4, description = $5,\n                limits = $6, provider_product_id = $7, provider_price_id = $8,\n                updated_at = now()\n            WHERE code = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a7332fb5271476eda5f39bc20f3d59f3fd670128d473d2eda672d66287d08dab"
+}

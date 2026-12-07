@@ -325,8 +325,8 @@ impl Installation {
             sqlx::query(
                 "INSERT INTO billing_tiers \
                  (code, name, monthly_price_minor, offer, features, engines, hostings, \
-                  selectable) \
-                 VALUES ($1, $1, $2, $3, '{mfa}', '{ferriskey}', '{shared}', false)",
+                  availability) \
+                 VALUES ($1, $1, $2, $3, '{mfa}', '{ferriskey}', '{shared}', 'hidden')",
             )
             .bind(self.tier(paid))
             .bind(price)

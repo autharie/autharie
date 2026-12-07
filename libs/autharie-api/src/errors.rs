@@ -418,6 +418,7 @@ impl From<CoreError> for ApiError {
             },
             CoreError::Billing(
                 BillingError::TierNotFound { .. }
+                | BillingError::OfferNotFound { .. }
                 | BillingError::NoBillingAccount
                 | BillingError::StatementNotFound { .. },
             ) => ApiError::NotFound {
@@ -448,9 +449,25 @@ impl From<CoreError> for ApiError {
             ) => ApiError::Conflict {
                 reason: value.to_string(),
             },
-            CoreError::Billing(BillingError::InvalidEventSignature) => ApiError::BadRequest {
+            CoreError::Billing(
+                BillingError::OfferCodeTaken { .. }
+                | BillingError::OfferInUse { .. }
+                | BillingError::OfferIsLegacy { .. },
+            ) => ApiError::Conflict {
                 reason: value.to_string(),
             },
+            CoreError::Billing(
+                BillingError::InvalidEventSignature | BillingError::InvalidOffer { .. },
+            ) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::Billing(BillingError::CatalogueUnavailable { .. }) => {
+                tracing::error!(error = %value, "the payment catalogue failed");
+
+                ApiError::BadGateway {
+                    reason: "the payment provider did not answer as expected".to_string(),
+                }
+            }
             CoreError::Billing(BillingError::Provider { .. }) => {
                 tracing::error!(error = %value, "the payment provider failed");
 
@@ -1375,6 +1392,44 @@ mod tests {
                 StatusCode::CONFLICT,
             ),
             (BillingError::InvalidEventSignature, StatusCode::BAD_REQUEST),
+            (
+                BillingError::OfferNotFound {
+                    code: "pro".to_string(),
+                },
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                BillingError::OfferCodeTaken {
+                    code: "pro".to_string(),
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
+                BillingError::OfferInUse {
+                    code: "pro".to_string(),
+                    subscriptions: 3,
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
+                BillingError::OfferIsLegacy {
+                    code: "legacy-free".to_string(),
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
+                BillingError::InvalidOffer {
+                    field: "name",
+                    reason: "must be 1 to 100 characters",
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                BillingError::CatalogueUnavailable {
+                    message: "boom".to_string(),
+                },
+                StatusCode::BAD_GATEWAY,
+            ),
             (
                 BillingError::Provider {
                     reason: "card_declined".to_string(),
