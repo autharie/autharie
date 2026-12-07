@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE support_outbox\n            SET attempts = $2,\n                next_attempt_at = $3,\n                last_error = $4,\n                state = CASE WHEN $5 THEN 'failed' ELSE 'pending' END\n            WHERE id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Timestamptz",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6ae6d2509da821f253e713650c7fcba1e4fb081aa1fecdffecb5f7fc65cec5cb"
+}

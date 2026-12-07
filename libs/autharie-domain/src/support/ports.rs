@@ -8,8 +8,8 @@ use crate::{
     deployments::DeploymentId,
     organisation::OrganisationId,
     support::{
-        MessageBody, MessageId, SupportEvent, Ticket, TicketId, TicketMessage, TicketPage,
-        TicketReference, TicketStatus, TicketThread,
+        MessageBody, MessageId, OutboxEntry, OutboxId, SupportEvent, Ticket, TicketId,
+        TicketMessage, TicketPage, TicketReference, TicketStatus, TicketThread,
         commands::{CreateTicketCommand, ListTicketsCommand},
     },
 };
@@ -69,6 +69,28 @@ pub trait SupportRepository: Send + Sync {
         organisation_id: OrganisationId,
         command: &ListTicketsCommand,
     ) -> impl Future<Output = Result<TicketPage, CoreError>> + Send;
+
+    fn claim_due_events(
+        &self,
+        now: DateTime<Utc>,
+        limit: usize,
+        lease_until: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Vec<OutboxEntry>, CoreError>> + Send;
+
+    fn mark_sent(
+        &self,
+        id: OutboxId,
+        at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn mark_failed(
+        &self,
+        id: OutboxId,
+        attempts: i32,
+        next_attempt_at: DateTime<Utc>,
+        error: &str,
+        give_up: bool,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
 pub trait SupportService: Send + Sync {
@@ -114,4 +136,22 @@ pub trait SupportService: Send + Sync {
         organisation_id: OrganisationId,
         id: TicketId,
     ) -> impl Future<Output = Result<Ticket, CoreError>> + Send;
+
+    fn claim_due_events(
+        &self,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Vec<OutboxEntry>, CoreError>> + Send;
+
+    fn mark_event_sent(
+        &self,
+        id: OutboxId,
+        at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn mark_event_failed(
+        &self,
+        entry: &OutboxEntry,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }

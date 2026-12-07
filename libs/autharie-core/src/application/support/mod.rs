@@ -3,13 +3,15 @@ use autharie_domain::{
     CoreError,
     organisation::OrganisationId,
     support::{
-        MessageBody, Ticket, TicketId, TicketMessage, TicketPage, TicketThread,
+        MessageBody, OutboxEntry, OutboxId, Ticket, TicketId, TicketMessage, TicketPage,
+        TicketThread,
         commands::{CreateTicketCommand, ListTicketsCommand},
         ports::SupportService,
         service::SupportServiceImpl,
     },
 };
 use autharie_macros::transactional;
+use chrono::{DateTime, Utc};
 
 use crate::{AutharieService, infrastructure::role::permissions_in, policy::AuthariePolicy};
 
@@ -108,6 +110,44 @@ impl SupportService for AutharieService {
             user_repository,
         )
         .reopen(identity, organisation_id, id)
+        .await
+    }
+
+    #[transactional(support, user)]
+    async fn claim_due_events(&self, now: DateTime<Utc>) -> Result<Vec<OutboxEntry>, CoreError> {
+        SupportServiceImpl::new(
+            support_repository,
+            AuthariePolicy::new(permissions_in(&tx)),
+            user_repository,
+        )
+        .claim_due_events(now)
+        .await
+    }
+
+    #[transactional(support, user)]
+    async fn mark_event_sent(&self, id: OutboxId, at: DateTime<Utc>) -> Result<(), CoreError> {
+        SupportServiceImpl::new(
+            support_repository,
+            AuthariePolicy::new(permissions_in(&tx)),
+            user_repository,
+        )
+        .mark_event_sent(id, at)
+        .await
+    }
+
+    #[transactional(support, user)]
+    async fn mark_event_failed(
+        &self,
+        entry: &OutboxEntry,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        SupportServiceImpl::new(
+            support_repository,
+            AuthariePolicy::new(permissions_in(&tx)),
+            user_repository,
+        )
+        .mark_event_failed(entry, error, now)
         .await
     }
 }

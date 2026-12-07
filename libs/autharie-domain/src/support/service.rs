@@ -1,14 +1,17 @@
 use autharie_auth::Identity;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use crate::{
     CoreError, generate_uuid_v7,
     organisation::OrganisationId,
     support::{
-        AuthorKind, EventKind, MessageBody, MessageId, OutboxId, Requester, Scope, SupportError,
-        SupportEvent, Ticket, TicketId, TicketMessage, TicketPage, TicketStatus, TicketThread,
+        AuthorKind, CLAIM_BATCH, EventKind, LEASE_MINUTES, MessageBody, MessageId, OutboxEntry,
+        OutboxId, Requester, Scope, SupportError, SupportEvent, Ticket, TicketId, TicketMessage,
+        TicketPage, TicketStatus, TicketThread,
         commands::{CreateTicketCommand, ListTicketsCommand},
+        gives_up,
         ports::{SupportPolicy, SupportRepository, SupportService},
+        retry_delay, short_error,
     },
     user::{User, ports::UserRepository},
 };
@@ -241,6 +244,37 @@ where
 
         Ok(ticket)
     }
+
+    async fn claim_due_events(&self, now: DateTime<Utc>) -> Result<Vec<OutboxEntry>, CoreError> {
+        let lease_until = now + chrono::Duration::minutes(LEASE_MINUTES);
+
+        self.tickets
+            .claim_due_events(now, CLAIM_BATCH, lease_until)
+            .await
+    }
+
+    async fn mark_event_sent(&self, id: OutboxId, at: DateTime<Utc>) -> Result<(), CoreError> {
+        self.tickets.mark_sent(id, at).await
+    }
+
+    async fn mark_event_failed(
+        &self,
+        entry: &OutboxEntry,
+        error: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        let attempts = entry.attempts.saturating_add(1);
+
+        self.tickets
+            .mark_failed(
+                entry.id,
+                attempts,
+                now + retry_delay(attempts),
+                &short_error(error),
+                gives_up(attempts),
+            )
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +299,7 @@ mod tests {
         outbox: Vec<(TicketId, EventKind, Value)>,
         issued: u32,
         unowned: Vec<DeploymentId>,
+        failures: Vec<(OutboxId, i32, DateTime<Utc>, String, bool)>,
     }
 
     #[derive(Clone, Default)]
@@ -388,6 +423,37 @@ mod tests {
                 tickets,
                 next_cursor: None,
             })
+        }
+
+        async fn claim_due_events(
+            &self,
+            _now: DateTime<Utc>,
+            _limit: usize,
+            _lease_until: DateTime<Utc>,
+        ) -> Result<Vec<OutboxEntry>, CoreError> {
+            Ok(Vec::new())
+        }
+
+        async fn mark_sent(&self, _id: OutboxId, _at: DateTime<Utc>) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        async fn mark_failed(
+            &self,
+            id: OutboxId,
+            attempts: i32,
+            next_attempt_at: DateTime<Utc>,
+            error: &str,
+            give_up: bool,
+        ) -> Result<(), CoreError> {
+            self.0.lock().unwrap().failures.push((
+                id,
+                attempts,
+                next_attempt_at,
+                error.to_string(),
+                give_up,
+            ));
+            Ok(())
         }
     }
 
@@ -739,5 +805,36 @@ mod tests {
                 EventKind::StatusChanged
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_delivery_counts_the_attempt_and_backs_off() {
+        let (service, world) = service(true);
+        let now = Utc::now();
+        let entry = OutboxEntry {
+            id: OutboxId(Uuid::from_u128(9)),
+            kind: EventKind::TicketCreated,
+            payload: Value::Null,
+            attempts: 2,
+        };
+
+        service
+            .mark_event_failed(&entry, &"x".repeat(900), now)
+            .await
+            .unwrap();
+        let last = OutboxEntry {
+            attempts: 7,
+            ..entry
+        };
+        service.mark_event_failed(&last, "boom", now).await.unwrap();
+
+        let failures = &world.0.lock().unwrap().failures;
+        let (_, attempts, next, error, give_up) = &failures[0];
+        assert_eq!((*attempts, *give_up), (3, false));
+        assert_eq!(*next, now + chrono::Duration::minutes(30));
+        assert_eq!(error.chars().count(), 500);
+        let (_, attempts, next, _, give_up) = &failures[1];
+        assert_eq!((*attempts, *give_up), (8, true));
+        assert_eq!(*next, now + chrono::Duration::hours(12));
     }
 }
