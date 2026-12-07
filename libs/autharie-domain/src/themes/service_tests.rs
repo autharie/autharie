@@ -299,6 +299,7 @@ fn subscription_opening(features: &[IamFeature]) -> Subscription {
             monthly_price: Money::from_minor(4900),
             offer: Offer::Standard,
             features: features.iter().copied().collect::<BTreeSet<_>>(),
+            provider_price: None,
         },
         Utc::now(),
     )

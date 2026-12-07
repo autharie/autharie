@@ -147,6 +147,7 @@ mod tests {
             monthly_price: Money::from_minor(price),
             offer: Offer::Standard,
             features: BTreeSet::new(),
+            provider_price: None,
         }
     }
 
@@ -167,6 +168,7 @@ mod tests {
             terms: terms(price),
             starts_at,
             ends_at,
+            provider_item: None,
         })
         .unwrap()
     }
@@ -585,6 +587,7 @@ mod tests {
                     ends_at: draw
                         .length
                         .map(|length| starts_at + Duration::seconds(length)),
+                    provider_item: None,
                 })
                 .unwrap()
             })

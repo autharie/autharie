@@ -171,6 +171,7 @@ impl OneSubscription {
             monthly_price: Money::ZERO,
             offer: Offer::Free,
             features: features.into_iter().collect(),
+            provider_price: None,
         };
 
         Self(Subscription::open(

@@ -10,6 +10,7 @@ pub mod money;
 pub mod offers_admin;
 pub mod period;
 pub mod ports;
+pub mod provider_subscription;
 pub mod rating;
 pub mod sending;
 pub mod statement;
@@ -30,6 +31,10 @@ pub use events::{ProviderEvent, ProviderEventId, ProviderEventKind, ProviderPaym
 pub use money::Money;
 pub use offers_admin::{NewOffer, OfferChanges, OfferOverview};
 pub use period::BillingPeriod;
+pub use provider_subscription::{
+    ItemRef, NoSubscriptions, PaymentSubscriptions, ProviderSubscriptionId,
+    ProviderSubscriptionItemId,
+};
 pub use rating::{FirstInvoice, estimate, first_invoice, rate};
 pub use statement::{
     ProviderInvoice, ProviderInvoiceId, Statement, StatementId, StatementLine, StatementParts,
@@ -145,6 +150,9 @@ pub enum BillingError {
 
     #[error("payment provider failure: {reason}")]
     Provider { reason: String },
+
+    #[error("the payment was refused: {reason}")]
+    PaymentRefused { reason: String },
 
     #[error("billing is not configured")]
     NotConfigured,
