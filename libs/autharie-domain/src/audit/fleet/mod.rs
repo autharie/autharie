@@ -118,6 +118,10 @@ pub enum FleetAuditAction {
     AnnouncementUpdated,
     #[serde(rename = "announcement.published")]
     AnnouncementPublished,
+    #[serde(rename = "announcement.scheduled")]
+    AnnouncementScheduled,
+    #[serde(rename = "announcement.unpublished")]
+    AnnouncementUnpublished,
     #[serde(rename = "announcement.deleted")]
     AnnouncementDeleted,
 }
@@ -128,7 +132,7 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneDrained,
         Self::DataPlaneDisabled,
@@ -141,6 +145,8 @@ impl FleetAuditAction {
         Self::AnnouncementCreated,
         Self::AnnouncementUpdated,
         Self::AnnouncementPublished,
+        Self::AnnouncementScheduled,
+        Self::AnnouncementUnpublished,
         Self::AnnouncementDeleted,
     ];
 }
@@ -160,6 +166,8 @@ impl fmt::Display for FleetAuditAction {
             Self::AnnouncementCreated => "announcement.created",
             Self::AnnouncementUpdated => "announcement.updated",
             Self::AnnouncementPublished => "announcement.published",
+            Self::AnnouncementScheduled => "announcement.scheduled",
+            Self::AnnouncementUnpublished => "announcement.unpublished",
             Self::AnnouncementDeleted => "announcement.deleted",
         };
 
@@ -184,6 +192,8 @@ impl FromStr for FleetAuditAction {
             "announcement.created" => Ok(Self::AnnouncementCreated),
             "announcement.updated" => Ok(Self::AnnouncementUpdated),
             "announcement.published" => Ok(Self::AnnouncementPublished),
+            "announcement.scheduled" => Ok(Self::AnnouncementScheduled),
+            "announcement.unpublished" => Ok(Self::AnnouncementUnpublished),
             "announcement.deleted" => Ok(Self::AnnouncementDeleted),
             other => Err(CoreError::InternalError(format!(
                 "unknown fleet audit action '{other}'"

@@ -2,7 +2,7 @@ use autharie_auth::Identity;
 use autharie_domain::{
     CoreError,
     announcements::{
-        Announcement, AnnouncementId, AnnouncementPage,
+        AnnouncementId, AnnouncementPage, ReportedAnnouncement, UnreadAnnouncements,
         commands::{
             CreateAnnouncementCommand, ListAnnouncementsCommand, UpdateAnnouncementCommand,
         },
@@ -11,6 +11,7 @@ use autharie_domain::{
     },
 };
 use autharie_macros::transactional;
+use chrono::{DateTime, Utc};
 
 use crate::{AutharieService, policy::PlatformRightsPolicy};
 
@@ -32,14 +33,17 @@ impl AnnouncementService for AutharieService {
     }
 
     #[transactional(announcement, user, fleet_audit)]
-    async fn count_unread_announcements(&self, identity: Identity) -> Result<u64, CoreError> {
+    async fn unread_announcements(
+        &self,
+        identity: Identity,
+    ) -> Result<UnreadAnnouncements, CoreError> {
         AnnouncementServiceImpl::new(
             announcement_repository,
             PlatformRightsPolicy::new(),
             user_repository,
             fleet_audit_repository,
         )
-        .count_unread_announcements(identity)
+        .unread_announcements(identity)
         .await
     }
 
@@ -56,11 +60,43 @@ impl AnnouncementService for AutharieService {
     }
 
     #[transactional(announcement, user, fleet_audit)]
+    async fn mark_announcement_seen(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+    ) -> Result<(), CoreError> {
+        AnnouncementServiceImpl::new(
+            announcement_repository,
+            PlatformRightsPolicy::new(),
+            user_repository,
+            fleet_audit_repository,
+        )
+        .mark_announcement_seen(identity, id)
+        .await
+    }
+
+    #[transactional(announcement, user, fleet_audit)]
+    async fn record_announcement_click(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+    ) -> Result<(), CoreError> {
+        AnnouncementServiceImpl::new(
+            announcement_repository,
+            PlatformRightsPolicy::new(),
+            user_repository,
+            fleet_audit_repository,
+        )
+        .record_announcement_click(identity, id)
+        .await
+    }
+
+    #[transactional(announcement, user, fleet_audit)]
     async fn list_all_announcements(
         &self,
         identity: Identity,
         command: ListAnnouncementsCommand,
-    ) -> Result<AnnouncementPage, CoreError> {
+    ) -> Result<AnnouncementPage<ReportedAnnouncement>, CoreError> {
         AnnouncementServiceImpl::new(
             announcement_repository,
             PlatformRightsPolicy::new(),
@@ -76,7 +112,7 @@ impl AnnouncementService for AutharieService {
         &self,
         identity: Identity,
         command: CreateAnnouncementCommand,
-    ) -> Result<Announcement, CoreError> {
+    ) -> Result<ReportedAnnouncement, CoreError> {
         AnnouncementServiceImpl::new(
             announcement_repository,
             PlatformRightsPolicy::new(),
@@ -93,7 +129,7 @@ impl AnnouncementService for AutharieService {
         identity: Identity,
         id: AnnouncementId,
         command: UpdateAnnouncementCommand,
-    ) -> Result<Announcement, CoreError> {
+    ) -> Result<ReportedAnnouncement, CoreError> {
         AnnouncementServiceImpl::new(
             announcement_repository,
             PlatformRightsPolicy::new(),
@@ -109,14 +145,31 @@ impl AnnouncementService for AutharieService {
         &self,
         identity: Identity,
         id: AnnouncementId,
-    ) -> Result<Announcement, CoreError> {
+        at: Option<DateTime<Utc>>,
+    ) -> Result<ReportedAnnouncement, CoreError> {
         AnnouncementServiceImpl::new(
             announcement_repository,
             PlatformRightsPolicy::new(),
             user_repository,
             fleet_audit_repository,
         )
-        .publish_announcement(identity, id)
+        .publish_announcement(identity, id, at)
+        .await
+    }
+
+    #[transactional(announcement, user, fleet_audit)]
+    async fn unpublish_announcement(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+    ) -> Result<ReportedAnnouncement, CoreError> {
+        AnnouncementServiceImpl::new(
+            announcement_repository,
+            PlatformRightsPolicy::new(),
+            user_repository,
+            fleet_audit_repository,
+        )
+        .unpublish_announcement(identity, id)
         .await
     }
 
