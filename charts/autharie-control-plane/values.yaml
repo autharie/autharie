@@ -72,6 +72,24 @@ database:
   existingSecret: ""
   existingSecretPasswordKey: password
 
+# Paid offers. Off unless enabled: the control plane then answers that billing
+# is not enabled and never calls the payment provider.
+#
+# `existingSecret` names a Secret you create yourself, holding the provider's
+# restricted secret key and the signing secret of its webhook endpoint. The
+# endpoint is `https://<api host>/billing/provider-events`, with snapshot
+# payloads and the events setup_intent.succeeded, invoice.finalized,
+# invoice.paid, invoice.payment_failed and invoice.marked_uncollectible.
+billing:
+  enabled: false
+  # First month invoiced, as YYYY-MM.
+  firstPeriod: ""
+  # Where a customer lands after adding a card.
+  returnUrl: ""
+  existingSecret: ""
+  existingSecretSecretKeyKey: secret-key
+  existingSecretWebhookSecretKey: webhook-secret
+
 postgresql:
   enabled: true
   instances: 1
