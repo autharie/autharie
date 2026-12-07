@@ -86,6 +86,7 @@ fn runtime(api_base: String) -> BillingRuntime {
         .expect("a provider"),
         first_period: BillingPeriod::new(2031, 1).expect("a period"),
         return_url: "https://console.test/billing".to_string(),
+        vat_rate_bp: 2_000,
     }
 }
 

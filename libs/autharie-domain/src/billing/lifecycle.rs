@@ -507,6 +507,8 @@ mod tests {
             code: TierCode::parse(code).expect("a tier code"),
             name: code.to_string(),
             monthly_price: Money::from_minor(price),
+            entered_price: Money::from_minor(price),
+            vat_rate_bp: 0,
             offer: Offer::Standard,
             features: BTreeSet::from([IamFeature::Mfa]),
             engines: vec![DeploymentKind::Ferriskey],

@@ -356,6 +356,16 @@ pub struct BillingArgs {
         long_help = "Where the Stripe API answers"
     )]
     pub stripe_api_base: String,
+
+    #[arg(
+        long = "billing-vat-percent",
+        env = "BILLING_VAT_PERCENT",
+        name = "BILLING_VAT_PERCENT",
+        default_value_t = 20,
+        value_parser = clap::value_parser!(u32).range(0..=100),
+        long_help = "The VAT rate, in percent, added to an offer whose price is entered excluding tax"
+    )]
+    pub vat_percent: u32,
 }
 
 impl Default for BillingArgs {
@@ -367,6 +377,7 @@ impl Default for BillingArgs {
             stripe_secret_key: None,
             stripe_webhook_secret: None,
             stripe_api_base: "https://api.stripe.com".to_string(),
+            vat_percent: 20,
         }
     }
 }
@@ -380,6 +391,7 @@ impl fmt::Debug for BillingArgs {
             .field("stripe_secret_key", &format_args!("[redacted]"))
             .field("stripe_webhook_secret", &format_args!("[redacted]"))
             .field("stripe_api_base", &self.stripe_api_base)
+            .field("vat_percent", &self.vat_percent)
             .finish()
     }
 }

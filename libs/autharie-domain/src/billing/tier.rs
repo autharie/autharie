@@ -171,6 +171,7 @@ pub struct TierLimits {
 pub struct Tier {
     pub code: TierCode,
     pub name: String,
+    /// The monthly price, tax included: what is charged.
     pub monthly_price: Money,
     pub offer: Offer,
     pub features: BTreeSet<IamFeature>,
@@ -179,6 +180,10 @@ pub struct Tier {
     pub availability: OfferVisibility,
     pub description: Option<String>,
     pub unit: BillingUnit,
+    /// The monthly price excluding tax, as the operator entered it.
+    pub entered_price: Money,
+    /// The VAT rate of this offer, in basis points (2000 is 20 %).
+    pub vat_rate_bp: u32,
     pub limits: TierLimits,
     pub legacy: bool,
     #[serde(skip)]
@@ -237,13 +242,15 @@ mod tests {
             code: TierCode::parse("standard-2026").unwrap(),
             name: "Standard".to_string(),
             monthly_price: Money::from_minor(4900),
+            entered_price: Money::from_minor(4900),
+            vat_rate_bp: 0,
             offer: Offer::Standard,
             features: BTreeSet::from([IamFeature::Mfa, IamFeature::Branding]),
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared, Hosting::SelfHosted],
             availability: OfferVisibility::Available,
             description: None,
-            unit: BillingUnit::PerDeploymentMonth,
+            unit: crate::billing::BillingUnit::PerDeploymentMonth,
             limits: TierLimits::default(),
             legacy: false,
             catalogue: None,

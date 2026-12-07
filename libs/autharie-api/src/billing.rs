@@ -8,6 +8,8 @@ pub struct BillingRuntime {
     pub provider: StripePaymentProvider,
     pub first_period: BillingPeriod,
     pub return_url: String,
+    /// The VAT rate added to a price entered excluding tax, in basis points.
+    pub vat_rate_bp: u32,
 }
 
 fn misconfigured(reason: String) -> ApiError {
@@ -56,6 +58,7 @@ impl BillingRuntime {
             provider,
             first_period,
             return_url: return_url.to_string(),
+            vat_rate_bp: args.vat_percent * 100,
         }))
     }
 }

@@ -1248,3 +1248,49 @@ async fn a_line_of_an_offer_in_the_catalogue_points_at_its_product() {
     product.assert();
     item.assert();
 }
+
+/// @offer-pricing-A6
+#[tokio::test]
+async fn a_line_says_the_time_it_covers_in_the_unit_of_its_offer() {
+    let server = MockServer::start();
+    let statement = statement(vec![line(0xd1, 0x51, 4900)]);
+
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/invoices/search");
+        then.status(200).json_body(search_result(json!([])));
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/invoices");
+        then.status(200).json_body(json!({"id": "in_77"}));
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/products/search");
+        then.status(200).json_body(search_result(
+            json!([{"id": "prod_9", "metadata": {"unit": "per_deployment_hour"}}]),
+        ));
+    });
+    let item = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/invoiceitems")
+            .matches(|request| {
+                let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or_default())
+                    .into_owned();
+                body.contains("hours") && body.contains("price_data%5Btax_behavior%5D=inclusive")
+            });
+        then.status(200).json_body(json!({"id": "ii_1"}));
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/invoices/in_77/finalize");
+        then.status(200).json_body(json!({
+            "id": "in_77",
+            "hosted_invoice_url": "https://invoice.stripe.test/i/in_77"
+        }));
+    });
+
+    provider(&server)
+        .issue_invoice(&customer(), &statement)
+        .await
+        .unwrap();
+
+    item.assert();
+}

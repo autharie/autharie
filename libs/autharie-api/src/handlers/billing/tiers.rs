@@ -120,7 +120,7 @@ pub async fn list_tiers_handler(
 mod tests {
     use std::collections::BTreeSet;
 
-    use autharie_core::billing::{BillingUnit, Money, OfferVisibility, TierLimits};
+    use autharie_core::billing::{Money, OfferVisibility, TierLimits};
     use chrono::TimeZone;
     use serde_json::json;
 
@@ -131,9 +131,11 @@ mod tests {
             code: TierCode::parse("standard-2026").expect("a code"),
             name: "Standard".to_string(),
             monthly_price: Money::from_minor(4900),
+            entered_price: Money::from_minor(4900),
+            vat_rate_bp: 0,
             offer: Offer::Standard,
             description: None,
-            unit: BillingUnit::PerDeploymentMonth,
+            unit: autharie_core::billing::BillingUnit::PerDeploymentMonth,
             limits: TierLimits::default(),
             legacy: false,
             catalogue: None,

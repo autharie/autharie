@@ -18,6 +18,8 @@ fn offer(price: i64, description: Option<&str>) -> CatalogueOffer {
         name: "Pro".to_string(),
         description: description.map(str::to_string),
         price: Money::from_minor(price),
+        price_excluding_tax: Money::from_minor(price),
+        vat_rate_bp: 0,
         unit: BillingUnit::PerDeploymentMonth,
     }
 }
@@ -68,7 +70,10 @@ async fn creating_an_offer_posts_the_product_then_the_price_and_returns_both_ids
             .path("/v1/prices")
             .header("Authorization", format!("Bearer {SECRET_KEY}"))
             .header("Stripe-Version", STRIPE_API_VERSION)
-            .header("Idempotency-Key", "offer:pro:price:4900")
+            .header(
+                "Idempotency-Key",
+                "offer:pro:price:4900:4900:0:per_deployment_month",
+            )
             .x_www_form_urlencoded_tuple("product", "prod_1")
             .x_www_form_urlencoded_tuple("currency", "eur")
             .x_www_form_urlencoded_tuple("unit_amount", "4900")
@@ -121,9 +126,10 @@ async fn creating_twice_the_same_offer_sends_the_same_idempotency_keys() {
         then.status(200).json_body(json!({"id": "prod_1"}));
     });
     let price = server.mock(|when, then| {
-        when.method(POST)
-            .path("/v1/prices")
-            .header("Idempotency-Key", "offer:pro:price:4900");
+        when.method(POST).path("/v1/prices").header(
+            "Idempotency-Key",
+            "offer:pro:price:4900:4900:0:per_deployment_month",
+        );
         then.status(200).json_body(json!({"id": "price_1"}));
     });
     let provider = provider(&server);
@@ -146,7 +152,10 @@ async fn a_zero_price_is_mirrored_with_a_zero_amount() {
     let price = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/prices")
-            .header("Idempotency-Key", "offer:pro:price:0")
+            .header(
+                "Idempotency-Key",
+                "offer:pro:price:0:0:0:per_deployment_month",
+            )
             .x_www_form_urlencoded_tuple("unit_amount", "0");
         then.status(200).json_body(json!({"id": "price_0"}));
     });
@@ -264,7 +273,10 @@ async fn replacing_the_price_creates_the_new_one_before_deactivating_the_old_one
     let created = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/prices")
-            .header("Idempotency-Key", "offer:pro:price:price_1:5900")
+            .header(
+                "Idempotency-Key",
+                "offer:pro:price:price_1:5900:5900:0:per_deployment_month",
+            )
             .x_www_form_urlencoded_tuple("product", "prod_1")
             .x_www_form_urlencoded_tuple("currency", "eur")
             .x_www_form_urlencoded_tuple("unit_amount", "5900")
@@ -419,4 +431,77 @@ async fn a_failing_product_deactivation_is_an_error() {
     let error = provider(&server).archive_offer(&refs()).await.unwrap_err();
 
     provider_failure(error);
+}
+
+fn priced_on(unit: BillingUnit) -> CatalogueOffer {
+    CatalogueOffer {
+        unit,
+        ..offer(1000, None)
+    }
+}
+
+/// @offer-pricing-A6
+#[tokio::test]
+async fn the_price_is_monthly_including_tax_and_keeps_the_price_excluding_tax_beside_it() {
+    for (unit, label) in [
+        (BillingUnit::PerDeploymentHour, "hour"),
+        (BillingUnit::PerDeploymentDay, "day"),
+        (BillingUnit::PerDeploymentWeek, "week"),
+    ] {
+        let server = MockServer::start();
+        let product = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/products")
+                .x_www_form_urlencoded_tuple("unit_label", label)
+                .x_www_form_urlencoded_tuple("metadata[unit]", unit.as_str());
+            then.status(200).json_body(json!({"id": "prod_1"}));
+        });
+        let price = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/prices")
+                .x_www_form_urlencoded_tuple("tax_behavior", "inclusive")
+                .x_www_form_urlencoded_tuple("metadata[unit]", unit.as_str())
+                .x_www_form_urlencoded_tuple("recurring[interval]", "month");
+            then.status(200).json_body(json!({"id": "price_1"}));
+        });
+
+        provider(&server)
+            .create_offer(&priced_on(unit))
+            .await
+            .unwrap();
+
+        product.assert();
+        price.assert();
+    }
+}
+
+/// @offer-pricing-A6
+#[tokio::test]
+async fn the_provider_shows_the_price_the_customer_pays_with_the_tax_apart() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/products");
+        then.status(200).json_body(json!({"id": "prod_1"}));
+    });
+    let price = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/prices")
+            .x_www_form_urlencoded_tuple("unit_amount", "12000")
+            .x_www_form_urlencoded_tuple("tax_behavior", "inclusive")
+            .x_www_form_urlencoded_tuple("metadata[price_excluding_tax]", "10000")
+            .x_www_form_urlencoded_tuple("metadata[vat_rate_bp]", "2000");
+        then.status(200).json_body(json!({"id": "price_1"}));
+    });
+
+    provider(&server)
+        .create_offer(&CatalogueOffer {
+            price: Money::from_minor(12_000),
+            price_excluding_tax: Money::from_minor(10_000),
+            vat_rate_bp: 2_000,
+            ..offer(12_000, None)
+        })
+        .await
+        .unwrap();
+
+    price.assert();
 }

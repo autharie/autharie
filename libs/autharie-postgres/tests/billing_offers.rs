@@ -129,6 +129,7 @@ fn new_offer() -> NewOffer {
         name: "Editor offer".to_string(),
         description: Some("From the editor".to_string()),
         price: Money::from_minor(4900),
+        vat_rate_bp: 0,
         unit: BillingUnit::PerDeploymentMonth,
         limits: TierLimits {
             deployments: Some(1),

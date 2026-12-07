@@ -52,17 +52,49 @@ pub struct CatalogueRefs {
     pub price: ProviderPriceId,
 }
 
+/// The unit of measure the offer is read in, by the console and by the payment
+/// provider: "2.17 hours" rather than "7 800 seconds". The price is a monthly price
+/// and the amount is always the time really spent, so the unit never changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BillingUnit {
+    PerDeploymentHour,
+    PerDeploymentDay,
+    PerDeploymentWeek,
     PerDeploymentMonth,
+}
+
+impl BillingUnit {
+    pub const ALL: [Self; 4] = [
+        Self::PerDeploymentHour,
+        Self::PerDeploymentDay,
+        Self::PerDeploymentWeek,
+        Self::PerDeploymentMonth,
+    ];
+
+    /// How long one unit lasts. A month lasts as long as the calendar month billed.
+    pub const fn seconds(self, month_seconds: i64) -> i64 {
+        match self {
+            Self::PerDeploymentHour => 3_600,
+            Self::PerDeploymentDay => 86_400,
+            Self::PerDeploymentWeek => 604_800,
+            Self::PerDeploymentMonth => month_seconds,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PerDeploymentHour => "per_deployment_hour",
+            Self::PerDeploymentDay => "per_deployment_day",
+            Self::PerDeploymentWeek => "per_deployment_week",
+            Self::PerDeploymentMonth => "per_deployment_month",
+        }
+    }
 }
 
 impl fmt::Display for BillingUnit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::PerDeploymentMonth => f.write_str("per_deployment_month"),
-        }
+        f.write_str(self.as_str())
     }
 }
 
@@ -70,12 +102,12 @@ impl FromStr for BillingUnit {
     type Err = BillingError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "per_deployment_month" => Ok(Self::PerDeploymentMonth),
-            _ => Err(BillingError::InvalidBillingUnit {
+        Self::ALL
+            .into_iter()
+            .find(|unit| unit.as_str() == s)
+            .ok_or_else(|| BillingError::InvalidBillingUnit {
                 value: s.to_string(),
-            }),
-        }
+            })
     }
 }
 
@@ -84,7 +116,12 @@ pub struct CatalogueOffer {
     pub code: TierCode,
     pub name: String,
     pub description: Option<String>,
+    /// The monthly price including tax: what the customer pays, and what the provider
+    /// shows.
     pub price: Money,
+    /// The same price excluding tax and the rate it comes from, kept with the price.
+    pub price_excluding_tax: Money,
+    pub vat_rate_bp: u32,
     pub unit: BillingUnit,
 }
 

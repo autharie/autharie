@@ -35,6 +35,26 @@ impl Money {
         self.0 > 0
     }
 
+    /// `self` x `numerator` / `denominator`, rounded half away from zero.
+    pub fn scaled(self, numerator: i64, denominator: i64) -> Self {
+        if denominator <= 0 {
+            return Self::ZERO;
+        }
+
+        let product = i128::from(self.0) * i128::from(numerator.max(0));
+        let denominator = i128::from(denominator);
+        let magnitude = (2 * product.abs() + denominator) / (2 * denominator);
+        let rounded = if product < 0 { -magnitude } else { magnitude };
+
+        let bounded = rounded.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+        Self(i64::try_from(bounded).unwrap_or_default())
+    }
+
+    /// The price with `basis_points` of tax added (2000 is 20 %).
+    pub fn with_tax(self, basis_points: u32) -> Self {
+        self.scaled(10_000 + i64::from(basis_points), 10_000)
+    }
+
     pub fn prorate(self, covered_seconds: i64, period_seconds: i64) -> Self {
         if period_seconds <= 0 {
             return Self::ZERO;

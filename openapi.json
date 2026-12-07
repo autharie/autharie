@@ -18111,7 +18111,11 @@
       },
       "BillingUnit": {
         "type": "string",
+        "description": "The unit of measure the offer is read in, by the console and by the payment\nprovider: \"2.17 hours\" rather than \"7 800 seconds\". The price is a monthly price\nand the amount is always the time really spent, so the unit never changes it.",
         "enum": [
+          "per_deployment_hour",
+          "per_deployment_day",
+          "per_deployment_week",
           "per_deployment_month"
         ]
       },
@@ -18884,7 +18888,8 @@
           },
           "price_minor": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The monthly price excluding tax, in minor units."
           },
           "profile": {
             "oneOf": [
@@ -18904,9 +18909,18 @@
               },
               {
                 "$ref": "#/components/schemas/BillingUnit",
-                "description": "Defaults to `per_deployment_month`."
+                "description": "What the price is counted on. Defaults to `per_deployment_month`."
               }
             ]
+          },
+          "vat_rate_bp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The VAT rate in basis points (2000 is 20 %). Defaults to `BILLING_VAT_PERCENT`.",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -22287,6 +22301,9 @@
           "code",
           "name",
           "price_minor",
+          "vat_rate_bp",
+          "price_including_tax_minor",
+          "monthly_price_including_tax_minor",
           "currency",
           "unit",
           "limits",
@@ -22317,12 +22334,23 @@
           "limits": {
             "$ref": "#/components/schemas/TierLimits"
           },
+          "monthly_price_including_tax_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The same price over an average month, tax included, in minor units."
+          },
           "name": {
             "type": "string"
           },
+          "price_including_tax_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What is charged per `unit`, tax included, in minor units."
+          },
           "price_minor": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The monthly price excluding tax, in minor units."
           },
           "profile": {
             "$ref": "#/components/schemas/Offer"
@@ -22336,6 +22364,12 @@
           },
           "unit": {
             "$ref": "#/components/schemas/BillingUnit"
+          },
+          "vat_rate_bp": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The VAT rate of the offer, in basis points (2000 is 20 %).",
+            "minimum": 0
           }
         }
       },
@@ -25929,6 +25963,15 @@
               "null"
             ],
             "format": "int64"
+          },
+          "vat_rate_bp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The VAT rate in basis points. The price including tax is recomputed.",
+            "minimum": 0
           }
         },
         "additionalProperties": false

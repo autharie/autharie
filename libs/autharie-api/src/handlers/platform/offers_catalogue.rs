@@ -34,7 +34,14 @@ pub struct OfferView {
     pub code: String,
     pub name: String,
     pub description: Option<String>,
+    /// The monthly price excluding tax, in minor units.
     pub price_minor: i64,
+    /// The VAT rate of the offer, in basis points (2000 is 20 %).
+    pub vat_rate_bp: u32,
+    /// What is charged per `unit`, tax included, in minor units.
+    pub price_including_tax_minor: i64,
+    /// The same price over an average month, tax included, in minor units.
+    pub monthly_price_including_tax_minor: i64,
     #[schema(example = "EUR")]
     pub currency: &'static str,
     pub unit: BillingUnit,
@@ -52,7 +59,10 @@ impl OfferView {
             code: tier.code.to_string(),
             name: tier.name.clone(),
             description: tier.description.clone(),
-            price_minor: tier.monthly_price.minor(),
+            price_minor: tier.entered_price.minor(),
+            vat_rate_bp: tier.vat_rate_bp,
+            price_including_tax_minor: tier.monthly_price.minor(),
+            monthly_price_including_tax_minor: tier.monthly_price.minor(),
             currency: CURRENCY,
             unit: tier.unit,
             limits: tier.limits,
@@ -87,8 +97,11 @@ pub struct CreateOfferRequest {
     pub code: String,
     pub name: String,
     pub description: Option<String>,
+    /// The monthly price excluding tax, in minor units.
     pub price_minor: i64,
-    /// Defaults to `per_deployment_month`.
+    /// The VAT rate in basis points (2000 is 20 %). Defaults to `BILLING_VAT_PERCENT`.
+    pub vat_rate_bp: Option<u32>,
+    /// What the price is counted on. Defaults to `per_deployment_month`.
     pub unit: Option<BillingUnit>,
     /// Defaults to no limit on every kind.
     pub limits: Option<TierLimits>,
@@ -114,6 +127,8 @@ pub struct UpdateOfferRequest {
     #[schema(value_type = Option<String>, nullable)]
     pub description: Option<Option<String>>,
     pub price_minor: Option<i64>,
+    /// The VAT rate in basis points. The price including tax is recomputed.
+    pub vat_rate_bp: Option<u32>,
     /// Replaces every limit at once.
     pub limits: Option<TierLimits>,
     pub availability: Option<OfferVisibility>,
@@ -209,6 +224,7 @@ pub async fn create_offer_handler(
         name: request.name,
         description: request.description,
         price: Money::from_minor(request.price_minor),
+        vat_rate_bp: request.vat_rate_bp.unwrap_or(runtime.vat_rate_bp),
         unit: request.unit.unwrap_or(BillingUnit::PerDeploymentMonth),
         limits: request.limits.unwrap_or_default(),
         profile: request.profile.unwrap_or(Offer::Free),
@@ -260,6 +276,7 @@ pub async fn update_offer_handler(
         name: request.name,
         description: request.description,
         price: request.price_minor.map(Money::from_minor),
+        vat_rate_bp: request.vat_rate_bp,
         limits: request.limits,
         availability: request.availability,
     };

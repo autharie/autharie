@@ -453,6 +453,8 @@ mod tests {
             code: TierCode::parse("pro-2026").expect("a tier code"),
             name: "Pro".to_string(),
             monthly_price: Money::from_minor(4900),
+            entered_price: Money::from_minor(4900),
+            vat_rate_bp: 0,
             offer,
             features: BTreeSet::new(),
             engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],

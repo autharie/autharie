@@ -95,6 +95,7 @@ fn runtime(api_base: String, first_period: BillingPeriod) -> BillingRuntime {
         .expect("a provider"),
         first_period,
         return_url: "https://console.test/billing".to_string(),
+        vat_rate_bp: 2_000,
     }
 }
 
