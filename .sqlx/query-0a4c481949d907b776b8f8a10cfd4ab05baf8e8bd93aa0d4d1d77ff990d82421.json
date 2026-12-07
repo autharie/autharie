@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT a.id, a.title, a.category, a.important, a.points, a.action, a.audience,\n                   ARRAY(\n                       SELECT o.organisation_id\n                       FROM announcement_organisations o\n                       WHERE o.announcement_id = a.id\n                       ORDER BY o.organisation_id\n                   ) AS \"organisation_ids!\",\n                   a.published_at, a.expires_at, a.created_at, a.updated_at\n            FROM announcements a\n            JOIN users u ON u.id = $1\n            WHERE a.important\n              AND announcement_reaches(a, u.id, $2)\n              AND a.published_at > u.created_at\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM announcement_reads r\n                  WHERE r.announcement_id = a.id AND r.user_id = u.id\n              )\n            ORDER BY a.published_at DESC, a.id DESC\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "category",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "important",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "points",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "action",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "audience",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "organisation_ids!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 8,
+        "name": "published_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "0a4c481949d907b776b8f8a10cfd4ab05baf8e8bd93aa0d4d1d77ff990d82421"
+}

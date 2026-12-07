@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH reached AS (\n                SELECT a.id\n                FROM announcements a\n                WHERE a.id = $1 AND announcement_reaches(a, $2, $3)\n            ),\n            written AS (\n                INSERT INTO announcement_reads (announcement_id, user_id, seen_at)\n                SELECT id, $2, $3 FROM reached\n                ON CONFLICT DO NOTHING\n            )\n            SELECT count(*) AS \"reached!\" FROM reached\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reached!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6c988544cff1222f37219c11e985f3dda3b5dbb1e8a3a5988b7f0ff299fcbfaf"
+}

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT named.id AS \"id!\"\n            FROM unnest($1::uuid[]) AS named(id)\n            WHERE NOT EXISTS (\n                SELECT 1\n                FROM organisations o\n                WHERE o.id = named.id AND o.deleted_at IS NULL\n            )\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a8c89eaa9283ab2a68acb4c022a684def57e31ca9a729e248fec12bf9d1d249c"
+}

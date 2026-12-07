@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO announcement_organisations (announcement_id, organisation_id)\n            SELECT $1, organisation_id\n            FROM unnest($2::uuid[]) AS named(organisation_id)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5b883b5cedacb6979e20357f0a69a8cf0a6edb98a52749e35c3056af86713de3"
+}

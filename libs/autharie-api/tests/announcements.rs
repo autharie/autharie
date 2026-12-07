@@ -4,13 +4,15 @@ use autharie_api::{
     args::Args,
     handlers::{
         announcements::{
+            click::record_announcement_click_handler,
             list_announcements::list_announcements_handler,
-            mark_seen::mark_announcements_seen_handler, unread::count_unread_announcements_handler,
+            mark_seen::{mark_announcement_seen_handler, mark_announcements_seen_handler},
+            unread::unread_announcements_handler,
         },
         platform::announcements::{
             create_announcement_handler, delete_announcement_handler,
             list_platform_announcements_handler, publish_announcement_handler,
-            update_announcement_handler,
+            unpublish_announcement_handler, update_announcement_handler,
         },
     },
     state::AppState,
@@ -87,6 +89,19 @@ impl Person {
         Self { id, operator }
     }
 
+    async fn seed_member(pool: &PgPool, organisation: Uuid) -> Self {
+        let member = Self::seed(pool, false).await;
+        sqlx::query("INSERT INTO members (id, user_id, organisation_id) VALUES ($1, $2, $3)")
+            .bind(Uuid::new_v4())
+            .bind(member.id)
+            .bind(organisation)
+            .execute(pool)
+            .await
+            .expect("a membership");
+
+        member
+    }
+
     fn identity(&self) -> Identity {
         Identity::User(User {
             scopes: Vec::new(),
@@ -107,12 +122,15 @@ impl Person {
         Client(
             Router::new()
                 .typed_get(list_announcements_handler)
-                .typed_get(count_unread_announcements_handler)
+                .typed_get(unread_announcements_handler)
                 .typed_put(mark_announcements_seen_handler)
+                .typed_put(mark_announcement_seen_handler)
+                .typed_put(record_announcement_click_handler)
                 .typed_get(list_platform_announcements_handler)
                 .typed_post(create_announcement_handler)
                 .typed_patch(update_announcement_handler)
                 .typed_put(publish_announcement_handler)
+                .typed_delete(unpublish_announcement_handler)
                 .typed_delete(delete_announcement_handler)
                 .layer(Extension(self.identity()))
                 .with_state(AppState {
@@ -129,6 +147,36 @@ impl Person {
 }
 
 struct Client(Router);
+
+fn announcement(title: &str) -> Value {
+    json!({
+        "title": title,
+        "category": "new",
+        "points": [{ "icon": "rocket", "title": "A point", "text": "What changed." }],
+        "audience": { "kind": "everyone" },
+    })
+}
+
+fn with(mut body: Value, field: &str, value: Value) -> Value {
+    body[field] = value;
+    body
+}
+
+fn uri_of(announcement: &Value) -> String {
+    format!(
+        "/platform/announcements/{}",
+        announcement["id"].as_str().unwrap()
+    )
+}
+
+fn ids(listed: &Value) -> Vec<Value> {
+    listed["data"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|item| item["id"].clone())
+        .collect()
+}
 
 impl Client {
     async fn call(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -154,25 +202,21 @@ impl Client {
         )
     }
 
-    async fn create(&self, title: &str, body: &str) -> Value {
+    async fn create(&self, body: Value) -> Value {
         let (status, created) = self
-            .call(
-                Method::POST,
-                "/platform/announcements",
-                Some(json!({ "title": title, "body": body })),
-            )
+            .call(Method::POST, "/platform/announcements", Some(body))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
 
         created["data"].clone()
     }
 
-    async fn publish(&self, id: &Value) -> Value {
+    async fn publish(&self, announcement: &Value) -> Value {
         let (status, published) = self
             .call(
                 Method::PUT,
-                &format!("/platform/announcements/{}/status", id.as_str().unwrap()),
-                Some(json!({ "status": "published" })),
+                &format!("{}/publication", uri_of(announcement)),
+                Some(json!({})),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{published}");
@@ -180,18 +224,87 @@ impl Client {
         published["data"].clone()
     }
 
-    async fn unread(&self) -> u64 {
+    async fn live(&self, body: Value) -> Value {
+        let created = self.create(body).await;
+
+        self.publish(&created).await
+    }
+
+    async fn unread(&self) -> Value {
         let (status, unread) = self.call(Method::GET, "/announcements/unread", None).await;
         assert_eq!(status, StatusCode::OK, "{unread}");
 
-        unread["data"]["count"].as_u64().expect("a count")
+        unread["data"].clone()
+    }
+
+    async fn listed(&self) -> Vec<Value> {
+        let (status, listed) = self
+            .call(Method::GET, "/announcements?limit=50", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+
+        ids(&listed)
+    }
+
+    async fn staff_view(&self, announcement: &Value) -> Value {
+        let (status, listed) = self
+            .call(Method::GET, "/platform/announcements?limit=50", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+
+        listed["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == announcement["id"])
+            .cloned()
+            .unwrap_or(Value::Null)
     }
 }
 
-async fn forget(pool: &PgPool, announcements: &[&Value], people: &[&Person]) {
+async fn an_organisation(pool: &PgPool, owner: &Person) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO organisations \
+         (id, name, slug, owner_id, status, plan, max_instances, max_users, \
+          max_storage_gb, created_at, updated_at) \
+         VALUES ($1, 'announcements', $2, $3, 'active', 'free', 5, 5, 5, now(), now())",
+    )
+    .bind(id)
+    .bind(id.to_string())
+    .bind(owner.id)
+    .execute(pool)
+    .await
+    .expect("an organisation");
+
+    id
+}
+
+async fn stored(pool: &PgPool, statement: &str, announcement: &Value) {
+    sqlx::query(statement)
+        .bind(Uuid::parse_str(announcement["id"].as_str().unwrap()).unwrap())
+        .execute(pool)
+        .await
+        .expect("the row");
+}
+
+async fn forget(
+    pool: &PgPool,
+    announcements: &[&Value],
+    organisations: &[Uuid],
+    people: &[&Person],
+) {
     for announcement in announcements {
-        sqlx::query("DELETE FROM announcements WHERE id = $1")
-            .bind(Uuid::parse_str(announcement["id"].as_str().unwrap()).unwrap())
+        stored(
+            pool,
+            "DELETE FROM announcements WHERE id = $1",
+            announcement,
+        )
+        .await;
+    }
+    for organisation in organisations {
+        sqlx::query("DELETE FROM organisations WHERE id = $1")
+            .bind(organisation)
             .execute(pool)
             .await
             .expect("cleanup");
@@ -211,287 +324,489 @@ async fn forget(pool: &PgPool, announcements: &[&Value], people: &[&Person]) {
 }
 
 #[tokio::test]
-async fn a1_a_user_lists_the_published_and_never_a_draft() {
+async fn spec_ann2_1_an_announcement_for_an_organisation_reaches_only_its_members() {
     let Some(pool) = pool().await else {
         return;
     };
     let _serial = serial().await;
     let staff = Person::seed(&pool, true).await;
-    let user = Person::seed(&pool, false).await;
-    let (staff_api, user_api) = (staff.app(&pool).await, user.app(&pool).await);
-    let live = staff_api.create("a1 live", "visible").await;
-    let live = staff_api.publish(&live["id"]).await;
-    let hidden = staff_api.create("a1 hidden", "not yet").await;
-
-    let (status, listed) = user_api
-        .call(Method::GET, "/announcements?limit=50", None)
-        .await;
-    let (_, staff_listed) = staff_api
-        .call(Method::GET, "/platform/announcements?limit=50", None)
-        .await;
-    forget(&pool, &[&live, &hidden], &[&staff, &user]).await;
-
-    assert_eq!(status, StatusCode::OK, "{listed}");
-    let ids: Vec<_> = listed["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item["id"].clone())
-        .collect();
-    assert!(ids.contains(&live["id"]));
-    assert!(!ids.contains(&hidden["id"]));
-    assert!(
-        listed["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|item| item["status"] == "published")
+    let (a, b) = (
+        an_organisation(&pool, &staff).await,
+        an_organisation(&pool, &staff).await,
     );
-    let staff_ids: Vec<_> = staff_listed["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item["id"].clone())
-        .collect();
-    assert!(staff_ids.contains(&live["id"]) && staff_ids.contains(&hidden["id"]));
-}
+    let in_a = Person::seed_member(&pool, a).await;
+    let in_b = Person::seed_member(&pool, b).await;
+    let (staff_api, a_api, b_api) = (
+        staff.app(&pool).await,
+        in_a.app(&pool).await,
+        in_b.app(&pool).await,
+    );
 
-#[tokio::test]
-async fn a2_publishing_raises_unread_seen_clears_it_and_an_edit_keeps_it_clear() {
-    let Some(pool) = pool().await else {
-        return;
-    };
-    let _serial = serial().await;
-    let staff = Person::seed(&pool, true).await;
-    let user = Person::seed(&pool, false).await;
-    let (staff_api, user_api) = (staff.app(&pool).await, user.app(&pool).await);
-    let before = user_api.unread().await;
-
-    let draft = staff_api.create("a2", "news").await;
-    let while_draft = user_api.unread().await;
-    let live = staff_api.publish(&draft["id"]).await;
-    let after_publish = user_api.unread().await;
-
-    let (seen, _) = user_api
-        .call(Method::PUT, "/announcements/seen", None)
+    let for_a = staff_api
+        .live(with(
+            announcement("for a"),
+            "audience",
+            json!({ "kind": "organisations", "organisation_ids": [a] }),
+        ))
         .await;
-    let after_seen = user_api.unread().await;
-
-    let (edited, _) = staff_api
+    let (unknown, refused) = staff_api
         .call(
-            Method::PATCH,
-            &format!("/platform/announcements/{}", live["id"].as_str().unwrap()),
-            Some(json!({ "body": "news, corrected" })),
+            Method::POST,
+            "/platform/announcements",
+            Some(with(
+                announcement("for nobody"),
+                "audience",
+                json!({ "kind": "organisations", "organisation_ids": [Uuid::new_v4()] }),
+            )),
         )
         .await;
-    let after_edit = user_api.unread().await;
-    forget(&pool, &[&live], &[&staff, &user]).await;
+    let (seen_by_a, seen_by_b) = (a_api.listed().await, b_api.listed().await);
+    let (unread_a, unread_b) = (a_api.unread().await, b_api.unread().await);
+    let staff_view = staff_api.staff_view(&for_a).await;
+    forget(&pool, &[&for_a], &[a, b], &[&in_a, &in_b, &staff]).await;
 
-    assert_eq!(before, 0);
-    assert_eq!(while_draft, 0);
-    assert_eq!(after_publish, 1);
-    assert_eq!(seen, StatusCode::NO_CONTENT);
-    assert_eq!(after_seen, 0);
-    assert_eq!(edited, StatusCode::OK);
-    assert_eq!(after_edit, 0);
+    assert!(seen_by_a.contains(&for_a["id"]));
+    assert!(!seen_by_b.contains(&for_a["id"]));
+    assert_eq!(unread_a["count"], 1);
+    assert_eq!(unread_b["count"], 0);
+    assert_eq!(
+        staff_view["audience"],
+        json!({ "kind": "organisations", "organisation_ids": [a] })
+    );
+    assert_eq!(unknown, StatusCode::BAD_REQUEST);
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("audience.organisation_ids")
+    );
 }
 
 #[tokio::test]
-async fn a3_a_user_created_after_the_publication_has_nothing_unread() {
+async fn spec_ann2_2_and_3_a_scheduled_announcement_waits_for_its_date_and_an_expired_one_is_gone()
+{
     let Some(pool) = pool().await else {
         return;
     };
     let _serial = serial().await;
     let staff = Person::seed(&pool, true).await;
-    let staff_api = staff.app(&pool).await;
-    let live = staff_api.create("a3", "old news").await;
-    let live = staff_api.publish(&live["id"]).await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let user = Person::seed(&pool, false).await;
+    sqlx::query("UPDATE users SET created_at = now() - interval '1 day' WHERE id = $1")
+        .bind(user.id)
+        .execute(&pool)
+        .await
+        .expect("an older account");
+    let (staff_api, user_api) = (staff.app(&pool).await, user.app(&pool).await);
+    let draft = staff_api.create(announcement("later")).await;
+    let in_an_hour = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
 
-    let newcomer = Person::seed(&pool, false).await;
-    let unread = newcomer.app(&pool).await.unread().await;
-    forget(&pool, &[&live], &[&staff, &newcomer]).await;
+    let (status, scheduled) = staff_api
+        .call(
+            Method::PUT,
+            &format!("{}/publication", uri_of(&draft)),
+            Some(json!({ "at": in_an_hour })),
+        )
+        .await;
+    let while_scheduled = (user_api.listed().await, user_api.unread().await);
 
-    assert_eq!(unread, 0);
-}
-
-#[tokio::test]
-async fn a4_every_write_and_the_staff_list_refuse_a_caller_without_the_operator_role() {
-    let Some(pool) = pool().await else {
-        return;
-    };
-    let _serial = serial().await;
-    let staff = Person::seed(&pool, true).await;
-    let nobody = Person::seed(&pool, false).await;
-    let (staff_api, nobody_api) = (staff.app(&pool).await, nobody.app(&pool).await);
-    let existing = staff_api.create("a4", "body").await;
-    let uri = format!(
-        "/platform/announcements/{}",
-        existing["id"].as_str().unwrap()
+    stored(
+        &pool,
+        "UPDATE announcements SET published_at = now() - interval '1 second', \
+         expires_at = now() + interval '1 hour' WHERE id = $1",
+        &draft,
+    )
+    .await;
+    let once_due = (
+        user_api.listed().await,
+        user_api.unread().await,
+        staff_api.staff_view(&draft).await,
     );
 
-    let cases = [
-        (Method::GET, "/platform/announcements".to_string(), None),
-        (
-            Method::POST,
-            "/platform/announcements".to_string(),
-            Some(json!({ "title": "t", "body": "b" })),
-        ),
-        (Method::PATCH, uri.clone(), Some(json!({ "title": "x" }))),
-        (
-            Method::PUT,
-            format!("{uri}/status"),
-            Some(json!({ "status": "published" })),
-        ),
-        (Method::DELETE, uri.clone(), None),
-    ];
-    let mut statuses = Vec::new();
-    for (method, uri, body) in cases {
-        let (status, error) = nobody_api.call(method.clone(), &uri, body).await;
-        statuses.push((method, status, error["message"].to_string()));
-    }
+    stored(
+        &pool,
+        "UPDATE announcements SET published_at = now() - interval '2 hours', \
+         expires_at = now() - interval '1 second' WHERE id = $1",
+        &draft,
+    )
+    .await;
+    let once_ended = (
+        user_api.listed().await,
+        user_api.unread().await,
+        staff_api.staff_view(&draft).await,
+    );
+    forget(&pool, &[&draft], &[], &[&staff, &user]).await;
 
-    let (_, after) = staff_api.call(Method::GET, &uri, None).await;
-    let (_, listed) = staff_api
-        .call(Method::GET, "/platform/announcements?limit=50", None)
-        .await;
-    forget(&pool, &[&existing], &[&staff, &nobody]).await;
-
-    for (method, status, message) in statuses {
-        assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
-        assert!(message.contains("operate_fleet") || message.contains("view_estate"));
-    }
-    assert_eq!(after, Value::Null);
-    let item = listed["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == existing["id"])
-        .expect("still there");
-    assert_eq!(item["title"], "a4");
-    assert_eq!(item["status"], "draft");
+    assert_eq!(status, StatusCode::OK, "{scheduled}");
+    assert_eq!(scheduled["data"]["state"], "scheduled");
+    assert!(!while_scheduled.0.contains(&draft["id"]));
+    assert_eq!(while_scheduled.1["count"], 0);
+    assert!(once_due.0.contains(&draft["id"]));
+    assert_eq!(once_due.1["count"], 1);
+    assert_eq!(once_due.2["state"], "live");
+    assert!(!once_ended.0.contains(&draft["id"]));
+    assert_eq!(once_ended.1["count"], 0);
+    assert_eq!(once_ended.2["state"], "expired");
 }
 
 #[tokio::test]
-async fn a5_a_value_outside_its_bounds_answers_400_naming_the_field_and_stores_nothing() {
+async fn spec_ann2_5_a_read_survives_unpublishing_editing_and_republishing() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let reader = Person::seed(&pool, false).await;
+    let other = Person::seed(&pool, false).await;
+    let (staff_api, reader_api, other_api) = (
+        staff.app(&pool).await,
+        reader.app(&pool).await,
+        other.app(&pool).await,
+    );
+    let news = staff_api.live(announcement("news")).await;
+    let publication = format!("{}/publication", uri_of(&news));
+
+    let before = reader_api.unread().await;
+    let (seen, _) = reader_api
+        .call(Method::PUT, "/announcements/seen", None)
+        .await;
+    let (unpublished_status, unpublished) =
+        staff_api.call(Method::DELETE, &publication, None).await;
+    let while_unpublished = reader_api.listed().await;
+    staff_api
+        .call(
+            Method::PATCH,
+            &uri_of(&news),
+            Some(json!({ "title": "news, corrected" })),
+        )
+        .await;
+    let republished = staff_api.publish(&news).await;
+    let (reader_after, other_after) = (reader_api.unread().await, other_api.unread().await);
+    let listed_again = reader_api.listed().await;
+    forget(&pool, &[&news], &[], &[&staff, &reader, &other]).await;
+
+    assert_eq!(before["count"], 1);
+    assert_eq!(seen, StatusCode::NO_CONTENT);
+    assert_eq!(unpublished_status, StatusCode::OK, "{unpublished}");
+    assert_eq!(unpublished["data"]["state"], "draft");
+    assert_eq!(unpublished["data"]["published_at"], Value::Null);
+    assert!(!while_unpublished.contains(&news["id"]));
+    assert_eq!(republished["state"], "live");
+    assert_eq!(republished["title"], "news, corrected");
+    assert_eq!(republished["stats"]["views"], 1);
+    assert!(listed_again.contains(&news["id"]));
+    assert_eq!(reader_after["count"], 0);
+    assert_eq!(other_after["count"], 1);
+}
+
+#[tokio::test]
+async fn spec_ann2_6_an_important_announcement_is_handed_out_until_it_is_seen() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let reader = Person::seed(&pool, false).await;
+    let (staff_api, reader_api) = (staff.app(&pool).await, reader.app(&pool).await);
+    let ordinary = staff_api.live(announcement("ordinary")).await;
+    let important = staff_api
+        .live(with(
+            with(
+                announcement("maintenance tonight"),
+                "important",
+                json!(true),
+            ),
+            "category",
+            json!("maintenance"),
+        ))
+        .await;
+
+    let before = reader_api.unread().await;
+    let seen_uri = format!("/announcements/{}/seen", important["id"].as_str().unwrap());
+    let (first, _) = reader_api.call(Method::PUT, &seen_uri, None).await;
+    let (again, _) = reader_api.call(Method::PUT, &seen_uri, None).await;
+    let after = reader_api.unread().await;
+    forget(&pool, &[&ordinary, &important], &[], &[&staff, &reader]).await;
+
+    assert_eq!(before["count"], 2);
+    assert_eq!(before["important"]["id"], important["id"]);
+    assert_eq!(before["important"]["category"], "maintenance");
+    assert_eq!(before["important"]["important"], true);
+    assert_eq!([first, again], [StatusCode::NO_CONTENT; 2]);
+    assert_eq!(after["count"], 1);
+    assert_eq!(after["important"], Value::Null);
+}
+
+#[tokio::test]
+async fn spec_ann2_7_staff_sees_how_many_read_and_how_many_pressed_the_button() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let one = Person::seed(&pool, false).await;
+    let two = Person::seed(&pool, false).await;
+    let (staff_api, one_api, two_api) = (
+        staff.app(&pool).await,
+        one.app(&pool).await,
+        two.app(&pool).await,
+    );
+    let news = staff_api
+        .live(with(
+            announcement("with a button"),
+            "action",
+            json!({ "label": "Open backups", "target": { "kind": "page", "page": "deployment.backups" } }),
+        ))
+        .await;
+    let click = format!("/announcements/{}/click", news["id"].as_str().unwrap());
+
+    one_api.call(Method::PUT, "/announcements/seen", None).await;
+    let (first, _) = two_api.call(Method::PUT, &click, None).await;
+    let (second, _) = two_api.call(Method::PUT, &click, None).await;
+    let view = staff_api.staff_view(&news).await;
+    let unread_after_click = two_api.unread().await;
+    forget(&pool, &[&news], &[], &[&staff, &one, &two]).await;
+
+    assert_eq!([first, second], [StatusCode::NO_CONTENT; 2]);
+    assert_eq!(view["stats"], json!({ "views": 2, "clicks": 1 }));
+    assert_eq!(
+        view["action"],
+        json!({ "label": "Open backups", "target": { "kind": "page", "page": "deployment.backups" } })
+    );
+    assert_eq!(unread_after_click["count"], 0);
+}
+
+#[tokio::test]
+async fn spec_ann2_8_a_value_outside_its_bounds_answers_400_naming_the_field_and_stores_nothing() {
     let Some(pool) = pool().await else {
         return;
     };
     let _serial = serial().await;
     let staff = Person::seed(&pool, true).await;
     let api = staff.app(&pool).await;
-    let existing = api.create("a5 fine", "body").await;
-    let uri = format!(
-        "/platform/announcements/{}",
-        existing["id"].as_str().unwrap()
-    );
-
-    let creations = [
-        ("title", json!({ "title": "  ", "body": "b" })),
-        ("title", json!({ "title": "t".repeat(121), "body": "b" })),
-        ("body", json!({ "title": "t", "body": "" })),
-        ("body", json!({ "title": "t", "body": "b".repeat(2001) })),
+    let point = |field: &str, value: Value| {
+        let mut point = json!({ "icon": "star", "title": "p", "text": "t" });
+        point[field] = value;
+        json!([point])
+    };
+    let seven: Vec<Value> = (0..7)
+        .map(|_| json!({ "icon": "star", "title": "p", "text": "t" }))
+        .collect();
+    let title = "ann2-8 refused";
+    let cases = [
         (
-            "link",
-            json!({ "title": "t", "body": "b", "link": "http://insecure.test" }),
+            "title",
+            with(announcement(title), "title", json!("a".repeat(121))),
         ),
         (
-            "link",
-            json!({ "title": "t", "body": "b", "link": "not a url" }),
+            "category",
+            with(announcement(title), "category", json!("urgent")),
+        ),
+        ("points", with(announcement(title), "points", json!([]))),
+        ("points", with(announcement(title), "points", json!(seven))),
+        (
+            "points.title",
+            with(
+                announcement(title),
+                "points",
+                point("title", json!("a".repeat(61))),
+            ),
+        ),
+        (
+            "points.text",
+            with(
+                announcement(title),
+                "points",
+                point("text", json!("a".repeat(241))),
+            ),
+        ),
+        (
+            "points.icon",
+            with(
+                announcement(title),
+                "points",
+                point("icon", json!("unicorn")),
+            ),
+        ),
+        (
+            "action.label",
+            with(
+                announcement(title),
+                "action",
+                json!({ "label": "a".repeat(31), "target": { "kind": "page", "page": "deployment.backups" } }),
+            ),
+        ),
+        (
+            "action.url",
+            with(
+                announcement(title),
+                "action",
+                json!({ "label": "Open", "target": { "kind": "url", "url": "http://insecure.test" } }),
+            ),
+        ),
+        (
+            "action.page",
+            with(
+                announcement(title),
+                "action",
+                json!({ "label": "Open", "target": { "kind": "page", "page": "/o/1/deployments" } }),
+            ),
+        ),
+        (
+            "audience.organisation_ids",
+            with(
+                announcement(title),
+                "audience",
+                json!({ "kind": "organisations", "organisation_ids": [] }),
+            ),
+        ),
+        (
+            "expires_at",
+            with(
+                announcement(title),
+                "expires_at",
+                json!("2020-01-01T00:00:00Z"),
+            ),
         ),
     ];
-    let mut refusals = Vec::new();
-    for (field, body) in creations {
+
+    let mut answers = Vec::new();
+    for (field, body) in cases {
         let (status, error) = api
             .call(Method::POST, "/platform/announcements", Some(body))
             .await;
-        refusals.push((
-            field,
-            status,
-            error["message"].as_str().unwrap_or("").to_string(),
-        ));
+        answers.push((field, status, error["message"].to_string()));
     }
-    let (patch_status, patch_error) = api
+    let existing = api.create(announcement("ann2-8 kept")).await;
+    let (patched, patch_error) = api
         .call(
             Method::PATCH,
-            &uri,
-            Some(json!({ "title": "ok", "body": "b".repeat(2001) })),
+            &uri_of(&existing),
+            Some(json!({ "title": "changed", "points": [] })),
         )
         .await;
-    let (limit_status, limit_error) = api
-        .call(
-            Method::PATCH,
-            &uri,
-            Some(json!({ "link": "ftp://files.test" })),
-        )
-        .await;
+    let kept = api.staff_view(&existing).await;
+    let stored_refused: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM announcements WHERE title LIKE 'ann2-8 refused%'")
+            .fetch_one(&pool)
+            .await
+            .expect("a count");
+    forget(&pool, &[&existing], &[], &[&staff]).await;
 
-    let (_, listed) = api
-        .call(Method::GET, "/platform/announcements?limit=50", None)
-        .await;
-    let stored = listed["data"].as_array().unwrap().clone();
-    forget(&pool, &[&existing], &[&staff]).await;
-
-    for (field, status, message) in refusals {
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}");
-        assert!(message.contains(field), "{field}: {message}");
+    for (field, status, message) in answers {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {message}");
+        assert!(message.contains(&format!("{field}:")), "{field}: {message}");
     }
-    assert_eq!(patch_status, StatusCode::BAD_REQUEST);
-    assert!(patch_error["message"].as_str().unwrap().contains("body"));
-    assert_eq!(limit_status, StatusCode::BAD_REQUEST);
-    assert!(limit_error["message"].as_str().unwrap().contains("link"));
-
-    let mine: Vec<_> = stored
-        .iter()
-        .filter(|item| item["title"] == "t" || item["title"] == "ok" || item["title"] == "  ")
-        .collect();
-    assert!(mine.is_empty(), "{mine:?}");
-    let kept = stored
-        .iter()
-        .find(|item| item["id"] == existing["id"])
-        .expect("still there");
-    assert_eq!(kept["title"], "a5 fine");
-    assert_eq!(kept["body"], "body");
+    assert_eq!(patched, StatusCode::BAD_REQUEST);
+    assert!(patch_error["message"].as_str().unwrap().contains("points:"));
+    assert_eq!(kept["title"], "ann2-8 kept");
+    assert_eq!(stored_refused, 0);
 }
 
 #[tokio::test]
-async fn a6_publishing_twice_answers_409_and_keeps_the_first_date() {
+async fn spec_ann2_11_a_publication_that_makes_no_sense_is_refused() {
     let Some(pool) = pool().await else {
         return;
     };
     let _serial = serial().await;
     let staff = Person::seed(&pool, true).await;
     let api = staff.app(&pool).await;
-    let draft = api.create("a6", "body").await;
-    let first = api.publish(&draft["id"]).await;
-    let uri = format!("/platform/announcements/{}", first["id"].as_str().unwrap());
+    let hour = |n: i64| (chrono::Utc::now() + chrono::Duration::hours(n)).to_rfc3339();
+    let live = api.live(announcement("live")).await;
+    let draft = api.create(announcement("draft")).await;
+    let ending = api
+        .create(with(announcement("ending"), "expires_at", json!(hour(1))))
+        .await;
+    let publication = |announcement: &Value| format!("{}/publication", uri_of(announcement));
 
-    let (status, error) = api
+    let (in_the_past, past_error) = api
         .call(
             Method::PUT,
-            &format!("{uri}/status"),
-            Some(json!({ "status": "published" })),
+            &publication(&draft),
+            Some(json!({ "at": hour(-1) })),
         )
         .await;
-    let (_, listed) = api
-        .call(Method::GET, "/platform/announcements?limit=50", None)
+    let (after_its_end, end_error) = api
+        .call(
+            Method::PUT,
+            &publication(&ending),
+            Some(json!({ "at": hour(2) })),
+        )
         .await;
-    let again = listed["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == first["id"])
-        .cloned()
-        .expect("still there");
-    forget(&pool, &[&first], &[&staff]).await;
+    let (end_before_start, _) = api
+        .call(
+            Method::PATCH,
+            &uri_of(&live),
+            Some(json!({ "expires_at": hour(-1) })),
+        )
+        .await;
+    let (twice, _) = api
+        .call(Method::PUT, &publication(&live), Some(json!({})))
+        .await;
+    let (never_published, _) = api.call(Method::DELETE, &publication(&draft), None).await;
+    let untouched = api.staff_view(&live).await;
+    forget(&pool, &[&live, &draft, &ending], &[], &[&staff]).await;
 
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
-    assert!(first["published_at"].is_string());
-    assert_eq!(again["published_at"], first["published_at"]);
+    assert_eq!(in_the_past, StatusCode::BAD_REQUEST);
+    assert!(past_error["message"].as_str().unwrap().contains("at:"));
+    assert_eq!(after_its_end, StatusCode::BAD_REQUEST);
+    assert!(
+        end_error["message"]
+            .as_str()
+            .unwrap()
+            .contains("expires_at:")
+    );
+    assert_eq!(end_before_start, StatusCode::BAD_REQUEST);
+    assert_eq!(twice, StatusCode::CONFLICT);
+    assert_eq!(never_published, StatusCode::CONFLICT);
+    assert_eq!(untouched["published_at"], live["published_at"]);
 }
 
 #[tokio::test]
-async fn a7_each_write_adds_one_fleet_trail_entry_and_none_carries_the_body() {
+async fn spec_ann2_12_seen_and_click_outside_the_audience_answer_404_and_store_nothing() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let a = an_organisation(&pool, &staff).await;
+    let outsider = Person::seed(&pool, false).await;
+    let (staff_api, outsider_api) = (staff.app(&pool).await, outsider.app(&pool).await);
+    let for_a = staff_api
+        .live(with(
+            announcement("for a"),
+            "audience",
+            json!({ "kind": "organisations", "organisation_ids": [a] }),
+        ))
+        .await;
+    let draft = staff_api.create(announcement("draft")).await;
+
+    let mut statuses = Vec::new();
+    for id in [
+        for_a["id"].as_str().unwrap().to_string(),
+        draft["id"].as_str().unwrap().to_string(),
+        Uuid::new_v4().to_string(),
+    ] {
+        for verb in ["seen", "click"] {
+            let (status, _) = outsider_api
+                .call(Method::PUT, &format!("/announcements/{id}/{verb}"), None)
+                .await;
+            statuses.push(status);
+        }
+    }
+    let reads: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM announcement_reads WHERE user_id = $1")
+            .bind(outsider.id)
+            .fetch_one(&pool)
+            .await
+            .expect("a count");
+    forget(&pool, &[&for_a, &draft], &[a], &[&outsider, &staff]).await;
+
+    assert_eq!(statuses, [StatusCode::NOT_FOUND; 6]);
+    assert_eq!(reads, 0);
+}
+
+#[tokio::test]
+async fn spec_ann2_14_each_write_adds_one_fleet_trail_entry_and_none_carries_a_point() {
     let Some(pool) = pool().await else {
         return;
     };
@@ -508,37 +823,36 @@ async fn a7_each_write_adds_one_fleet_trail_entry_and_none_carries_the_body() {
         .await
         .expect("the trail")
     };
+    let sentence = |text: &str| json!([{ "icon": "star", "title": "A point", "text": text }]);
 
-    let created = api.create("a7 title", "a7 sentence nobody else uses").await;
-    let uri = format!(
-        "/platform/announcements/{}",
-        created["id"].as_str().unwrap()
-    );
-    let after_create = trail().await.len();
+    let created = api
+        .create(with(
+            announcement("ann2-14 title"),
+            "points",
+            sentence("a sentence nobody else uses"),
+        ))
+        .await;
+    let uri = uri_of(&created);
+    let publication = format!("{uri}/publication");
+    let in_an_hour = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
     api.call(
         Method::PATCH,
         &uri,
-        Some(json!({ "body": "a7 another sentence nobody else uses" })),
+        Some(json!({ "points": sentence("another sentence nobody else uses") })),
     )
     .await;
-    let after_update = trail().await.len();
-    api.publish(&created["id"]).await;
-    let after_publish = trail().await.len();
-    api.call(
-        Method::PUT,
-        &format!("{uri}/status"),
-        Some(json!({ "status": "published" })),
-    )
-    .await;
-    let after_refused = trail().await.len();
+    api.call(Method::PUT, &publication, Some(json!({ "at": in_an_hour })))
+        .await;
+    api.call(Method::PUT, &publication, Some(json!({}))).await;
+    let before_the_refusal = trail().await.len();
+    api.call(Method::PUT, &publication, Some(json!({}))).await;
+    let after_the_refusal = trail().await.len();
+    api.call(Method::DELETE, &publication, None).await;
     let (deleted, _) = api.call(Method::DELETE, &uri, None).await;
     let entries = trail().await;
-    forget(&pool, &[], &[&staff]).await;
+    forget(&pool, &[], &[], &[&staff]).await;
 
-    assert_eq!(
-        [after_create, after_update, after_publish, after_refused],
-        [1, 2, 3, 3]
-    );
+    assert_eq!([before_the_refusal, after_the_refusal], [4, 4]);
     assert_eq!(deleted, StatusCode::NO_CONTENT);
     let actions: Vec<_> = entries.iter().map(|entry| entry.0.as_str()).collect();
     assert_eq!(
@@ -546,7 +860,9 @@ async fn a7_each_write_adds_one_fleet_trail_entry_and_none_carries_the_body() {
         [
             "announcement.created",
             "announcement.updated",
+            "announcement.scheduled",
             "announcement.published",
+            "announcement.unpublished",
             "announcement.deleted"
         ]
     );
@@ -557,43 +873,147 @@ async fn a7_each_write_adds_one_fleet_trail_entry_and_none_carries_the_body() {
 }
 
 #[tokio::test]
-async fn a_patch_keeps_an_absent_link_and_clears_a_null_one() {
+async fn spec_ann2_15_every_write_and_the_staff_list_refuse_a_caller_without_the_operator_role() {
     let Some(pool) = pool().await else {
         return;
     };
     let _serial = serial().await;
     let staff = Person::seed(&pool, true).await;
-    let api = staff.app(&pool).await;
-    let (_, created) = api
-        .call(
+    let nobody = Person::seed(&pool, false).await;
+    let (staff_api, nobody_api) = (staff.app(&pool).await, nobody.app(&pool).await);
+    let existing = staff_api.create(announcement("ann2-15")).await;
+    let uri = uri_of(&existing);
+
+    let cases = [
+        (Method::GET, "/platform/announcements".to_string(), None),
+        (
             Method::POST,
-            "/platform/announcements",
-            Some(json!({ "title": "link", "body": "b", "link": "https://autharie.fr/docs" })),
-        )
+            "/platform/announcements".to_string(),
+            Some(announcement("refused")),
+        ),
+        (Method::PATCH, uri.clone(), Some(json!({ "title": "x" }))),
+        (Method::PUT, format!("{uri}/publication"), Some(json!({}))),
+        (Method::DELETE, format!("{uri}/publication"), None),
+        (Method::DELETE, uri.clone(), None),
+    ];
+    let mut statuses = Vec::new();
+    for (method, uri, body) in cases {
+        let (status, error) = nobody_api.call(method.clone(), &uri, body).await;
+        statuses.push((method, uri, status, error["message"].to_string()));
+    }
+    let kept = staff_api.staff_view(&existing).await;
+    forget(&pool, &[&existing], &[], &[&staff, &nobody]).await;
+
+    for (method, uri, status, message) in statuses {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert!(message.contains("operate_fleet") || message.contains("view_estate"));
+    }
+    assert_eq!(kept["title"], "ann2-15");
+    assert_eq!(kept["state"], "draft");
+}
+
+#[tokio::test]
+async fn a_reader_receives_the_content_the_v1_fields_and_nothing_about_the_audience() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let reader = Person::seed(&pool, false).await;
+    let (staff_api, reader_api) = (staff.app(&pool).await, reader.app(&pool).await);
+    let news = staff_api
+        .live(with(
+            with(
+                announcement("with a link"),
+                "points",
+                json!([
+                    { "icon": "rocket", "title": "Faster", "text": "Starts sooner." },
+                    { "icon": "shield", "title": "Safer", "text": "<b>not markup</b>" },
+                ]),
+            ),
+            "action",
+            json!({ "label": "Read more", "target": { "kind": "url", "url": "https://autharie.fr/docs" } }),
+        ))
         .await;
-    let uri = format!(
-        "/platform/announcements/{}",
-        created["data"]["id"].as_str().unwrap()
+
+    let (_, listed) = reader_api
+        .call(Method::GET, "/announcements?limit=50", None)
+        .await;
+    forget(&pool, &[&news], &[], &[&staff, &reader]).await;
+
+    let item = listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == news["id"])
+        .expect("listed");
+    assert_eq!(item["points"][1]["text"], "<b>not markup</b>");
+    assert_eq!(item["points"][0]["icon"], "rocket");
+    assert_eq!(
+        item["body"],
+        "Faster\nStarts sooner.\n\nSafer\n<b>not markup</b>"
     );
+    assert_eq!(item["link"], "https://autharie.fr/docs");
+    for hidden in ["audience", "state", "stats", "expires_at"] {
+        assert!(item.get(hidden).is_none(), "{hidden}");
+    }
+}
+
+#[tokio::test]
+async fn a_patch_keeps_what_it_leaves_out_and_clears_what_it_nulls() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _serial = serial().await;
+    let staff = Person::seed(&pool, true).await;
+    let a = an_organisation(&pool, &staff).await;
+    let api = staff.app(&pool).await;
+    let in_an_hour = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let created = api
+        .create(with(
+            with(
+                with(announcement("patched"), "expires_at", json!(in_an_hour)),
+                "action",
+                json!({ "label": "Read more", "target": { "kind": "url", "url": "https://autharie.fr/docs" } }),
+            ),
+            "audience",
+            json!({ "kind": "organisations", "organisation_ids": [a] }),
+        ))
+        .await;
+    let uri = uri_of(&created);
 
     let (_, kept) = api
         .call(Method::PATCH, &uri, Some(json!({ "title": "renamed" })))
         .await;
     let (_, cleared) = api
-        .call(Method::PATCH, &uri, Some(json!({ "link": null })))
+        .call(
+            Method::PATCH,
+            &uri,
+            Some(json!({
+                "action": null,
+                "expires_at": null,
+                "audience": { "kind": "everyone" },
+                "important": true,
+                "category": "fix",
+            })),
+        )
         .await;
-    forget(&pool, &[&created["data"]], &[&staff]).await;
+    forget(&pool, &[&created], &[a], &[&staff]).await;
 
-    assert_eq!(created["data"]["status"], "draft");
-    assert_eq!(created["data"]["published_at"], Value::Null);
-    assert_eq!(kept["data"]["link"], "https://autharie.fr/docs");
     assert_eq!(kept["data"]["title"], "renamed");
-    assert_eq!(cleared["data"]["link"], Value::Null);
+    assert_eq!(kept["data"]["action"], created["action"]);
+    assert_eq!(kept["data"]["expires_at"], created["expires_at"]);
+    assert_eq!(kept["data"]["audience"], created["audience"]);
+    assert_eq!(cleared["data"]["title"], "renamed");
+    assert_eq!(cleared["data"]["action"], Value::Null);
+    assert_eq!(cleared["data"]["expires_at"], Value::Null);
+    assert_eq!(cleared["data"]["audience"], json!({ "kind": "everyone" }));
+    assert_eq!(cleared["data"]["important"], true);
+    assert_eq!(cleared["data"]["category"], "fix");
 }
 
 #[tokio::test]
-async fn an_unknown_id_is_404_an_unknown_field_or_status_is_refused_and_delete_works_in_both_statuses()
- {
+async fn an_unknown_id_is_404_an_unknown_field_is_refused_and_delete_works_in_any_state() {
     let Some(pool) = pool().await else {
         return;
     };
@@ -608,52 +1028,50 @@ async fn an_unknown_id_is_404_an_unknown_field_or_status_is_refused_and_delete_w
     let (publish, _) = api
         .call(
             Method::PUT,
-            &format!("{unknown}/status"),
-            Some(json!({ "status": "published" })),
+            &format!("{unknown}/publication"),
+            Some(json!({})),
         )
+        .await;
+    let (unpublish, _) = api
+        .call(Method::DELETE, &format!("{unknown}/publication"), None)
         .await;
     let (delete, _) = api.call(Method::DELETE, &unknown, None).await;
 
-    let draft = api.create("refused fields", "b").await;
-    let draft_uri = format!("/platform/announcements/{}", draft["id"].as_str().unwrap());
-    let (extra, _) = api
+    let draft = api.create(announcement("refused fields")).await;
+    let (v1_body, _) = api
         .call(
             Method::POST,
             "/platform/announcements",
-            Some(json!({ "title": "t", "body": "b", "audience": "all" })),
+            Some(json!({ "title": "t", "body": "b" })),
         )
         .await;
     let (extra_patch, _) = api
         .call(
             Method::PATCH,
-            &draft_uri,
+            &uri_of(&draft),
+            Some(json!({ "published_at": null })),
+        )
+        .await;
+    let (v1_status, _) = api
+        .call(
+            Method::PUT,
+            &format!("{}/status", uri_of(&draft)),
             Some(json!({ "status": "published" })),
         )
         .await;
-    let (backwards, _) = api
-        .call(
-            Method::PUT,
-            &format!("{draft_uri}/status"),
-            Some(json!({ "status": "draft" })),
-        )
-        .await;
 
-    let live = api.create("to delete", "b").await;
-    api.publish(&live["id"]).await;
-    let (delete_live, _) = api
-        .call(
-            Method::DELETE,
-            &format!("/platform/announcements/{}", live["id"].as_str().unwrap()),
-            None,
-        )
-        .await;
-    let (delete_draft, _) = api.call(Method::DELETE, &draft_uri, None).await;
-    forget(&pool, &[], &[&staff]).await;
+    let live = api.live(announcement("to delete")).await;
+    let (delete_live, _) = api.call(Method::DELETE, &uri_of(&live), None).await;
+    let (delete_draft, _) = api.call(Method::DELETE, &uri_of(&draft), None).await;
+    forget(&pool, &[], &[], &[&staff]).await;
 
-    assert_eq!([patch, publish, delete], [StatusCode::NOT_FOUND; 3]);
-    assert_eq!(extra, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        [patch, publish, unpublish, delete],
+        [StatusCode::NOT_FOUND; 4]
+    );
+    assert_eq!(v1_body, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(extra_patch, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(backwards, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(v1_status, StatusCode::NOT_FOUND);
     assert_eq!(delete_live, StatusCode::NO_CONTENT);
     assert_eq!(delete_draft, StatusCode::NO_CONTENT);
 }
@@ -668,8 +1086,7 @@ async fn the_lists_page_with_a_cursor_that_stops_on_the_last_page() {
     let api = staff.app(&pool).await;
     let mut made = Vec::new();
     for n in 0..3 {
-        let draft = api.create(&format!("page {n}"), "b").await;
-        made.push(api.publish(&draft["id"]).await);
+        made.push(api.live(announcement(&format!("page {n}"))).await);
     }
 
     let (_, first) = api.call(Method::GET, "/announcements?limit=2", None).await;
@@ -690,11 +1107,11 @@ async fn the_lists_page_with_a_cursor_that_stops_on_the_last_page() {
     let (bad, error) = api
         .call(Method::GET, "/announcements?cursor=nonsense", None)
         .await;
-    let (staff_first, _) = api
+    let (staff_first, staff_page) = api
         .call(Method::GET, "/platform/announcements?limit=1", None)
         .await;
     let refs: Vec<&Value> = made.iter().collect();
-    forget(&pool, &refs, &[&staff]).await;
+    forget(&pool, &refs, &[], &[&staff]).await;
 
     assert_eq!(first["data"].as_array().unwrap().len(), 2);
     assert_eq!(first["data"][0]["title"], "page 2");
@@ -703,4 +1120,6 @@ async fn the_lists_page_with_a_cursor_that_stops_on_the_last_page() {
     assert_eq!(bad, StatusCode::BAD_REQUEST);
     assert!(error["message"].as_str().unwrap().contains("cursor"));
     assert_eq!(staff_first, StatusCode::OK);
+    assert_eq!(staff_page["data"][0]["state"], "live");
+    assert!(staff_page["next_cursor"].is_string());
 }

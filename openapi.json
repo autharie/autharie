@@ -18,8 +18,8 @@
         "tags": [
           "announcements"
         ],
-        "summary": "list the published announcements",
-        "description": "What was added to Autharie, newest publication first. Only published announcements are returned, to any signed-in user. Paginated with a keyset cursor; `limit` is between 1 and 50 and defaults to 20.",
+        "summary": "list the announcements meant for the caller",
+        "description": "What was added to Autharie, newest publication first. Only announcements that are live and whose audience includes the caller are returned: never a draft, a scheduled or an expired one. Paginated with a keyset cursor; `limit` is between 1 and 50 and defaults to 20.",
         "operationId": "list_announcements_handler",
         "parameters": [
           {
@@ -44,7 +44,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published announcements, newest first",
+            "description": "Live announcements, newest first",
             "content": {
               "application/json": {
                 "schema": {
@@ -97,11 +97,11 @@
           "announcements"
         ],
         "summary": "record that the caller opened the announcements",
-        "description": "Stores the current time as the caller's last visit. Every announcement published up to now stops counting as unread.",
+        "description": "Records a read for every announcement that is live and meant for the caller. They stop counting as unread.",
         "operationId": "mark_announcements_seen_handler",
         "responses": {
           "204": {
-            "description": "The visit was recorded"
+            "description": "The reads were recorded"
           },
           "401": {
             "description": "Unauthorized",
@@ -136,12 +136,12 @@
         "tags": [
           "announcements"
         ],
-        "summary": "count the announcements the caller has not seen",
-        "description": "Published announcements whose publication is later than the caller's last `PUT /announcements/seen`, or later than the caller's account when they never opened the panel. Drafts are never counted.",
-        "operationId": "count_unread_announcements_handler",
+        "summary": "count the announcements the caller has not read",
+        "description": "Announcements that are live, meant for the caller, published after the caller's account was created, and that the caller has not read. `important` is the newest of them flagged important, to show once in a dialog.",
+        "operationId": "unread_announcements_handler",
         "responses": {
           "200": {
-            "description": "The number of unread announcements",
+            "description": "The unread count and the important announcement to show",
             "content": {
               "application/json": {
                 "schema": {
@@ -152,6 +152,128 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/announcements/{announcement_id}/click": {
+      "put": {
+        "tags": [
+          "announcements"
+        ],
+        "summary": "record that the caller pressed the button of an announcement",
+        "description": "Counted once per user, and also records the read. Staff only ever sees the totals.",
+        "operationId": "record_announcement_click_handler",
+        "parameters": [
+          {
+            "name": "announcement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The click was recorded"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such announcement, or not one the caller can see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/announcements/{announcement_id}/seen": {
+      "put": {
+        "tags": [
+          "announcements"
+        ],
+        "summary": "record that the caller was shown one announcement",
+        "description": "Records a read for this announcement alone, which is what closing the dialog of an important announcement does. Recorded once: calling it again changes nothing.",
+        "operationId": "mark_announcement_seen_handler",
+        "parameters": [
+          {
+            "name": "announcement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The read was recorded"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such announcement, or not one the caller can see",
             "content": {
               "application/json": {
                 "schema": {
@@ -12554,8 +12676,8 @@
         "tags": [
           "platform"
         ],
-        "summary": "list every announcement, drafts included",
-        "description": "Newest creation first. Paginated with a keyset cursor; `limit` is between 1 and 50 and defaults to 20. Requires view_estate.",
+        "summary": "list every announcement, in every state",
+        "description": "Newest creation first, each with its state at the time of the call, its audience and how many users read it and pressed its button. Paginated with a keyset cursor; `limit` is between 1 and 50 and defaults to 20. Requires view_estate.",
         "operationId": "list_platform_announcements_handler",
         "parameters": [
           {
@@ -12584,7 +12706,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ListAnnouncementsResponse"
+                  "$ref": "#/components/schemas/ListPlatformAnnouncementsResponse"
                 }
               }
             }
@@ -12641,7 +12763,7 @@
           "platform"
         ],
         "summary": "write an announcement",
-        "description": "Stored as a draft that no user sees until it is published. Title is 1 to 120 characters, body 1 to 2000, link an absolute https URL of at most 500, each counted after trimming. Requires operate_fleet.",
+        "description": "Stored as a draft that no user sees until it is published. Title is 1 to 120 characters; 1 to 6 points, each with a title of 1 to 60 and a text of 1 to 240; an action label of 1 to 30 with an absolute https URL of at most 500 or a console page such as `deployment.backups`; an audience of everyone or of 1 to 200 existing organisations; an end date in the future. Lengths are counted after trimming. Requires operate_fleet.",
         "operationId": "create_announcement_handler",
         "requestBody": {
           "content": {
@@ -12659,7 +12781,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AnnouncementResponse"
+                  "$ref": "#/components/schemas/PlatformAnnouncementResponse"
                 }
               }
             }
@@ -12718,7 +12840,7 @@
           "platform"
         ],
         "summary": "delete an announcement",
-        "description": "Allowed in either status. A published announcement disappears for every user. Requires operate_fleet.",
+        "description": "Allowed in any state. A live announcement disappears for every user, and its reads are deleted with it. Requires operate_fleet.",
         "operationId": "delete_announcement_handler",
         "parameters": [
           {
@@ -12787,7 +12909,7 @@
           "platform"
         ],
         "summary": "edit an announcement",
-        "description": "Any of title, body and link. A field left out stays as it is; `link: null` removes the link. Never changes the status or the publication date, so editing a published announcement does not make it unread again. Requires operate_fleet.",
+        "description": "Any of title, category, important, points, action, audience and expires_at. A field left out stays as it is; `action: null` removes the button and `expires_at: null` removes the end date. Never changes the publication, and a user who read the announcement does not find it unread again. Requires operate_fleet.",
         "operationId": "update_announcement_handler",
         "parameters": [
           {
@@ -12816,7 +12938,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AnnouncementResponse"
+                  "$ref": "#/components/schemas/PlatformAnnouncementResponse"
                 }
               }
             }
@@ -12879,13 +13001,13 @@
         ]
       }
     },
-    "/platform/announcements/{announcement_id}/status": {
+    "/platform/announcements/{announcement_id}/publication": {
       "put": {
         "tags": [
           "platform"
         ],
-        "summary": "publish an announcement",
-        "description": "Moves a draft to published, which shows it to every signed-in user. A status only moves forward: taking an announcement back means deleting it. Requires operate_fleet.",
+        "summary": "publish or schedule an announcement",
+        "description": "Without `at`, the announcement goes live now. With a future `at`, it is scheduled and goes live by itself at that instant. Allowed on a draft and on a scheduled announcement, which is how a schedule is moved. Requires operate_fleet.",
         "operationId": "publish_announcement_handler",
         "parameters": [
           {
@@ -12902,7 +13024,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SetAnnouncementStatusRequest"
+                "$ref": "#/components/schemas/PublishAnnouncementRequest"
               }
             }
           },
@@ -12910,11 +13032,21 @@
         },
         "responses": {
           "200": {
-            "description": "The published announcement",
+            "description": "The live or scheduled announcement",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AnnouncementResponse"
+                  "$ref": "#/components/schemas/PlatformAnnouncementResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`at` is not in the future, or the end date would come first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -12950,7 +13082,93 @@
             }
           },
           "409": {
-            "description": "The announcement is already published",
+            "description": "The announcement is already live or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "take an announcement back to draft",
+        "description": "Cancels a schedule, or hides a live or expired announcement from every user. What users already read stays recorded, so publishing it again does not make it unread for them. Requires operate_fleet.",
+        "operationId": "unpublish_announcement_handler",
+        "parameters": [
+          {
+            "name": "announcement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The draft",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAnnouncementResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such announcement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The announcement is a draft",
             "content": {
               "application/json": {
                 "schema": {
@@ -17249,41 +17467,213 @@
         },
         "description": "The ranges a restricted deployment answers. Never empty.\n\nThe emptiness check lives in the constructor rather than in the callers\nbecause there is no caller that wants it: a list with nothing in it is a\ndeployment nobody can reach, which is [`NetworkAccess::Open`]'s opposite\nand not a thing anyone asks for on purpose."
       },
+      "AnnouncementAction": {
+        "type": "object",
+        "required": [
+          "label",
+          "target"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/AnnouncementActionTarget"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnnouncementActionTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "url",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "url"
+                ]
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "page",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "page"
+                ]
+              },
+              "page": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "AnnouncementAudience": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "everyone"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "organisation_ids",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "organisations"
+                ]
+              },
+              "organisation_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AnnouncementCategory": {
+        "type": "string",
+        "enum": [
+          "new",
+          "improvement",
+          "fix",
+          "maintenance"
+        ]
+      },
+      "AnnouncementIcon": {
+        "type": "string",
+        "enum": [
+          "plug",
+          "sparkles",
+          "rocket",
+          "chart",
+          "bell",
+          "calendar",
+          "document",
+          "users",
+          "shield",
+          "bolt",
+          "image",
+          "message",
+          "settings",
+          "map",
+          "wrench",
+          "star"
+        ]
+      },
       "AnnouncementId": {
         "type": "string",
         "format": "uuid"
       },
-      "AnnouncementResponse": {
+      "AnnouncementPoint": {
         "type": "object",
         "required": [
-          "data"
+          "icon",
+          "title",
+          "text"
         ],
         "properties": {
-          "data": {
-            "$ref": "#/components/schemas/AnnouncementView"
+          "icon": {
+            "$ref": "#/components/schemas/AnnouncementIcon"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
-      "AnnouncementStatus": {
+      "AnnouncementState": {
         "type": "string",
         "enum": [
           "draft",
-          "published"
+          "scheduled",
+          "live",
+          "expired"
         ]
+      },
+      "AnnouncementStatsView": {
+        "type": "object",
+        "required": [
+          "views",
+          "clicks"
+        ],
+        "properties": {
+          "clicks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "views": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "AnnouncementView": {
         "type": "object",
         "required": [
           "id",
           "title",
-          "body",
-          "status",
+          "category",
+          "important",
+          "points",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "body"
         ],
         "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnouncementAction"
+              }
+            ]
+          },
           "body": {
-            "type": "string"
+            "type": "string",
+            "deprecated": true
+          },
+          "category": {
+            "$ref": "#/components/schemas/AnnouncementCategory"
           },
           "created_at": {
             "type": "string",
@@ -17293,11 +17683,21 @@
             "type": "string",
             "format": "uuid"
           },
+          "important": {
+            "type": "boolean"
+          },
           "link": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "deprecated": true
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnouncementPoint"
+            }
           },
           "published_at": {
             "type": [
@@ -17305,9 +17705,6 @@
               "null"
             ],
             "format": "date-time"
-          },
-          "status": {
-            "$ref": "#/components/schemas/AnnouncementStatus"
           },
           "title": {
             "type": "string"
@@ -18709,17 +19106,42 @@
         "type": "object",
         "required": [
           "title",
-          "body"
+          "category",
+          "points",
+          "audience"
         ],
         "properties": {
-          "body": {
-            "type": "string"
+          "action": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnouncementAction"
+              }
+            ]
           },
-          "link": {
+          "audience": {
+            "$ref": "#/components/schemas/AnnouncementAudience"
+          },
+          "category": {
+            "$ref": "#/components/schemas/AnnouncementCategory"
+          },
+          "expires_at": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "date-time"
+          },
+          "important": {
+            "type": "boolean"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnouncementPoint"
+            }
           },
           "title": {
             "type": "string"
@@ -20381,6 +20803,8 @@
           "announcement.created",
           "announcement.updated",
           "announcement.published",
+          "announcement.scheduled",
+          "announcement.unpublished",
           "announcement.deleted"
         ]
       },
@@ -21674,6 +22098,26 @@
           }
         }
       },
+      "ListPlatformAnnouncementsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlatformAnnouncementView"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ListRegionsResponse": {
         "type": "object",
         "required": [
@@ -22598,6 +23042,94 @@
           "Enterprise"
         ]
       },
+      "PlatformAnnouncementResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PlatformAnnouncementView"
+          }
+        }
+      },
+      "PlatformAnnouncementView": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "category",
+          "important",
+          "points",
+          "state",
+          "audience",
+          "stats",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnouncementAction"
+              }
+            ]
+          },
+          "audience": {
+            "$ref": "#/components/schemas/AnnouncementAudience"
+          },
+          "category": {
+            "$ref": "#/components/schemas/AnnouncementCategory"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "important": {
+            "type": "boolean"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnouncementPoint"
+            }
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AnnouncementState"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/AnnouncementStatsView"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "PlatformRight": {
         "type": "string",
         "description": "One thing an operator may do.\n\nSplit by what it costs to be wrong. Reading the estate is a privilege;\nchanging the fleet is a bigger one; reaching into a customer's deployment\nis the one that shows up in their incident review.",
@@ -22721,6 +23253,19 @@
           "setting_up_iam"
         ]
       },
+      "PublishAnnouncementRequest": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
       "PublishReleaseRequest": {
         "type": "object",
         "required": [
@@ -22752,12 +23297,6 @@
             "type": "string"
           }
         }
-      },
-      "PublishedStatus": {
-        "type": "string",
-        "enum": [
-          "published"
-        ]
       },
       "PushLogsRequest": {
         "type": "object",
@@ -23891,18 +24430,6 @@
           "disabled",
           "in_service"
         ]
-      },
-      "SetAnnouncementStatusRequest": {
-        "type": "object",
-        "required": [
-          "status"
-        ],
-        "properties": {
-          "status": {
-            "$ref": "#/components/schemas/PublishedStatus"
-          }
-        },
-        "additionalProperties": false
       },
       "SetBackupScheduleRequest": {
         "type": "object",
@@ -25874,11 +26401,11 @@
         ],
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/UnreadCount"
+            "$ref": "#/components/schemas/UnreadAnnouncementsView"
           }
         }
       },
-      "UnreadCount": {
+      "UnreadAnnouncementsView": {
         "type": "object",
         "required": [
           "count"
@@ -25888,23 +26415,73 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "important": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnouncementView"
+              }
+            ]
           }
         }
       },
       "UpdateAnnouncementRequest": {
         "type": "object",
         "properties": {
-          "body": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnouncementAction"
+              }
+            ]
+          },
+          "audience": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnouncementAudience"
+              }
+            ]
+          },
+          "category": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnouncementCategory"
+              }
+            ]
+          },
+          "expires_at": {
             "type": [
               "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "important": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
-          "link": {
+          "points": {
             "type": [
-              "string",
+              "array",
               "null"
-            ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AnnouncementPoint"
+            }
           },
           "title": {
             "type": [
@@ -26819,7 +27396,7 @@
     },
     {
       "name": "announcements",
-      "description": "What was added to Autharie, for every signed-in user."
+      "description": "What was added to Autharie, for the signed-in users it is meant for."
     },
     {
       "name": "platform",

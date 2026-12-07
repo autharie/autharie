@@ -540,11 +540,11 @@ impl From<CoreError> for ApiError {
             CoreError::Announcement(AnnouncementError::NotFound { .. }) => ApiError::NotFound {
                 reason: value.to_string(),
             },
-            CoreError::Announcement(AnnouncementError::AlreadyPublished { .. }) => {
-                ApiError::Conflict {
-                    reason: value.to_string(),
-                }
-            }
+            CoreError::Announcement(
+                AnnouncementError::AlreadyPublished { .. } | AnnouncementError::NotPublished { .. },
+            ) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
             CoreError::Agent(AgentError::InvalidCedar { .. }) => ApiError::Unprocessable {
                 reason: value.to_string(),
             },
@@ -765,6 +765,10 @@ mod tests {
         );
         assert_eq!(
             status_of(AnnouncementError::AlreadyPublished { id }),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status_of(AnnouncementError::NotPublished { id }),
             StatusCode::CONFLICT
         );
     }
