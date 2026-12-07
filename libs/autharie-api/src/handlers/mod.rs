@@ -14,6 +14,7 @@ pub mod organisations;
 pub mod permissions;
 pub mod platform;
 pub mod roles;
+pub mod support;
 pub mod traces;
 pub mod users;
 

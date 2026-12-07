@@ -20,6 +20,7 @@ use crate::handlers::{
     regions::RegionApiDoc,
     releases::ReleaseApiDoc,
     roles::RoleApiDoc,
+    support::SupportApiDoc,
     traces::TracesApiDoc,
     users::UserApiDoc,
 };
@@ -40,6 +41,7 @@ use crate::handlers::{
         (path = "/organisations", api = RoleApiDoc),
         (path = "/organisations", api = MemberApiDoc),
         (path = "/organisations", api = InvitationApiDoc),
+        (path = "/organisations", api = SupportApiDoc),
         (path = "/organisations", api = PermissionsApiDoc),
         (path = "/organisations", api = DeploymentApiDoc),
         (path = "/organisations", api = CloudCredentialApiDoc),
@@ -170,7 +172,7 @@ fn served_paths() -> Vec<&'static str> {
     use crate::handlers::{
         actions, announcements, audit, billing, cloud_credentials, dataplanes, deployments,
         invitations, logs, members, metrics, organisations, permissions, platform, releases, roles,
-        traces, users,
+        support, traces, users,
     };
 
     vec![
@@ -237,6 +239,11 @@ fn served_paths() -> Vec<&'static str> {
         <invitations::invitations::InvitationsRoute as TypedPath>::PATH,
         <invitations::invitations::InvitationRoute as TypedPath>::PATH,
         <invitations::accept::AcceptInvitationRoute as TypedPath>::PATH,
+        <support::tickets::TicketsRoute as TypedPath>::PATH,
+        <support::tickets::TicketRoute as TypedPath>::PATH,
+        <support::tickets::TicketMessagesRoute as TypedPath>::PATH,
+        <support::tickets::ResolveTicketRoute as TypedPath>::PATH,
+        <support::tickets::ReopenTicketRoute as TypedPath>::PATH,
         <permissions::my_permissions::MyPermissionsRoute as TypedPath>::PATH,
         <deployments::read_logs::ReadLogsRoute as TypedPath>::PATH,
         <logs::search_logs::SearchLogsRoute as TypedPath>::PATH,

@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::{
     CoreError,
+    deployments::DeploymentId,
     organisation::OrganisationId,
     support::{
         MessageBody, MessageId, SupportEvent, Ticket, TicketId, TicketMessage, TicketPage,
@@ -23,6 +24,12 @@ pub trait SupportPolicy: Send + Sync {
 
 pub trait SupportRepository: Send + Sync {
     fn next_reference(&self) -> impl Future<Output = Result<TicketReference, CoreError>> + Send;
+
+    fn owns_deployment(
+        &self,
+        organisation_id: OrganisationId,
+        deployment: DeploymentId,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
     fn insert_ticket(&self, ticket: &Ticket) -> impl Future<Output = Result<(), CoreError>> + Send;
 
