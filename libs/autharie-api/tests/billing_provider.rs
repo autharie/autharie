@@ -457,13 +457,35 @@ where
     }
 }
 
+fn amount_of(price: &str) -> i64 {
+    if price.ends_with("-scale") {
+        9900
+    } else {
+        4900
+    }
+}
+
+/// The provider is asked for the catalogue price an item is built from.
+fn price_known(server: &MockServer) {
+    for (name, amount) in [("-pro", 4900), ("-scale", 9900)] {
+        server.mock(move |when, then| {
+            when.method(GET)
+                .path_contains("/v1/prices/")
+                .path_contains(name);
+            then.status(200)
+                .json_body(json!({"product": "prod_x", "currency": "eur", "unit_amount": amount}));
+        });
+    }
+}
+
 fn subscription_created<'a>(server: &'a MockServer, price: &str) -> httpmock::Mock<'a> {
-    let price = price.to_string();
+    price_known(server);
+    let amount = amount_of(price).to_string();
     server.mock(move |when, then| {
         when.method(POST)
             .path("/v1/subscriptions")
             .x_www_form_urlencoded_tuple("customer", "cus_1")
-            .x_www_form_urlencoded_tuple("items[0][price]", price);
+            .x_www_form_urlencoded_tuple("items[0][price_data][unit_amount]", amount);
         then.status(200).json_body(json!({
             "id": "sub_1",
             "status": "active",
@@ -519,7 +541,8 @@ async fn a_second_paid_deployment_adds_an_item_to_the_same_subscription() {
             when.method(POST)
                 .path("/v1/subscription_items")
                 .x_www_form_urlencoded_tuple("subscription", "sub_1")
-                .x_www_form_urlencoded_tuple("price", Installation::price_of(&tier));
+                .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
+                .x_www_form_urlencoded_tuple("proration_behavior", "always_invoice");
             then.status(200).json_body(json!({"id": "si_2"}));
         });
         let second = installation.created(Some(&runtime), &tier).await;
@@ -585,6 +608,7 @@ async fn a_provider_failure_leaves_no_deployment_and_no_subscription() {
         ] {
             let server = MockServer::start();
             let runtime = billing_runtime(server.base_url());
+            price_known(&server);
             server.mock(|when, then| {
                 when.method(POST).path("/v1/subscriptions");
                 then.status(answered).json_body(json!({
@@ -619,7 +643,8 @@ async fn changing_the_tier_swaps_the_price_removes_the_item_or_adds_one() {
         let swapped = server.mock(|when, then| {
             when.method(POST)
                 .path("/v1/subscription_items/si_1")
-                .x_www_form_urlencoded_tuple("price", Installation::price_of(&scale));
+                .x_www_form_urlencoded_tuple("price_data[unit_amount]", "9900")
+                .x_www_form_urlencoded_tuple("proration_behavior", "always_invoice");
             then.status(200).json_body(json!({"id": "si_1"}));
         });
         let (status, body) = installation
@@ -640,7 +665,7 @@ async fn changing_the_tier_swaps_the_price_removes_the_item_or_adds_one() {
         let added = server.mock(|when, then| {
             when.method(POST)
                 .path("/v1/subscription_items")
-                .x_www_form_urlencoded_tuple("price", Installation::price_of(&pro));
+                .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900");
             then.status(200).json_body(json!({"id": "si_3"}));
         });
         let (status, body) = installation.change(Some(&runtime), deployment, &pro).await;

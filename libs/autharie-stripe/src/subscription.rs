@@ -9,10 +9,10 @@ use autharie_domain::{
 use reqwest::Method;
 
 use crate::{
-    StripePaymentProvider,
+    PRICE, StripePaymentProvider,
     client::{Client, malformed},
     form::Form,
-    wire::{Created, NewSubscription},
+    wire::{Created, NewSubscription, Price},
 };
 
 const SUBSCRIPTIONS: &str = "/v1/subscriptions";
@@ -21,6 +21,7 @@ const SUBSCRIPTION_ITEMS: &str = "/v1/subscription_items";
 const SUBSCRIPTION_ITEM: &str = "/v1/subscription_items/{item}";
 
 const PRORATE: &str = "create_prorations";
+const INVOICE_NOW: &str = "always_invoice";
 const FAIL_UNPAID: &str = "error_if_incomplete";
 
 fn refused() -> BillingError {
@@ -36,6 +37,14 @@ fn reference<T>(
     parsed.map_err(|_| malformed(&Method::POST, template))
 }
 
+/// Stripe refuses two items on one subscription that use the same price, which
+/// is exactly what two deployments on one offer are. Each item therefore gets
+/// a price of its own, created inline from the catalogue price and attached to
+/// the same product.
+async fn terms(client: &Client, price: &ProviderPriceId) -> Result<Price, BillingError> {
+    client.get(PRICE, &[price.as_str()], &[]).await
+}
+
 async fn start(
     client: &Client,
     customer: &ProviderCustomerId,
@@ -43,10 +52,15 @@ async fn start(
     price: &ProviderPriceId,
 ) -> Result<ItemRef, BillingError> {
     let deployment = deployment.to_string();
+    let terms = terms(client, price).await?;
+    let amount = terms.unit_amount.to_string();
     let form = Form::new()
         .field("customer", customer.as_str())
         .field("collection_method", "charge_automatically")
-        .field("items[0][price]", price.as_str())
+        .field("items[0][price_data][product]", &terms.product)
+        .field("items[0][price_data][currency]", &terms.currency)
+        .field("items[0][price_data][unit_amount]", &amount)
+        .field("items[0][price_data][recurring][interval]", "month")
         .field("items[0][metadata][deployment_id]", &deployment)
         .field("payment_behavior", FAIL_UNPAID)
         .field("proration_behavior", PRORATE);
@@ -77,12 +91,17 @@ async fn join(
     price: &ProviderPriceId,
 ) -> Result<ItemRef, BillingError> {
     let deployment = deployment.to_string();
+    let terms = terms(client, price).await?;
+    let amount = terms.unit_amount.to_string();
     let form = Form::new()
         .field("subscription", subscription.as_str())
-        .field("price", price.as_str())
+        .field("price_data[product]", &terms.product)
+        .field("price_data[currency]", &terms.currency)
+        .field("price_data[unit_amount]", &amount)
+        .field("price_data[recurring][interval]", "month")
         .field("metadata[deployment_id]", &deployment)
         .field("payment_behavior", FAIL_UNPAID)
-        .field("proration_behavior", PRORATE);
+        .field("proration_behavior", INVOICE_NOW);
 
     let created: Created = client
         .post(
@@ -137,9 +156,14 @@ impl PaymentSubscriptions for StripePaymentProvider {
     }
 
     async fn change_price(&self, item: &ItemRef, price: &ProviderPriceId) -> Result<(), CoreError> {
+        let terms = terms(&self.client, price).await?;
+        let amount = terms.unit_amount.to_string();
         let form = Form::new()
-            .field("price", price.as_str())
-            .field("proration_behavior", PRORATE);
+            .field("price_data[product]", &terms.product)
+            .field("price_data[currency]", &terms.currency)
+            .field("price_data[unit_amount]", &amount)
+            .field("price_data[recurring][interval]", "month")
+            .field("proration_behavior", INVOICE_NOW);
 
         self.client
             .post::<Created>(

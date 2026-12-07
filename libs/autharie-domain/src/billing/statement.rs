@@ -9,6 +9,7 @@ use crate::{
     billing::{
         BillingError, BillingPeriod, Money,
         account::{BillingAccount, provider_reference},
+        events::InvoiceState,
         subscription::SubscriptionId,
         tier::TierCode,
     },
@@ -85,6 +86,17 @@ impl StatementStatus {
     }
 }
 
+impl From<InvoiceState> for StatementStatus {
+    fn from(state: InvoiceState) -> Self {
+        match state {
+            InvoiceState::Open => Self::Sent,
+            InvoiceState::Paid => Self::Paid,
+            InvoiceState::PaymentFailed => Self::PaymentFailed,
+            InvoiceState::Uncollectible => Self::Uncollectible,
+        }
+    }
+}
+
 impl fmt::Display for StatementStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -149,6 +161,43 @@ pub struct ProviderInvoice {
     pub hosted_url: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatementSource {
+    Rated,
+    Provider,
+}
+
+impl fmt::Display for StatementSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rated => f.write_str("rated"),
+            Self::Provider => f.write_str("provider"),
+        }
+    }
+}
+
+impl FromStr for StatementSource {
+    type Err = BillingError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "rated" => Ok(Self::Rated),
+            "provider" => Ok(Self::Provider),
+            _ => Err(BillingError::InvalidStatementSource {
+                value: s.to_string(),
+            }),
+        }
+    }
+}
+
+/// A rated statement may not be invoiced yet; a provider statement is born
+/// from an invoice, so it always has one, and carries no hosted url of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Invoicing {
+    Rated(Option<ProviderInvoice>),
+    Provider(ProviderInvoiceId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
     id: StatementId,
@@ -156,7 +205,7 @@ pub struct Statement {
     period: BillingPeriod,
     lines: Vec<StatementLine>,
     status: StatementStatus,
-    invoice: Option<ProviderInvoice>,
+    invoicing: Invoicing,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -173,6 +222,18 @@ pub struct StatementParts {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderStatementParts {
+    pub id: StatementId,
+    pub organisation_id: OrganisationId,
+    pub period: BillingPeriod,
+    pub lines: Vec<StatementLine>,
+    pub status: StatementStatus,
+    pub invoice: ProviderInvoiceId,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 impl From<StatementParts> for Statement {
     fn from(parts: StatementParts) -> Self {
         Self {
@@ -181,7 +242,22 @@ impl From<StatementParts> for Statement {
             period: parts.period,
             lines: parts.lines,
             status: parts.status,
-            invoice: parts.invoice,
+            invoicing: Invoicing::Rated(parts.invoice),
+            created_at: parts.created_at,
+            updated_at: parts.updated_at,
+        }
+    }
+}
+
+impl From<ProviderStatementParts> for Statement {
+    fn from(parts: ProviderStatementParts) -> Self {
+        Self {
+            id: parts.id,
+            organisation_id: parts.organisation_id,
+            period: parts.period,
+            lines: parts.lines,
+            status: parts.status,
+            invoicing: Invoicing::Provider(parts.invoice),
             created_at: parts.created_at,
             updated_at: parts.updated_at,
         }
@@ -216,10 +292,34 @@ impl Statement {
             period,
             lines,
             status,
-            invoice: None,
+            invoicing: Invoicing::Rated(None),
             created_at: at,
             updated_at: at,
         })
+    }
+
+    pub fn from_provider_invoice(
+        organisation_id: OrganisationId,
+        period: BillingPeriod,
+        lines: Vec<StatementLine>,
+        invoice: ProviderInvoiceId,
+        state: InvoiceState,
+        at: DateTime<Utc>,
+    ) -> Option<Self> {
+        if lines.is_empty() {
+            return None;
+        }
+
+        Some(Self::from(ProviderStatementParts {
+            id: StatementId::new(),
+            organisation_id,
+            period,
+            lines,
+            status: state.into(),
+            invoice,
+            created_at: at,
+            updated_at: at,
+        }))
     }
 
     pub fn advance(
@@ -247,7 +347,9 @@ impl Statement {
         at: DateTime<Utc>,
     ) -> Result<(), BillingError> {
         self.advance(StatementStatus::Sent, at)?;
-        self.invoice = Some(invoice);
+        if let Invoicing::Rated(slot) = &mut self.invoicing {
+            *slot = Some(invoice);
+        }
 
         Ok(())
     }
@@ -276,8 +378,25 @@ impl Statement {
         self.status
     }
 
+    pub fn source(&self) -> StatementSource {
+        match self.invoicing {
+            Invoicing::Rated(_) => StatementSource::Rated,
+            Invoicing::Provider(_) => StatementSource::Provider,
+        }
+    }
+
     pub fn invoice(&self) -> Option<&ProviderInvoice> {
-        self.invoice.as_ref()
+        match &self.invoicing {
+            Invoicing::Rated(invoice) => invoice.as_ref(),
+            Invoicing::Provider(_) => None,
+        }
+    }
+
+    pub fn invoice_id(&self) -> Option<&ProviderInvoiceId> {
+        match &self.invoicing {
+            Invoicing::Rated(invoice) => invoice.as_ref().map(|invoice| &invoice.id),
+            Invoicing::Provider(id) => Some(id),
+        }
     }
 
     pub fn created_at(&self) -> DateTime<Utc> {
@@ -609,5 +728,95 @@ mod tests {
         statement.advance(StatementStatus::Paid, at(6)).unwrap();
 
         assert_eq!(statement.status(), StatementStatus::Paid);
+    }
+
+    /// @provider-billing-A9
+    #[test]
+    fn a_provider_statement_takes_the_status_of_the_invoice_state() {
+        for (state, status) in [
+            (InvoiceState::Open, StatementStatus::Sent),
+            (InvoiceState::Paid, StatementStatus::Paid),
+            (InvoiceState::PaymentFailed, StatementStatus::PaymentFailed),
+            (InvoiceState::Uncollectible, StatementStatus::Uncollectible),
+        ] {
+            let statement = Statement::from_provider_invoice(
+                OrganisationId::new(),
+                period(),
+                vec![line(4900), line(9900)],
+                ProviderInvoiceId::parse("in_9").unwrap(),
+                state,
+                at(2),
+            )
+            .unwrap();
+
+            assert_eq!(statement.status(), status);
+            assert_eq!(statement.source(), StatementSource::Provider);
+            assert_eq!(
+                statement.invoice_id().map(ProviderInvoiceId::as_str),
+                Some("in_9")
+            );
+            assert_eq!(statement.invoice(), None);
+            assert_eq!(statement.total(), Money::from_minor(14800));
+            assert_eq!(statement.created_at(), at(2));
+        }
+    }
+
+    /// @provider-billing-A9
+    #[test]
+    fn a_provider_invoice_without_lines_gives_no_statement() {
+        assert_eq!(
+            Statement::from_provider_invoice(
+                OrganisationId::new(),
+                period(),
+                Vec::new(),
+                ProviderInvoiceId::parse("in_9").unwrap(),
+                InvoiceState::Open,
+                at(2),
+            ),
+            None
+        );
+    }
+
+    /// @provider-billing-A10
+    #[test]
+    fn a_provider_statement_follows_the_existing_transitions_and_never_gets_resent() {
+        let mut statement = Statement::from_provider_invoice(
+            OrganisationId::new(),
+            period(),
+            vec![line(4900)],
+            ProviderInvoiceId::parse("in_9").unwrap(),
+            InvoiceState::Open,
+            at(2),
+        )
+        .unwrap();
+
+        assert!(statement.mark_sent(invoice(), at(3)).is_err());
+        statement
+            .advance(StatementStatus::PaymentFailed, at(3))
+            .unwrap();
+        statement.advance(StatementStatus::Paid, at(4)).unwrap();
+        assert!(statement.advance(StatementStatus::Paid, at(5)).is_err());
+        assert_eq!(statement.invoice(), None);
+    }
+
+    #[test]
+    fn a_composed_or_stored_rated_statement_is_rated() {
+        let statement = statement(StatementStatus::Draft);
+
+        assert_eq!(statement.source(), StatementSource::Rated);
+        assert_eq!(statement.invoice_id(), None);
+    }
+
+    #[test]
+    fn a_source_round_trips_through_its_text() {
+        for source in [StatementSource::Rated, StatementSource::Provider] {
+            assert_eq!(source.to_string().parse::<StatementSource>(), Ok(source));
+        }
+        assert_eq!(
+            "other".parse::<StatementSource>(),
+            Err(BillingError::InvalidStatementSource {
+                value: "other".to_string()
+            })
+        );
     }
 }

@@ -40,8 +40,8 @@ pub use provider_subscription::{
 };
 pub use rating::{FirstInvoice, estimate, first_invoice, rate};
 pub use statement::{
-    ProviderInvoice, ProviderInvoiceId, Statement, StatementId, StatementLine, StatementParts,
-    StatementStatus,
+    ProviderInvoice, ProviderInvoiceId, ProviderStatementParts, Statement, StatementId,
+    StatementLine, StatementParts, StatementSource, StatementStatus,
 };
 pub use subscription::{
     Segment, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
@@ -79,6 +79,9 @@ pub enum BillingError {
 
     #[error("'{value}' is not a statement status")]
     InvalidStatementStatus { value: String },
+
+    #[error("'{value}' is not a statement source")]
+    InvalidStatementSource { value: String },
 
     #[error("invalid {field}: {reason}")]
     InvalidBillingDetails {

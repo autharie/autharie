@@ -62,3 +62,10 @@ pub(crate) struct NewSubscription {
 pub(crate) struct Items {
     pub(crate) data: Vec<Created>,
 }
+
+#[derive(Deserialize)]
+pub(crate) struct Price {
+    pub(crate) product: String,
+    pub(crate) currency: String,
+    pub(crate) unit_amount: i64,
+}

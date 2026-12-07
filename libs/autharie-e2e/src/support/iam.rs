@@ -5,7 +5,9 @@ use autharie_crds::v1alpha::identity_instance::{Branding as ResourceBranding, Ia
 use autharie_domain::CoreError;
 use autharie_domain::action::Action;
 use autharie_domain::billing::ports::SubscriptionRepository;
-use autharie_domain::billing::{BillingPeriod, Money, Subscription, SubscriptionTerms, TierCode};
+use autharie_domain::billing::{
+    BillingPeriod, Money, ProviderSubscriptionItemId, Subscription, SubscriptionTerms, TierCode,
+};
 use autharie_domain::dataplane::value_objects::{DataPlaneId, DeploymentResources};
 use autharie_domain::deployments::environment::Environment;
 use autharie_domain::deployments::network::NetworkAccess;
@@ -201,6 +203,13 @@ impl SubscriptionRepository for OneSubscription {
         deployment_id: &DeploymentId,
     ) -> Result<Option<Subscription>, CoreError> {
         Ok((self.0.deployment_id() == *deployment_id).then(|| self.0.clone()))
+    }
+
+    async fn for_provider_item(
+        &self,
+        _: &ProviderSubscriptionItemId,
+    ) -> Result<Option<Subscription>, CoreError> {
+        Err(unused())
     }
 
     async fn list_in_period(

@@ -231,7 +231,8 @@ pub async fn get_statement_handler(
 mod tests {
     use autharie_core::{
         billing::{
-            Money, ProviderInvoice, ProviderInvoiceId, StatementId, StatementParts, SubscriptionId,
+            InvoiceState, Money, ProviderInvoice, ProviderInvoiceId, StatementId, StatementParts,
+            SubscriptionId,
         },
         deployments::DeploymentId,
         offers::Offer,
@@ -365,5 +366,35 @@ mod tests {
         assert_eq!(summary.status, StatementStatus::Paid);
         assert_eq!(summary.total, 5000);
         assert_eq!(summary.period, period());
+    }
+
+    /// @provider-billing-A9
+    #[test]
+    fn a_provider_statement_shows_its_lines_total_and_status_without_inventing_an_address() {
+        let statement = Statement::from_provider_invoice(
+            OrganisationId::new(),
+            period(),
+            vec![line(4900), line(4900)],
+            ProviderInvoiceId::parse("in_secret").expect("an invoice"),
+            InvoiceState::Open,
+            period().ends_at(),
+        )
+        .expect("a provider statement");
+
+        let summary = StatementSummary::from(&statement);
+        let answer = StatementResponse::from(&StatementView::Stored(statement));
+
+        assert_eq!(summary.status, StatementStatus::Sent);
+        assert_eq!(summary.total, 9800);
+        assert_eq!(summary.hosted_invoice_url, None);
+        assert_eq!(answer.status, StatementViewStatus::Sent);
+        assert_eq!(answer.total, 9800);
+        assert_eq!(answer.lines.len(), 2);
+        assert_eq!(answer.hosted_invoice_url, None);
+        assert!(
+            !serde_json::to_string(&answer)
+                .expect("json")
+                .contains("in_secret")
+        );
     }
 }

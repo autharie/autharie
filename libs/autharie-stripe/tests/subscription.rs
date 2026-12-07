@@ -36,6 +36,14 @@ fn item() -> ItemRef {
     }
 }
 
+fn price_known(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/prices/price_1");
+        then.status(200)
+            .json_body(json!({"product": "prod_1", "currency": "eur", "unit_amount": 4900}));
+    });
+}
+
 fn error_body(kind: &str, code: &str) -> Value {
     json!({"error": {"type": kind, "code": code, "message": "do not echo this"}})
 }
@@ -43,6 +51,7 @@ fn error_body(kind: &str, code: &str) -> Value {
 #[tokio::test]
 async fn the_first_deployment_creates_the_subscription_and_returns_its_item() {
     let server = MockServer::start();
+    price_known(&server);
     let created = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/subscriptions")
@@ -51,7 +60,10 @@ async fn the_first_deployment_creates_the_subscription_and_returns_its_item() {
             .header("Idempotency-Key", format!("sub:{}:add", deployment()))
             .x_www_form_urlencoded_tuple("customer", "cus_1")
             .x_www_form_urlencoded_tuple("collection_method", "charge_automatically")
-            .x_www_form_urlencoded_tuple("items[0][price]", "price_1")
+            .x_www_form_urlencoded_tuple("items[0][price_data][product]", "prod_1")
+            .x_www_form_urlencoded_tuple("items[0][price_data][currency]", "eur")
+            .x_www_form_urlencoded_tuple("items[0][price_data][unit_amount]", "4900")
+            .x_www_form_urlencoded_tuple("items[0][price_data][recurring][interval]", "month")
             .x_www_form_urlencoded_tuple(
                 "items[0][metadata][deployment_id]",
                 deployment().to_string(),
@@ -78,14 +90,18 @@ async fn the_first_deployment_creates_the_subscription_and_returns_its_item() {
 #[tokio::test]
 async fn a_later_deployment_adds_an_item_to_the_existing_subscription() {
     let server = MockServer::start();
+    price_known(&server);
     let created = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/subscription_items")
             .header("Idempotency-Key", format!("sub:{}:add", deployment()))
             .x_www_form_urlencoded_tuple("subscription", "sub_1")
-            .x_www_form_urlencoded_tuple("price", "price_1")
+            .x_www_form_urlencoded_tuple("price_data[product]", "prod_1")
+            .x_www_form_urlencoded_tuple("price_data[currency]", "eur")
+            .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
+            .x_www_form_urlencoded_tuple("price_data[recurring][interval]", "month")
             .x_www_form_urlencoded_tuple("metadata[deployment_id]", deployment().to_string())
-            .x_www_form_urlencoded_tuple("proration_behavior", "create_prorations")
+            .x_www_form_urlencoded_tuple("proration_behavior", "always_invoice")
             .x_www_form_urlencoded_tuple("payment_behavior", "error_if_incomplete");
         then.status(200).json_body(json!({"id": "si_2"}));
     });
@@ -108,6 +124,7 @@ async fn a_later_deployment_adds_an_item_to_the_existing_subscription() {
 #[tokio::test]
 async fn a_subscription_answer_without_an_item_is_a_provider_failure() {
     let server = MockServer::start();
+    price_known(&server);
     server.mock(|when, then| {
         when.method(POST).path("/v1/subscriptions");
         then.status(200)
@@ -128,6 +145,7 @@ async fn a_subscription_answer_without_an_item_is_a_provider_failure() {
 #[tokio::test]
 async fn an_incomplete_subscription_is_a_refused_payment() {
     let server = MockServer::start();
+    price_known(&server);
     server.mock(|when, then| {
         when.method(POST).path("/v1/subscriptions");
         then.status(200).json_body(json!({
@@ -152,6 +170,7 @@ async fn an_incomplete_subscription_is_a_refused_payment() {
 async fn a_card_refusal_is_a_refused_payment_whose_reason_is_generic() {
     for (status, kind) in [(402, "card_error"), (400, "card_error"), (402, "api_error")] {
         let server = MockServer::start();
+        price_known(&server);
         server.mock(|when, then| {
             when.method(POST).path("/v1/subscriptions");
             then.status(status)
@@ -177,6 +196,7 @@ async fn a_card_refusal_is_a_refused_payment_whose_reason_is_generic() {
 async fn any_other_failure_is_a_provider_failure() {
     for status in [500, 400, 429] {
         let server = MockServer::start();
+        price_known(&server);
         server.mock(|when, then| {
             when.method(POST).path("/v1/subscription_items");
             then.status(status)
@@ -203,12 +223,16 @@ async fn any_other_failure_is_a_provider_failure() {
 #[tokio::test]
 async fn changing_the_price_updates_the_item_with_a_proration() {
     let server = MockServer::start();
+    price_known(&server);
     let updated = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/subscription_items/si_1")
             .header("Idempotency-Key", "sub:si_1:price:price_1")
-            .x_www_form_urlencoded_tuple("price", "price_1")
-            .x_www_form_urlencoded_tuple("proration_behavior", "create_prorations");
+            .x_www_form_urlencoded_tuple("price_data[product]", "prod_1")
+            .x_www_form_urlencoded_tuple("price_data[currency]", "eur")
+            .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
+            .x_www_form_urlencoded_tuple("price_data[recurring][interval]", "month")
+            .x_www_form_urlencoded_tuple("proration_behavior", "always_invoice");
         then.status(200).json_body(json!({"id": "si_1"}));
     });
 
@@ -345,25 +369,26 @@ fn subscription_invoice(extra: Value) -> Value {
         "id": "in_1",
         "customer": "cus_1",
         "subscription": "sub_1",
+        "created": instant(2026, 12, 1),
         "period_start": instant(2026, 11, 15),
         "lines": {"data": [
             {
                 "amount": 4900,
                 "description": "1 x Pro",
                 "period": {"start": instant(2026, 12, 1), "end": instant(2027, 1, 1)},
-                "metadata": {"deployment_id": deployment().to_string()}
+                "subscription_item": "si_1"
             },
             {
                 "amount": 100,
-                "description": "no deployment",
+                "description": "no item",
                 "period": {"start": instant(2026, 12, 1), "end": instant(2027, 1, 1)},
-                "metadata": {}
+                "subscription_item": null
             },
             {
                 "amount": 200,
-                "description": "bad deployment",
+                "description": "bad item",
                 "period": {"start": instant(2026, 12, 1), "end": instant(2027, 1, 1)},
-                "metadata": {"deployment_id": "not-a-uuid"}
+                "subscription_item": "not an item"
             }
         ]}
     });
@@ -397,8 +422,12 @@ fn the_four_invoice_events_of_a_subscription_carry_its_lines_and_state() {
         assert_eq!(invoice, ProviderInvoiceId::parse("in_1").unwrap());
         assert_eq!(period, BillingPeriod::new(2026, 12).unwrap(), "{kind}");
         assert_eq!(read_state, state);
-        assert_eq!(lines.len(), 1, "lines without a deployment are skipped");
-        assert_eq!(lines[0].deployment, deployment());
+        assert_eq!(
+            lines.len(),
+            1,
+            "lines without a subscription item are skipped"
+        );
+        assert_eq!(lines[0].item.as_str(), "si_1");
         assert_eq!(lines[0].amount, Money::from_minor(4900));
         assert_eq!(lines[0].description, "1 x Pro");
         assert_eq!(
@@ -413,10 +442,28 @@ fn the_four_invoice_events_of_a_subscription_carry_its_lines_and_state() {
 }
 
 #[test]
+fn the_period_is_the_month_the_invoice_was_issued_even_when_a_line_looks_back() {
+    let kind = read(
+        "invoice.paid",
+        subscription_invoice(json!({"lines": {"data": [{
+            "amount": -1200,
+            "description": "Unused time",
+            "subscription_item": "si_1",
+            "period": {"start": instant(2026, 11, 20), "end": instant(2026, 12, 1)},
+        }]}})),
+    );
+
+    let ProviderEventKind::SubscriptionInvoice { period, .. } = kind else {
+        panic!("not a subscription invoice");
+    };
+    assert_eq!(period, BillingPeriod::new(2026, 12).unwrap());
+}
+
+#[test]
 fn the_period_falls_back_to_the_invoice_start_when_there_are_no_lines() {
     let kind = read(
         "invoice.paid",
-        subscription_invoice(json!({"lines": {"data": []}})),
+        subscription_invoice(json!({"created": null, "lines": {"data": []}})),
     );
 
     let ProviderEventKind::SubscriptionInvoice { period, lines, .. } = kind else {
@@ -467,7 +514,7 @@ fn a_partial_subscription_invoice_is_ignored() {
         json!({"id": "in_1", "subscription": "sub_1"}),
         json!({"subscription": "sub_1", "customer": "cus_1", "period_start": 1}),
         subscription_invoice(json!({"customer": null})),
-        subscription_invoice(json!({"lines": "nope", "period_start": null})),
+        subscription_invoice(json!({"lines": "nope", "created": null, "period_start": null})),
     ] {
         assert_eq!(
             read("invoice.finalized", object),

@@ -1,12 +1,10 @@
 use chrono::{DateTime, Utc};
 
-use crate::{
-    billing::{
-        BillingError, BillingPeriod, Money,
-        account::{ProviderCustomerId, provider_reference},
-        statement::{ProviderInvoiceId, StatementId},
-    },
-    deployments::DeploymentId,
+use crate::billing::{
+    BillingError, BillingPeriod, Money,
+    account::{ProviderCustomerId, provider_reference},
+    provider_subscription::ProviderSubscriptionItemId,
+    statement::{ProviderInvoiceId, StatementId},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -37,7 +35,7 @@ impl ProviderPaymentMethodId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderInvoiceLine {
-    pub deployment: DeploymentId,
+    pub item: ProviderSubscriptionItemId,
     pub description: String,
     pub amount: Money,
     pub period_start: DateTime<Utc>,
@@ -93,7 +91,7 @@ mod tests {
     #[test]
     fn a_subscription_invoice_carries_one_line_per_deployment_and_its_state() {
         let line = |amount| ProviderInvoiceLine {
-            deployment: DeploymentId(uuid::Uuid::nil()),
+            item: ProviderSubscriptionItemId::parse("si_1").unwrap(),
             description: "1 x editor".to_string(),
             amount: Money::from_minor(amount),
             period_start: DateTime::UNIX_EPOCH,

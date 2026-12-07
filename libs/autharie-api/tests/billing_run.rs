@@ -164,6 +164,19 @@ impl Installation {
         .expect("a subscription");
     }
 
+    async fn manage_at_the_provider(&self, deployment: Uuid) {
+        sqlx::query(
+            "UPDATE billing_subscriptions \
+             SET provider_subscription_id = 'sub_run', provider_item_id = $2 \
+             WHERE deployment_id = $1",
+        )
+        .bind(deployment)
+        .bind(format!("si_{}", deployment.simple()))
+        .execute(&self.pool)
+        .await
+        .expect("a provider item");
+    }
+
     async fn upgrade_in_march(&self) {
         self.subscribe(
             self.organisation,
@@ -656,6 +669,103 @@ async fn a_statement_stripe_refuses_is_counted_and_the_others_still_go_out() {
         assert_eq!(sent[0].0, "sent");
         let refused = installation.statements_of(installation.neighbour).await;
         assert_eq!(refused[0].0, "draft");
+    })
+    .await;
+}
+
+/// @provider-billing-A11
+#[tokio::test]
+async fn closing_rates_the_legacy_subscription_and_never_the_provider_managed_one() {
+    scenario(async |installation| {
+        let customer = customer_id();
+        let invoice = invoice_id();
+        let managed = Uuid::new_v4();
+        installation
+            .subscribe(
+                installation.organisation,
+                installation.deployment,
+                1,
+                4900,
+                at(3, 1, 0),
+                None,
+            )
+            .await;
+        installation
+            .subscribe(
+                installation.organisation,
+                managed,
+                2,
+                9900,
+                at(3, 1, 0),
+                None,
+            )
+            .await;
+        installation.manage_at_the_provider(managed).await;
+        installation
+            .account(installation.organisation, Some(&customer), "valid")
+            .await;
+        let server = MockServer::start();
+        let stripe = Stripe::accepting(&server, &customer, &invoice);
+
+        let run = installation
+            .service()
+            .run_billing(&provider(&server), march(), month_end())
+            .await
+            .expect("a run");
+
+        assert_eq!((run.closed, run.sent, run.failed), (1, 1, 0));
+        assert_eq!(
+            installation.statements_of(installation.organisation).await,
+            vec![(
+                "sent".to_string(),
+                Some(invoice),
+                Some(HOSTED_URL.to_string()),
+                1
+            )]
+        );
+        assert_eq!(stripe.calls(), (1, 1, 1));
+    })
+    .await;
+}
+
+/// @provider-billing-A11
+#[tokio::test]
+async fn an_organisation_with_provider_managed_subscriptions_only_is_neither_rated_nor_invoiced() {
+    scenario(async |installation| {
+        let customer = customer_id();
+        installation
+            .subscribe(
+                installation.organisation,
+                installation.deployment,
+                2,
+                9900,
+                at(3, 1, 0),
+                None,
+            )
+            .await;
+        installation
+            .manage_at_the_provider(installation.deployment)
+            .await;
+        installation
+            .account(installation.organisation, Some(&customer), "valid")
+            .await;
+        let server = MockServer::start();
+        let stripe = Stripe::accepting(&server, &customer, &invoice_id());
+
+        let run = installation
+            .service()
+            .run_billing(&provider(&server), march(), month_end())
+            .await
+            .expect("a run");
+
+        assert_eq!((run.closed, run.sent, run.failed), (0, 0, 0));
+        assert!(
+            installation
+                .statements_of(installation.organisation)
+                .await
+                .is_empty()
+        );
+        assert_eq!(stripe.calls(), (0, 0, 0));
     })
     .await;
 }
