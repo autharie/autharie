@@ -116,8 +116,12 @@ pub struct CatalogueOffer {
     pub code: TierCode,
     pub name: String,
     pub description: Option<String>,
-    /// The monthly price excluding tax: what the provider is told.
+    /// The monthly price including tax: what the customer pays, and what the provider
+    /// shows.
     pub price: Money,
+    /// The same price excluding tax and the rate it comes from, kept with the price.
+    pub price_excluding_tax: Money,
+    pub vat_rate_bp: u32,
     pub unit: BillingUnit,
 }
 

@@ -31,27 +31,35 @@ async fn new_price(
 ) -> Result<ProviderPriceId, BillingError> {
     let key = match replacing {
         Some(old) => format!(
-            "offer:{}:price:{}:{}:{}",
+            "offer:{}:price:{}:{}:{}:{}:{}",
             offer.code,
             old.as_str(),
             offer.price.minor(),
+            offer.price_excluding_tax.minor(),
+            offer.vat_rate_bp,
             offer.unit
         ),
         None => format!(
-            "offer:{}:price:{}:{}",
+            "offer:{}:price:{}:{}:{}:{}",
             offer.code,
             offer.price.minor(),
+            offer.price_excluding_tax.minor(),
+            offer.vat_rate_bp,
             offer.unit
         ),
     };
     let amount = offer.price.minor().to_string();
+    let excluding_tax = offer.price_excluding_tax.minor().to_string();
+    let vat_rate = offer.vat_rate_bp.to_string();
     let form = Form::new()
         .field("product", product.as_str())
         .field("currency", CURRENCY)
         .field("unit_amount", &amount)
-        .field("tax_behavior", "exclusive")
+        .field("tax_behavior", "inclusive")
         .field("metadata[offer_code]", offer.code.as_str())
         .field("metadata[unit]", offer.unit.as_str())
+        .field("metadata[price_excluding_tax]", &excluding_tax)
+        .field("metadata[vat_rate_bp]", &vat_rate)
         .field("recurring[interval]", "month");
 
     let created: Created = client.post(PRICES, &[], &form, &key).await?;

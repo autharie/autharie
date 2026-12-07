@@ -154,7 +154,9 @@ fn catalogue_offer(tier: &Tier) -> CatalogueOffer {
         code: tier.code.clone(),
         name: tier.name.clone(),
         description: tier.description.clone(),
-        price: tier.entered_price,
+        price: tier.monthly_price,
+        price_excluding_tax: tier.entered_price,
+        vat_rate_bp: tier.vat_rate_bp,
         unit: tier.unit,
     }
 }
@@ -254,7 +256,10 @@ where
                 .map_err(unavailable)?;
         }
 
-        if before.entered_price != after.entered_price {
+        if before.monthly_price != after.monthly_price
+            || before.entered_price != after.entered_price
+            || before.vat_rate_bp != after.vat_rate_bp
+        {
             let price = self
                 .catalogue
                 .replace_price(&refs, &catalogue_offer(after))
@@ -672,6 +677,33 @@ mod tests {
         assert_eq!(tier.entered_price, Money::from_minor(1000));
         assert_eq!(tier.vat_rate_bp, 2_000);
         assert_eq!(tier.monthly_price, Money::from_minor(1200));
+    }
+
+    /// @offer-pricing-A6
+    #[tokio::test]
+    async fn the_provider_is_told_the_price_including_tax() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, None);
+        writing(&mut tiers, &log);
+
+        service(tiers, Catalogue::working(&log), operator())
+            .create_offer(
+                caller(),
+                NewOffer {
+                    price: Money::from_minor(10_000),
+                    vat_rate_bp: 2_000,
+                    ..new_offer()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            entries(&log)[0].contains(" 12000 "),
+            "the catalogue got the price with the tax: {:?}",
+            entries(&log)
+        );
     }
 
     /// @offer-pricing-A2
