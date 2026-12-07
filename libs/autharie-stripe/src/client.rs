@@ -44,6 +44,40 @@ pub(crate) fn https_url(
     }
 }
 
+const REFUSED: &str = "the card or the payment method was refused";
+
+/// A call the provider answered with an error, kept apart from `BillingError`
+/// so a caller can tell "already gone" from "down".
+pub(crate) struct Failed {
+    status: Option<u16>,
+    code: Option<String>,
+    error: BillingError,
+}
+
+impl Failed {
+    fn transport(error: BillingError) -> Self {
+        Self {
+            status: None,
+            code: None,
+            error,
+        }
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.status == Some(404) || self.code.as_deref() == Some("resource_missing")
+    }
+
+    pub(crate) fn is_last_item(&self) -> bool {
+        self.code.as_deref() == Some("subscription_item_deletion_last_item")
+    }
+}
+
+impl From<Failed> for BillingError {
+    fn from(failed: Failed) -> Self {
+        failed.error
+    }
+}
+
 #[derive(Deserialize)]
 struct ErrorEnvelope {
     error: Option<ErrorDetail>,
@@ -87,6 +121,7 @@ fn token(value: &str) -> Option<&str> {
     shaped.then_some(value)
 }
 
+#[derive(Clone)]
 pub(crate) struct Client {
     http: reqwest::Client,
     base: Url,
@@ -184,7 +219,47 @@ impl Client {
             .build()
             .map_err(|_| failure(&Method::POST, template, "the request could not be built"))?;
 
-        self.run(&Method::POST, template, request).await
+        self.run(&Method::POST, template, request)
+            .await
+            .map_err(BillingError::from)
+    }
+
+    pub(crate) async fn delete<T: DeserializeOwned>(
+        &self,
+        template: &'static str,
+        args: &[&str],
+        query: &[(&str, &str)],
+        key: &str,
+    ) -> Result<T, Failed> {
+        debug!(method = "DELETE", path = template, "stripe request");
+
+        let url = self
+            .url(template, args)
+            .ok_or_else(|| failure(&Method::DELETE, template, "the path is not valid"))
+            .map_err(Failed::transport)?;
+
+        let idempotency = HeaderValue::from_str(key)
+            .map_err(|_| {
+                failure(
+                    &Method::DELETE,
+                    template,
+                    "the idempotency key is not a valid header",
+                )
+            })
+            .map_err(Failed::transport)?;
+
+        let request = self
+            .http
+            .delete(url)
+            .bearer_auth(self.secret_key.expose_secret())
+            .header(STRIPE_VERSION, STRIPE_API_VERSION)
+            .header(IDEMPOTENCY_KEY, idempotency)
+            .query(query)
+            .build()
+            .map_err(|_| failure(&Method::DELETE, template, "the request could not be built"))
+            .map_err(Failed::transport)?;
+
+        self.run(&Method::DELETE, template, request).await
     }
 
     pub(crate) async fn get<T: DeserializeOwned>(
@@ -208,7 +283,9 @@ impl Client {
             .build()
             .map_err(|_| failure(&Method::GET, template, "the request could not be built"))?;
 
-        self.run(&Method::GET, template, request).await
+        self.run(&Method::GET, template, request)
+            .await
+            .map_err(BillingError::from)
     }
 
     async fn run<T: DeserializeOwned>(
@@ -216,21 +293,20 @@ impl Client {
         method: &Method,
         template: &str,
         request: Request,
-    ) -> Result<T, BillingError> {
+    ) -> Result<T, Failed> {
         let response = self
             .http
             .execute(request)
             .await
-            .map_err(|error| transport(method, template, &error))?;
+            .map_err(|error| Failed::transport(transport(method, template, &error)))?;
 
         if !response.status().is_success() {
             return Err(refusal(method, template, response).await);
         }
 
-        response
-            .json()
-            .await
-            .map_err(|_| failure(method, template, "the answer could not be read"))
+        response.json().await.map_err(|_| {
+            Failed::transport(failure(method, template, "the answer could not be read"))
+        })
     }
 }
 
@@ -246,7 +322,7 @@ fn transport(method: &Method, template: &str, error: &reqwest::Error) -> Billing
     failure(method, template, cause)
 }
 
-async fn refusal(method: &Method, template: &str, response: Response) -> BillingError {
+async fn refusal(method: &Method, template: &str, response: Response) -> Failed {
     let status = response.status().as_u16();
     let detail = response
         .bytes()
@@ -273,7 +349,26 @@ async fn refusal(method: &Method, template: &str, response: Response) -> Billing
         reason.push_str(&format!(", code {code}"));
     }
 
-    BillingError::Provider { reason }
+    let refused = status == 402
+        || detail
+            .as_ref()
+            .and_then(|detail| detail.kind.as_deref())
+            .is_some_and(|kind| kind == "card_error");
+    let code = detail.and_then(|detail| detail.code);
+
+    let error = if refused {
+        BillingError::PaymentRefused {
+            reason: REFUSED.to_string(),
+        }
+    } else {
+        BillingError::Provider { reason }
+    };
+
+    Failed {
+        status: Some(status),
+        code,
+        error,
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ mod catalogue;
 mod client;
 mod form;
 mod invoice;
+mod subscription;
 mod webhook;
 mod wire;
 
@@ -54,6 +55,7 @@ impl fmt::Debug for StripeConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct StripePaymentProvider {
     client: Client,
     webhook_secret: SecretString,

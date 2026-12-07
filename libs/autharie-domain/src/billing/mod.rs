@@ -27,7 +27,10 @@ pub use catalogue::{
     BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue, ProviderPriceId,
     ProviderProductId,
 };
-pub use events::{ProviderEvent, ProviderEventId, ProviderEventKind, ProviderPaymentMethodId};
+pub use events::{
+    InvoiceState, ProviderEvent, ProviderEventId, ProviderEventKind, ProviderInvoiceLine,
+    ProviderPaymentMethodId,
+};
 pub use money::Money;
 pub use offers_admin::{NewOffer, OfferChanges, OfferOverview};
 pub use period::BillingPeriod;

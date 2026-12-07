@@ -50,3 +50,15 @@ pub(crate) struct Found {
 pub(crate) struct Search {
     pub(crate) data: Vec<Found>,
 }
+
+#[derive(Deserialize)]
+pub(crate) struct NewSubscription {
+    pub(crate) id: String,
+    pub(crate) status: Option<String>,
+    pub(crate) items: Option<Items>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Items {
+    pub(crate) data: Vec<Created>,
+}
