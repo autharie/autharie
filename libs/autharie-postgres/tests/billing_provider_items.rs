@@ -4,7 +4,7 @@ use autharie_domain::{
     CoreError,
     billing::{
         BillingAccount, BillingAddress, BillingAddressInput, BillingDetails, BillingEmail,
-        BillingName, ItemRef, Money, PaymentMethodStatus, ProviderCustomerId,
+        BillingName, BillingPeriod, ItemRef, Money, PaymentMethodStatus, ProviderCustomerId,
         ProviderSubscriptionId, ProviderSubscriptionItemId, Subscription, SubscriptionTerms,
         TierCode,
         ports::{BillingAccountRepository, SubscriptionRepository},
@@ -237,4 +237,43 @@ async fn a_row_holding_an_item_without_its_subscription_is_refused() {
     .expect("the database is set");
 
     assert!(outcome);
+}
+
+/// @provider-billing-A11
+#[tokio::test]
+async fn provider_managed_rows_are_left_out_of_what_closing_rates() {
+    let _pool = pool_or_skip!();
+    let period = BillingPeriod::new(2026, 12).unwrap();
+
+    let (rated, billable_with_both, billable_provider_only, open_billable) = scratch(async |tx| {
+        let subscriptions = PostgresSubscriptionRepository::new(&tx);
+        let both = OrganisationId(Uuid::new_v4());
+        let provider_only = OrganisationId(Uuid::new_v4());
+        let legacy = Subscription::open(both, DeploymentId(Uuid::new_v4()), terms(), at(1));
+        let managed = Subscription::open(both, DeploymentId(Uuid::new_v4()), terms(), at(1))
+            .with_provider_item(Some(item()));
+        let managed_alone =
+            Subscription::open(provider_only, DeploymentId(Uuid::new_v4()), terms(), at(1))
+                .with_provider_item(Some(item()));
+        for subscription in [&legacy, &managed, &managed_alone] {
+            subscriptions.open(subscription).await?;
+        }
+
+        let billable = subscriptions.organisations_billable_in(period).await?;
+
+        Ok((
+            subscriptions.list_in_period(&both, period).await?,
+            billable.contains(&both),
+            billable.contains(&provider_only),
+            subscriptions.list_open_billable(&both).await?.len(),
+        ))
+    })
+    .await
+    .expect("the database is set");
+
+    assert_eq!(rated.len(), 1);
+    assert_eq!(rated[0].provider_item(), None);
+    assert!(billable_with_both);
+    assert!(!billable_provider_only);
+    assert_eq!(open_billable, 2);
 }

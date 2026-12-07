@@ -9,7 +9,7 @@ use crate::{
         BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
         BillingSuspensionId, CardSummary, ProviderCustomerId, ProviderEvent, ProviderEventId,
         ProviderInvoice, ProviderInvoiceId, ProviderPaymentMethodId, Statement, StatementId,
-        Subscription, Tier, TierCode,
+        StatementSource, Subscription, Tier, TierCode,
     },
     deployments::DeploymentId,
     organisation::OrganisationId,
@@ -51,12 +51,14 @@ pub trait SubscriptionRepository: Send + Sync {
         deployment_id: &DeploymentId,
     ) -> impl Future<Output = Result<Option<Subscription>, CoreError>> + Send;
 
+    /// The rows Autharie rates itself: provider-managed rows are left out.
     fn list_in_period(
         &self,
         organisation_id: &OrganisationId,
         period: BillingPeriod,
     ) -> impl Future<Output = Result<Vec<Subscription>, CoreError>> + Send;
 
+    /// The organisations with something to rate: provider-managed rows are left out.
     fn organisations_billable_in(
         &self,
         period: BillingPeriod,
@@ -99,6 +101,7 @@ pub trait StatementRepository: Send + Sync {
         &self,
         organisation_id: &OrganisationId,
         period: BillingPeriod,
+        source: StatementSource,
     ) -> impl Future<Output = Result<Option<Statement>, CoreError>> + Send;
 
     fn find_by_invoice(

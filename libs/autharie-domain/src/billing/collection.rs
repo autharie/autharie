@@ -1,10 +1,12 @@
 use chrono::{DateTime, Utc};
+use tracing::warn;
 
 use crate::{
     CoreError,
     billing::{
-        BillingError, BillingSuspension, BillingSuspensionId, PaymentMethodStatus,
-        ProviderCustomerId, ProviderInvoiceId, ProviderPaymentMethodId, Statement, StatementId,
+        BillingError, BillingPeriod, BillingSuspension, BillingSuspensionId, InvoiceState,
+        PaymentMethodStatus, ProviderCustomerId, ProviderInvoiceId, ProviderInvoiceLine,
+        ProviderPaymentMethodId, Statement, StatementId, StatementLine, StatementSource,
         StatementStatus, Subscription,
         ports::{
             BillingAccountRepository, BillingSuspensionRepository, DeploymentPower,
@@ -33,6 +35,105 @@ where
     O: OrganisationRepository,
     D: DeploymentPower,
 {
+    pub async fn subscription_invoice(
+        &self,
+        customer: &ProviderCustomerId,
+        invoice: &ProviderInvoiceId,
+        period: BillingPeriod,
+        lines: &[ProviderInvoiceLine],
+        state: InvoiceState,
+        now: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        let Some(account) = self.accounts.find_by_customer(customer).await? else {
+            warn!(
+                invoice = invoice.as_str(),
+                "a provider invoice names a customer with no billing account"
+            );
+            return Ok(());
+        };
+        let organisation_id = account.organisation_id;
+
+        match self
+            .statements
+            .find_by_period(&organisation_id, period, StatementSource::Provider)
+            .await?
+        {
+            Some(existing) if existing.invoice_id() != Some(invoice) => {
+                warn!(
+                    organisation = %organisation_id,
+                    %period,
+                    invoice = invoice.as_str(),
+                    "the period already has a provider statement for another invoice"
+                );
+                return Ok(());
+            }
+            Some(_) => {}
+            None => {
+                let lines = self.provider_lines(&organisation_id, lines).await?;
+                let Some(statement) = Statement::from_provider_invoice(
+                    organisation_id,
+                    period,
+                    lines,
+                    invoice.clone(),
+                    state,
+                    now,
+                ) else {
+                    warn!(
+                        organisation = %organisation_id,
+                        invoice = invoice.as_str(),
+                        "a provider invoice has no line Autharie can attribute to a deployment"
+                    );
+                    return Ok(());
+                };
+
+                self.statements.insert(&statement).await?;
+            }
+        }
+
+        match state {
+            InvoiceState::Open => Ok(()),
+            InvoiceState::Paid => self.invoice_paid(invoice, None, now).await,
+            InvoiceState::PaymentFailed => self.payment_failed(invoice, None, now).await,
+            InvoiceState::Uncollectible => self.uncollectible(invoice, None, now).await,
+        }
+    }
+
+    async fn provider_lines(
+        &self,
+        organisation_id: &OrganisationId,
+        lines: &[ProviderInvoiceLine],
+    ) -> Result<Vec<StatementLine>, CoreError> {
+        let mut resolved = Vec::with_capacity(lines.len());
+
+        for line in lines {
+            let Some(subscription) = self
+                .subscriptions
+                .latest_for(&line.deployment)
+                .await?
+                .filter(|subscription| subscription.organisation_id() == *organisation_id)
+            else {
+                warn!(
+                    deployment = %line.deployment,
+                    "a provider invoice line names a deployment with no subscription"
+                );
+                continue;
+            };
+
+            resolved.push(StatementLine {
+                deployment_id: line.deployment,
+                subscription_id: subscription.id(),
+                tier: subscription.terms().tier.clone(),
+                monthly_price: subscription.terms().monthly_price,
+                starts_at: line.period_start,
+                ends_at: line.period_end,
+                covered_seconds: (line.period_end - line.period_start).num_seconds().max(0),
+                amount: line.amount,
+            });
+        }
+
+        Ok(resolved)
+    }
+
     pub async fn invoice_paid(
         &self,
         invoice: &ProviderInvoiceId,
@@ -363,6 +464,7 @@ mod tests {
 
     #[derive(Debug, Clone, PartialEq)]
     enum Written {
+        Inserted(StatementStatus, usize),
         Statement(StatementId, StatementStatus),
         Account(PaymentMethodStatus),
         Organisation(OrganisationStatus),
@@ -523,12 +625,37 @@ mod tests {
                     world
                         .statements
                         .iter()
-                        .find(|statement| {
-                            statement.invoice().map(|issued| &issued.id) == Some(invoice)
-                        })
+                        .find(|statement| statement.invoice_id() == Some(invoice))
                         .cloned()
                 });
                 Box::pin(async move { Ok(found) })
+            });
+            let world = self.world.clone();
+            mock.expect_find_by_period()
+                .returning(move |organisation_id, period, source| {
+                    let found = world.with(|world| {
+                        world
+                            .statements
+                            .iter()
+                            .find(|statement| {
+                                statement.organisation_id() == *organisation_id
+                                    && statement.period() == period
+                                    && statement.source() == source
+                            })
+                            .cloned()
+                    });
+                    Box::pin(async move { Ok(found) })
+                });
+            let world = self.world.clone();
+            mock.expect_insert().returning(move |statement| {
+                world.with(|world| {
+                    world.statements.push(statement.clone());
+                    world.written.push(Written::Inserted(
+                        statement.status(),
+                        statement.lines().len(),
+                    ));
+                });
+                Box::pin(async { Ok(true) })
             });
             let world = self.world.clone();
             mock.expect_find().returning(move |id| {
@@ -577,6 +704,16 @@ mod tests {
             let world = self.world.clone();
             mock.expect_find().returning(move |_| {
                 let found = world.with(|world| world.account.clone());
+                Box::pin(async move { Ok(found) })
+            });
+            let world = self.world.clone();
+            mock.expect_find_by_customer().returning(move |customer| {
+                let found = world.with(|world| {
+                    world
+                        .account
+                        .clone()
+                        .filter(|account| account.customer.as_ref() == Some(customer))
+                });
                 Box::pin(async move { Ok(found) })
             });
             let world = self.world.clone();
@@ -881,6 +1018,413 @@ mod tests {
             suspended_at: at(10),
             lifted_at: None,
         }
+    }
+
+    fn provider_line(deployment_id: DeploymentId, amount: i64) -> ProviderInvoiceLine {
+        ProviderInvoiceLine {
+            deployment: deployment_id,
+            description: "1 x editor".to_string(),
+            amount: Money::from_minor(amount),
+            period_start: period().starts_at(),
+            period_end: period().ends_at(),
+        }
+    }
+
+    async fn deliver(
+        fixture: &Fixture,
+        organisation_id: &OrganisationId,
+        invoice: &str,
+        state: InvoiceState,
+        lines: &[ProviderInvoiceLine],
+        day: u32,
+    ) {
+        let customer = account(*organisation_id, PaymentMethodStatus::Valid)
+            .customer
+            .expect("a customer");
+
+        fixture
+            .collection()
+            .subscription_invoice(
+                &customer,
+                &invoice_id(invoice),
+                period(),
+                lines,
+                state,
+                at(day),
+            )
+            .await
+            .expect("mirrored");
+    }
+
+    fn provider_fixture(organisation: &Organisation) -> Fixture {
+        Fixture::new()
+            .with_organisation(organisation.clone())
+            .with_account(account(organisation.id, PaymentMethodStatus::Valid))
+            .with_subscription(open_subscription(organisation.id, deployment(1), 4900))
+            .with_subscription(open_subscription(organisation.id, deployment(2), 9900))
+    }
+
+    fn two_lines() -> Vec<ProviderInvoiceLine> {
+        vec![
+            provider_line(deployment(1), 4900),
+            provider_line(deployment(2), 9900),
+        ]
+    }
+
+    fn stored(fixture: &Fixture) -> Vec<Statement> {
+        fixture.world.with(|world| world.statements.clone())
+    }
+
+    /// @provider-billing-A9
+    #[tokio::test]
+    async fn an_open_provider_invoice_becomes_a_sent_statement_with_a_line_per_deployment() {
+        let organisation = organisation();
+        let fixture = provider_fixture(&organisation);
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Open,
+            &two_lines(),
+            1,
+        )
+        .await;
+
+        let statements = stored(&fixture);
+        assert_eq!(statements.len(), 1);
+        let statement = &statements[0];
+        assert_eq!(statement.source(), StatementSource::Provider);
+        assert_eq!(statement.status(), StatementStatus::Sent);
+        assert_eq!(statement.invoice_id(), Some(&invoice_id("in_p1")));
+        assert_eq!(statement.invoice(), None);
+        assert_eq!(statement.total(), Money::from_minor(14800));
+        assert_eq!(
+            statement
+                .lines()
+                .iter()
+                .map(|line| (line.deployment_id, line.amount, line.covered_seconds))
+                .collect::<Vec<_>>(),
+            vec![
+                (deployment(1), Money::from_minor(4900), period().seconds()),
+                (deployment(2), Money::from_minor(9900), period().seconds()),
+            ]
+        );
+        assert_eq!(
+            fixture.written(),
+            vec![Written::Inserted(StatementStatus::Sent, 2)]
+        );
+    }
+
+    /// @provider-billing-A9
+    #[tokio::test]
+    async fn the_paid_event_moves_the_provider_statement_to_paid_and_the_method_valid() {
+        let organisation = organisation();
+        let fixture = Fixture::new()
+            .with_organisation(organisation.clone())
+            .with_account(account(organisation.id, PaymentMethodStatus::Failing))
+            .with_subscription(open_subscription(organisation.id, deployment(1), 4900))
+            .with_subscription(open_subscription(organisation.id, deployment(2), 9900));
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Open,
+            &two_lines(),
+            1,
+        )
+        .await;
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Paid,
+            &two_lines(),
+            2,
+        )
+        .await;
+
+        let statement = stored(&fixture).remove(0);
+        assert_eq!(stored(&fixture).len(), 1);
+        assert_eq!(statement.status(), StatementStatus::Paid);
+        assert_eq!(statement.updated_at(), at(2));
+        assert_eq!(
+            fixture.written(),
+            vec![
+                Written::Inserted(StatementStatus::Sent, 2),
+                Written::Statement(statement.id(), StatementStatus::Paid),
+                Written::Account(PaymentMethodStatus::Valid),
+            ]
+        );
+    }
+
+    /// @provider-billing-A9
+    #[tokio::test]
+    async fn a_paid_invoice_seen_first_is_stored_paid_and_resumes_a_suspended_organisation() {
+        let organisation = suspended_organisation();
+        let stopped = [deployment(1)];
+        let owed = statement(organisation.id, "in_old", StatementStatus::Paid);
+        let held = suspension(organisation.id, owed.id(), &stopped, true);
+        let fixture = provider_fixture(&organisation)
+            .with_suspension(held.clone())
+            .restarting(&stopped);
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Paid,
+            &two_lines(),
+            2,
+        )
+        .await;
+
+        assert_eq!(stored(&fixture)[0].status(), StatementStatus::Paid);
+        let written = fixture.written();
+        assert_eq!(written[0], Written::Inserted(StatementStatus::Paid, 2));
+        assert!(written.contains(&Written::Account(PaymentMethodStatus::Valid)));
+        assert!(written.contains(&Written::Started(stopped.to_vec())));
+        assert!(written.contains(&Written::Lifted(held.id, at(2))));
+        assert!(written.contains(&Written::Organisation(OrganisationStatus::Active)));
+    }
+
+    /// @provider-billing-A10
+    #[tokio::test]
+    async fn a_failed_provider_payment_marks_the_statement_and_the_method_failing() {
+        let organisation = organisation();
+        let fixture = provider_fixture(&organisation);
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Open,
+            &two_lines(),
+            1,
+        )
+        .await;
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::PaymentFailed,
+            &two_lines(),
+            3,
+        )
+        .await;
+
+        let statement = stored(&fixture).remove(0);
+        assert_eq!(statement.status(), StatementStatus::PaymentFailed);
+        assert_eq!(
+            fixture.written(),
+            vec![
+                Written::Inserted(StatementStatus::Sent, 2),
+                Written::Statement(statement.id(), StatementStatus::PaymentFailed),
+                Written::Account(PaymentMethodStatus::Failing),
+            ]
+        );
+    }
+
+    /// @provider-billing-A10
+    #[tokio::test]
+    async fn an_uncollectible_provider_invoice_suspends_through_the_existing_rules() {
+        let organisation = organisation();
+        let stopped = [deployment(1), deployment(2)];
+        let fixture = provider_fixture(&organisation).stopping(&stopped);
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Open,
+            &two_lines(),
+            1,
+        )
+        .await;
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Uncollectible,
+            &two_lines(),
+            5,
+        )
+        .await;
+
+        let statement = stored(&fixture).remove(0);
+        assert_eq!(statement.status(), StatementStatus::Uncollectible);
+        let written = fixture.written();
+        assert!(written.contains(&Written::Organisation(OrganisationStatus::Suspended)));
+        assert!(written.contains(&Written::Stopped(organisation.id)));
+        assert!(written.contains(&Written::Suspended {
+            statement: statement.id(),
+            stopped: stopped.to_vec(),
+            organisation: true,
+            at: at(5),
+            lifted: None,
+        }));
+    }
+
+    /// @provider-billing-A12
+    #[tokio::test]
+    async fn the_same_provider_invoice_state_twice_changes_nothing_the_second_time() {
+        let organisation = organisation();
+        let fixture = provider_fixture(&organisation);
+
+        for day in [1, 2] {
+            deliver(
+                &fixture,
+                &organisation.id,
+                "in_p1",
+                InvoiceState::Open,
+                &two_lines(),
+                day,
+            )
+            .await;
+        }
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Paid,
+            &two_lines(),
+            3,
+        )
+        .await;
+        let after_first = fixture.written();
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Paid,
+            &two_lines(),
+            4,
+        )
+        .await;
+
+        assert_eq!(stored(&fixture).len(), 1);
+        assert_eq!(stored(&fixture)[0].updated_at(), at(3));
+        let statement_writes = |written: Vec<Written>| {
+            written
+                .into_iter()
+                .filter(|write| matches!(write, Written::Inserted(..) | Written::Statement(..)))
+                .count()
+        };
+        assert_eq!(
+            statement_writes(fixture.written()),
+            statement_writes(after_first)
+        );
+    }
+
+    /// @provider-billing-A9
+    #[tokio::test]
+    async fn a_rated_statement_of_the_period_does_not_hide_the_provider_one() {
+        let organisation = organisation();
+        let rated = statement(organisation.id, "in_rated", StatementStatus::Sent);
+        let fixture = provider_fixture(&organisation).with_statement(rated);
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Open,
+            &two_lines(),
+            1,
+        )
+        .await;
+
+        let sources: Vec<_> = stored(&fixture).iter().map(Statement::source).collect();
+        assert_eq!(
+            sources,
+            vec![StatementSource::Rated, StatementSource::Provider]
+        );
+    }
+
+    /// @provider-billing-A9
+    #[tokio::test]
+    async fn another_invoice_for_a_period_that_has_a_provider_statement_is_ignored() {
+        let organisation = organisation();
+        let fixture = provider_fixture(&organisation);
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Open,
+            &two_lines(),
+            1,
+        )
+        .await;
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p2",
+            InvoiceState::Paid,
+            &two_lines(),
+            2,
+        )
+        .await;
+
+        assert_eq!(stored(&fixture).len(), 1);
+        assert_eq!(stored(&fixture)[0].status(), StatementStatus::Sent);
+    }
+
+    /// @provider-billing-A9
+    #[tokio::test]
+    async fn an_invoice_of_an_unknown_customer_is_ignored() {
+        let fixture = Fixture::new();
+        let customer = ProviderCustomerId::parse("cus_unknown").unwrap();
+
+        fixture
+            .collection()
+            .subscription_invoice(
+                &customer,
+                &invoice_id("in_p1"),
+                period(),
+                &two_lines(),
+                InvoiceState::Paid,
+                at(1),
+            )
+            .await
+            .expect("ignored");
+
+        assert_eq!(fixture.written(), Vec::new());
+    }
+
+    /// @provider-billing-A9
+    #[tokio::test]
+    async fn lines_of_deployments_without_a_subscription_are_left_out_and_none_means_no_statement()
+    {
+        let organisation = organisation();
+        let fixture = provider_fixture(&organisation);
+        let lines = vec![
+            provider_line(deployment(1), 4900),
+            provider_line(deployment(99), 100),
+        ];
+
+        deliver(
+            &fixture,
+            &organisation.id,
+            "in_p1",
+            InvoiceState::Open,
+            &lines,
+            1,
+        )
+        .await;
+        assert_eq!(stored(&fixture)[0].lines().len(), 1);
+
+        let other = provider_fixture(&organisation);
+        deliver(
+            &other,
+            &organisation.id,
+            "in_p2",
+            InvoiceState::Open,
+            &[provider_line(deployment(99), 100)],
+            1,
+        )
+        .await;
+        assert!(stored(&other).is_empty());
     }
 
     #[tokio::test]

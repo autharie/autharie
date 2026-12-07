@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingPeriod, Money, ProviderEventId, ProviderInvoice, ProviderInvoiceId, Statement,
-        StatementId, StatementLine, StatementParts, StatementStatus, Subscription,
-        SubscriptionTerms, TierCode,
+        BillingPeriod, InvoiceState, Money, ProviderEventId, ProviderInvoice, ProviderInvoiceId,
+        Statement, StatementId, StatementLine, StatementParts, StatementSource, StatementStatus,
+        Subscription, SubscriptionTerms, TierCode,
         ports::{ProviderEventLog, StatementRepository, SubscriptionRepository},
     },
     deployments::DeploymentId,
@@ -189,7 +189,9 @@ async fn a_second_statement_for_the_same_organisation_and_period_is_refused() {
 
         Ok((
             second_inserted,
-            statements.find_by_period(&organisation, period(11)).await?,
+            statements
+                .find_by_period(&organisation, period(11), StatementSource::Rated)
+                .await?,
             statements.find(&second.id()).await?,
             first,
         ))
@@ -268,7 +270,11 @@ async fn an_unknown_statement_is_not_found() {
         Ok((
             statements.find(&StatementId::new()).await?,
             statements
-                .find_by_period(&OrganisationId(Uuid::new_v4()), period(11))
+                .find_by_period(
+                    &OrganisationId(Uuid::new_v4()),
+                    period(11),
+                    StatementSource::Rated,
+                )
                 .await?,
             statements
                 .find_by_invoice(&invoice("in_unknown").id)
@@ -313,7 +319,9 @@ async fn an_updated_statement_is_found_by_its_invoice() {
                 .find_by_invoice(&ProviderInvoiceId::parse("in_123").unwrap())
                 .await?,
             statements.find(&statement.id()).await?,
-            statements.find_by_period(&organisation, period(11)).await?,
+            statements
+                .find_by_period(&organisation, period(11), StatementSource::Rated)
+                .await?,
             statement,
         ))
     })
@@ -599,4 +607,215 @@ async fn a_stored_line_tier_the_domain_does_not_know_is_a_database_error_naming_
         }
         other => panic!("expected a database error, got {other:?}"),
     }
+}
+
+fn provider_statement_of(
+    organisation: OrganisationId,
+    period: BillingPeriod,
+    invoice: &str,
+    state: InvoiceState,
+    lines: Vec<StatementLine>,
+) -> Statement {
+    Statement::from_provider_invoice(
+        organisation,
+        period,
+        lines,
+        ProviderInvoiceId::parse(invoice).unwrap(),
+        state,
+        at(12, 1),
+    )
+    .expect("a provider statement")
+}
+
+/// @provider-billing-A9
+#[tokio::test]
+async fn a_provider_statement_is_read_back_whole_with_its_invoice_and_no_hosted_url() {
+    let _pool = pool_or_skip!();
+
+    let (by_period, by_invoice, by_id) = scratch(async |tx| {
+        let organisation = OrganisationId(Uuid::new_v4());
+        let subscription = a_subscription(&tx, organisation).await?;
+        let statements = PostgresStatementRepository::new(&tx);
+        let statement = provider_statement_of(
+            organisation,
+            period(11),
+            "in_p1",
+            InvoiceState::Open,
+            vec![line_of(&subscription, period(11), 4900)],
+        );
+        assert!(statements.insert(&statement).await?);
+
+        Ok((
+            statements
+                .find_by_period(&organisation, period(11), StatementSource::Provider)
+                .await?,
+            statements
+                .find_by_invoice(&ProviderInvoiceId::parse("in_p1").unwrap())
+                .await?,
+            statements.find(&statement.id()).await?,
+        ))
+    })
+    .await
+    .expect("the database is set");
+
+    let found = by_period.expect("found by period");
+    assert_eq!(found.source(), StatementSource::Provider);
+    assert_eq!(found.status(), StatementStatus::Sent);
+    assert_eq!(found.invoice(), None);
+    assert_eq!(found.lines().len(), 1);
+    assert_eq!(by_invoice.as_ref(), Some(&found));
+    assert_eq!(by_id.as_ref(), Some(&found));
+}
+
+/// @provider-billing-A10
+#[tokio::test]
+async fn a_provider_statement_keeps_its_invoice_when_its_status_is_updated() {
+    let _pool = pool_or_skip!();
+
+    let found = scratch(async |tx| {
+        let organisation = OrganisationId(Uuid::new_v4());
+        let subscription = a_subscription(&tx, organisation).await?;
+        let statements = PostgresStatementRepository::new(&tx);
+        let mut statement = provider_statement_of(
+            organisation,
+            period(11),
+            "in_p1",
+            InvoiceState::Open,
+            vec![line_of(&subscription, period(11), 4900)],
+        );
+        statements.insert(&statement).await?;
+        statement.advance(StatementStatus::PaymentFailed, at(12, 3))?;
+        statements.update(&statement).await?;
+
+        statements
+            .find_by_invoice(&ProviderInvoiceId::parse("in_p1").unwrap())
+            .await
+    })
+    .await
+    .expect("the database is set")
+    .expect("found");
+
+    assert_eq!(found.status(), StatementStatus::PaymentFailed);
+    assert_eq!(found.updated_at(), at(12, 3));
+    assert_eq!(found.source(), StatementSource::Provider);
+}
+
+/// @provider-billing-A9
+#[tokio::test]
+async fn a_rated_and_a_provider_statement_of_the_same_period_coexist_and_never_find_each_other() {
+    let _pool = pool_or_skip!();
+
+    let (rated, provider, both) = scratch(async |tx| {
+        let organisation = OrganisationId(Uuid::new_v4());
+        let subscription = a_subscription(&tx, organisation).await?;
+        let statements = PostgresStatementRepository::new(&tx);
+        let rated = statement_of(
+            organisation,
+            period(11),
+            StatementStatus::Draft,
+            vec![line_of(&subscription, period(11), 100)],
+            at(12, 1),
+        );
+        let provider = provider_statement_of(
+            organisation,
+            period(11),
+            "in_p1",
+            InvoiceState::Open,
+            vec![line_of(&subscription, period(11), 4900)],
+        );
+        assert!(statements.insert(&rated).await?);
+        assert!(statements.insert(&provider).await?);
+
+        Ok((
+            statements
+                .find_by_period(&organisation, period(11), StatementSource::Rated)
+                .await?,
+            statements
+                .find_by_period(&organisation, period(11), StatementSource::Provider)
+                .await?,
+            statements.list_for(&organisation).await?.len(),
+        ))
+    })
+    .await
+    .expect("the database is set");
+
+    assert_eq!(rated.map(|s| s.source()), Some(StatementSource::Rated));
+    assert_eq!(
+        provider.map(|s| s.source()),
+        Some(StatementSource::Provider)
+    );
+    assert_eq!(both, 2);
+}
+
+/// @provider-billing-A12
+#[tokio::test]
+async fn a_second_provider_statement_for_the_same_period_is_refused() {
+    let _pool = pool_or_skip!();
+
+    let (second_inserted, kept) = scratch(async |tx| {
+        let organisation = OrganisationId(Uuid::new_v4());
+        let subscription = a_subscription(&tx, organisation).await?;
+        let statements = PostgresStatementRepository::new(&tx);
+        let first = provider_statement_of(
+            organisation,
+            period(11),
+            "in_p1",
+            InvoiceState::Open,
+            vec![line_of(&subscription, period(11), 4900)],
+        );
+        let second = provider_statement_of(
+            organisation,
+            period(11),
+            "in_p2",
+            InvoiceState::Paid,
+            vec![line_of(&subscription, period(11), 100)],
+        );
+        statements.insert(&first).await?;
+
+        Ok((
+            statements.insert(&second).await?,
+            statements
+                .find_by_period(&organisation, period(11), StatementSource::Provider)
+                .await?,
+        ))
+    })
+    .await
+    .expect("the database is set");
+
+    assert!(!second_inserted);
+    assert_eq!(
+        kept.and_then(|s| s.invoice_id().map(|id| id.as_str().to_string())),
+        Some("in_p1".to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_provider_statement_is_never_listed_as_unsent() {
+    let _pool = pool_or_skip!();
+
+    let unsent = scratch(async |tx| {
+        let organisation = OrganisationId(Uuid::new_v4());
+        let subscription = a_subscription(&tx, organisation).await?;
+        let statements = PostgresStatementRepository::new(&tx);
+        statements
+            .insert(&provider_statement_of(
+                organisation,
+                period(11),
+                "in_p1",
+                InvoiceState::Open,
+                vec![line_of(&subscription, period(11), 4900)],
+            ))
+            .await?;
+
+        Ok(statements
+            .list_unsent()
+            .await?
+            .into_iter()
+            .filter(|statement| statement.organisation_id() == organisation)
+            .count())
+    })
+    .await
+    .expect("the database is set");
+
+    assert_eq!(unsent, 0);
 }

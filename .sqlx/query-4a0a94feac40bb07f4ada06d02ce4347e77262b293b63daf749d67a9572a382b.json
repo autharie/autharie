@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, organisation_id, period, status, provider_invoice_id,\n                       hosted_invoice_url, created_at, updated_at\n                FROM billing_statements\n                WHERE provider_invoice_id = $1\n                FOR UPDATE\n                ",
+  "query": "\n                SELECT id, organisation_id, period, status, source, provider_invoice_id,\n                       hosted_invoice_url, created_at, updated_at\n                FROM billing_statements\n                WHERE organisation_id = $1\n                ORDER BY period DESC, created_at DESC, id DESC\n                ",
   "describe": {
     "columns": [
       {
@@ -25,31 +25,37 @@
       },
       {
         "ordinal": 4,
-        "name": "provider_invoice_id",
+        "name": "source",
         "type_info": "Text"
       },
       {
         "ordinal": 5,
-        "name": "hosted_invoice_url",
+        "name": "provider_invoice_id",
         "type_info": "Text"
       },
       {
         "ordinal": 6,
+        "name": "hosted_invoice_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
+      false,
       false,
       false,
       false,
@@ -60,5 +66,5 @@
       false
     ]
   },
-  "hash": "81a390559e3f110a4aabbcbac0806a5b9696edc55957418cb4461ec89e1cabf7"
+  "hash": "4a0a94feac40bb07f4ada06d02ce4347e77262b293b63daf749d67a9572a382b"
 }

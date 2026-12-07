@@ -212,6 +212,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                        features, starts_at, ends_at, provider_subscription_id, provider_item_id
                 FROM billing_subscriptions
                 WHERE organisation_id = $1
+                  AND provider_item_id IS NULL
                   AND validity && tstzrange($2, $3, '[)')
                 ORDER BY deployment_id, starts_at
                 "#,
@@ -238,6 +239,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SELECT DISTINCT organisation_id
                 FROM billing_subscriptions
                 WHERE monthly_price_minor > 0
+                  AND provider_item_id IS NULL
                   AND validity && tstzrange($1, $2, '[)')
                 ORDER BY organisation_id
                 "#,
