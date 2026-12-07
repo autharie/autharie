@@ -323,6 +323,7 @@ impl Installation {
                 quickwit_search: None,
                 quickwit_traces: None,
                 billing: billing.map(Arc::new),
+                support: None,
                 dataplane_releases: None,
             })
     }

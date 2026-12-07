@@ -293,6 +293,7 @@ fn app(
             quickwit_search: quickwit,
             quickwit_traces: None,
             billing: None,
+            support: None,
             dataplane_releases: None,
         })
 }

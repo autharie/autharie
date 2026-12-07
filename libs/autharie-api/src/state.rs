@@ -14,6 +14,7 @@ use crate::{
     dataplane_releases::DataplaneReleases,
     errors::ApiError,
     quickwit::{QuickwitLogSearchIndex, QuickwitTraceSearchIndex},
+    support::SupportRuntime,
 };
 
 #[derive(Clone)]
@@ -43,6 +44,7 @@ pub struct AppState {
     pub quickwit_traces: Option<Arc<QuickwitTraceSearchIndex>>,
 
     pub billing: Option<Arc<BillingRuntime>>,
+    pub support: Option<Arc<SupportRuntime>>,
 
     /// Where the data plane versions an upgrade may target are read from.
     /// `None` when no registry is configured: the version list then refuses
@@ -186,6 +188,7 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         .map(|url| Arc::new(QuickwitTraceSearchIndex::new(url)));
 
     let billing = BillingRuntime::from_args(&args.billing)?.map(Arc::new);
+    let support = SupportRuntime::from_args(&args.support)?.map(Arc::new);
     let dataplane_releases = DataplaneReleases::from_args(&args.dataplane).map(Arc::new);
 
     Ok(AppState {
@@ -195,6 +198,7 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         quickwit_search,
         quickwit_traces,
         billing,
+        support,
         dataplane_releases,
     })
 }

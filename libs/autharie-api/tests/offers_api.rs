@@ -115,6 +115,7 @@ impl Fixture {
                 quickwit_search: None,
                 quickwit_traces: None,
                 billing: provider.map(|server| Arc::new(runtime(server))),
+                support: None,
                 dataplane_releases: None,
             })
     }

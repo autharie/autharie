@@ -46,6 +46,7 @@ pub mod quickwit;
 pub mod response;
 pub mod router;
 pub mod state;
+pub mod support;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
@@ -70,6 +71,7 @@ pub(crate) mod test_helpers {
             quickwit_search: None,
             quickwit_traces: None,
             billing: None,
+            support: None,
             dataplane_releases: None,
         }
     }

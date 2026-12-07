@@ -208,6 +208,7 @@ impl Env {
                 quickwit_search: None,
                 quickwit_traces: None,
                 billing: None,
+                support: None,
                 dataplane_releases: None,
             })
     }

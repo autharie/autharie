@@ -90,6 +90,15 @@ billing:
   existingSecretSecretKeyKey: secret-key
   existingSecretWebhookSecretKey: webhook-secret
 
+# Support tickets. Tickets are always kept; they are sent to an external system
+# (an ERP) only when `webhookUrl` is set. The URL must be https and public.
+# `existingSecret` names a Secret you create yourself, holding the shared secret
+# the requests are signed with.
+support:
+  webhookUrl: ""
+  existingSecret: ""
+  existingSecretWebhookSecretKey: webhook-secret
+
 postgresql:
   enabled: true
   instances: 1
