@@ -224,11 +224,6 @@ impl Tier {
             monthly_price: self.monthly_price,
             offer: self.offer,
             features: self.features.clone(),
-            provider_price: self
-                .catalogue
-                .as_ref()
-                .filter(|_| self.is_billable())
-                .map(|refs| refs.price.clone()),
         }
     }
 }

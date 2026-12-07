@@ -52,25 +52,6 @@ pub(crate) struct Search {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct NewSubscription {
-    pub(crate) id: String,
-    pub(crate) status: Option<String>,
-    pub(crate) items: Option<Items>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Items {
-    pub(crate) data: Vec<Created>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Price {
-    pub(crate) product: String,
-    pub(crate) currency: String,
-    pub(crate) unit_amount: i64,
-}
-
-#[derive(Deserialize)]
 pub(crate) struct ProductSearch {
     pub(crate) data: Vec<Created>,
 }

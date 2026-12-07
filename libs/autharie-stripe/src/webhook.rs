@@ -1,9 +1,8 @@
 use autharie_domain::billing::{
-    BillingError, BillingPeriod, InvoiceState, Money, ProviderCustomerId, ProviderEvent,
-    ProviderEventId, ProviderEventKind, ProviderInvoiceId, ProviderInvoiceLine,
-    ProviderPaymentMethodId, ProviderSubscriptionItemId, StatementId,
+    BillingError, ProviderCustomerId, ProviderEvent, ProviderEventId, ProviderEventKind,
+    ProviderInvoiceId, ProviderPaymentMethodId, StatementId,
 };
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -111,79 +110,8 @@ fn payment_method_ready(data: &Value) -> ProviderEventKind {
     }
 }
 
-fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    Utc.timestamp_opt(value?.as_i64()?, 0).single()
-}
-
-fn invoice_line(line: &Value) -> Option<ProviderInvoiceLine> {
-    let item = line
-        .get("subscription_item")
-        .and_then(Value::as_str)
-        .and_then(|raw| ProviderSubscriptionItemId::parse(raw).ok())?;
-
-    Some(ProviderInvoiceLine {
-        item,
-        description: line
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        amount: Money::from_minor(line.get("amount")?.as_i64()?),
-        period_start: instant(line.pointer("/period/start"))?,
-        period_end: instant(line.pointer("/period/end"))?,
-    })
-}
-
-fn subscription_invoice(data: &Value, state: InvoiceState) -> ProviderEventKind {
-    let customer = data
-        .pointer("/object/customer")
-        .and_then(Value::as_str)
-        .and_then(|raw| ProviderCustomerId::parse(raw).ok());
-    let raw_lines = data
-        .pointer("/object/lines/data")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    let started = instant(data.pointer("/object/created"))
-        .or_else(|| {
-            raw_lines
-                .iter()
-                .find_map(|line| instant(line.pointer("/period/start")))
-        })
-        .or_else(|| instant(data.pointer("/object/period_start")));
-
-    match (invoice_of(data), customer, started) {
-        (Some(invoice), Some(customer), Some(started)) => ProviderEventKind::SubscriptionInvoice {
-            customer,
-            invoice,
-            period: BillingPeriod::containing(started),
-            lines: raw_lines.iter().filter_map(invoice_line).collect(),
-            state,
-        },
-        _ => ProviderEventKind::Ignored,
-    }
-}
-
-fn is_subscription_invoice(data: &Value) -> bool {
-    data.pointer("/object/subscription")
-        .is_some_and(|subscription| !subscription.is_null())
-}
-
 fn kind_of(kind: &str, data: &Value) -> ProviderEventKind {
     let statement = statement_of(data);
-
-    if statement.is_none() && is_subscription_invoice(data) {
-        let state = match kind {
-            "invoice.finalized" => Some(InvoiceState::Open),
-            "invoice.paid" => Some(InvoiceState::Paid),
-            "invoice.payment_failed" => Some(InvoiceState::PaymentFailed),
-            "invoice.marked_uncollectible" => Some(InvoiceState::Uncollectible),
-            _ => None,
-        };
-
-        if let Some(state) = state {
-            return subscription_invoice(data, state);
-        }
-    }
 
     match kind {
         "setup_intent.succeeded" => payment_method_ready(data),

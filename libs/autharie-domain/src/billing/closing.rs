@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use crate::{
     CoreError,
     billing::{
-        BillingPeriod, Statement, StatementLine, StatementSource, estimate,
+        BillingPeriod, Statement, StatementLine, estimate,
         ports::{BillingAccountRepository, StatementRepository, SubscriptionRepository},
         rate,
     },
@@ -43,7 +43,7 @@ where
 
         if self
             .statements
-            .find_by_period(&organisation_id, period, StatementSource::Rated)
+            .find_by_period(&organisation_id, period)
             .await?
             .is_some()
         {
@@ -126,12 +126,9 @@ mod tests {
             &self,
             organisation_id: &OrganisationId,
             period: BillingPeriod,
-            source: StatementSource,
         ) -> Option<Statement> {
             self.all().into_iter().find(|statement| {
-                statement.organisation_id() == *organisation_id
-                    && statement.period() == period
-                    && statement.source() == source
+                statement.organisation_id() == *organisation_id && statement.period() == period
             })
         }
     }
@@ -204,8 +201,8 @@ mod tests {
             let mut mock = MockStatementRepository::new();
             let shelf = self.shelf.clone();
             mock.expect_find_by_period()
-                .returning(move |organisation_id, period, source| {
-                    let found = shelf.find(organisation_id, period, source);
+                .returning(move |organisation_id, period| {
+                    let found = shelf.find(organisation_id, period);
                     Box::pin(async move { Ok(found) })
                 });
             let shelf = self.shelf.clone();
@@ -242,7 +239,6 @@ mod tests {
             monthly_price: Money::from_minor(price),
             offer: Offer::Standard,
             features: BTreeSet::new(),
-            provider_price: None,
         }
     }
 
@@ -264,7 +260,6 @@ mod tests {
             terms: terms(price),
             starts_at,
             ends_at,
-            provider_item: None,
         })
         .unwrap()
     }
@@ -316,39 +311,6 @@ mod tests {
             .closing()
             .close(fixture.organisation_id, november(), january(), month_end())
             .await
-    }
-
-    /// @provider-billing-A11
-    #[tokio::test]
-    async fn a_provider_statement_of_the_period_does_not_stop_the_rated_close() {
-        let fixture = paying(Fixture::new());
-        let provider = Statement::from_provider_invoice(
-            fixture.organisation_id,
-            november(),
-            vec![StatementLine {
-                deployment_id: deployment(9),
-                subscription_id: SubscriptionId::new(),
-                tier: TierCode::legacy(Offer::Standard),
-                monthly_price: Money::from_minor(4900),
-                starts_at: november().starts_at(),
-                ends_at: november().ends_at(),
-                covered_seconds: november().seconds(),
-                amount: Money::from_minor(4900),
-            }],
-            crate::billing::ProviderInvoiceId::parse("in_1").unwrap(),
-            crate::billing::InvoiceState::Open,
-            month_end(),
-        )
-        .expect("a provider statement");
-        fixture.shelf.put(&provider);
-
-        let closed = close_november(&fixture).await.expect("closed");
-
-        assert_eq!(
-            closed.map(|statement| statement.source()),
-            Some(StatementSource::Rated)
-        );
-        assert_eq!(fixture.shelf.all().len(), 2);
     }
 
     #[tokio::test]

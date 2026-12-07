@@ -6,7 +6,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    billing::{BillingError, ItemRef, Money, ProviderPriceId, tier::TierCode},
+    billing::{BillingError, Money, tier::TierCode},
     deployments::DeploymentId,
     generate_uuid_v7,
     offers::Offer,
@@ -48,16 +48,9 @@ pub struct SubscriptionTerms {
     pub monthly_price: Money,
     pub offer: Offer,
     pub features: BTreeSet<IamFeature>,
-    #[serde(skip)]
-    #[schema(ignore)]
-    pub provider_price: Option<ProviderPriceId>,
 }
 
 impl SubscriptionTerms {
-    pub fn provider_managed_price(&self) -> Option<&ProviderPriceId> {
-        self.provider_price.as_ref().filter(|_| self.is_billable())
-    }
-
     pub fn is_billable(&self) -> bool {
         self.monthly_price.is_positive()
     }
@@ -75,9 +68,6 @@ pub struct Subscription {
     terms: SubscriptionTerms,
     starts_at: DateTime<Utc>,
     ends_at: Option<DateTime<Utc>>,
-    #[serde(skip)]
-    #[schema(ignore)]
-    provider_item: Option<ItemRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +78,6 @@ pub struct SubscriptionParts {
     pub terms: SubscriptionTerms,
     pub starts_at: DateTime<Utc>,
     pub ends_at: Option<DateTime<Utc>>,
-    pub provider_item: Option<ItemRef>,
 }
 
 impl TryFrom<SubscriptionParts> for Subscription {
@@ -109,7 +98,6 @@ impl TryFrom<SubscriptionParts> for Subscription {
             terms: parts.terms,
             starts_at: parts.starts_at,
             ends_at: parts.ends_at,
-            provider_item: parts.provider_item,
         })
     }
 }
@@ -140,14 +128,6 @@ impl Subscription {
             terms,
             starts_at: at,
             ends_at: None,
-            provider_item: None,
-        }
-    }
-
-    pub fn with_provider_item(self, provider_item: Option<ItemRef>) -> Self {
-        Self {
-            provider_item,
-            ..self
         }
     }
 
@@ -194,10 +174,6 @@ impl Subscription {
         self.ends_at
     }
 
-    pub fn provider_item(&self) -> Option<&ItemRef> {
-        self.provider_item.as_ref()
-    }
-
     pub fn is_open(&self) -> bool {
         self.ends_at.is_none()
     }
@@ -230,7 +206,6 @@ mod tests {
             monthly_price: Money::from_minor(price),
             offer: Offer::Standard,
             features: BTreeSet::from([IamFeature::Mfa]),
-            provider_price: None,
         }
     }
 
@@ -316,7 +291,6 @@ mod tests {
             terms: terms(4900),
             starts_at: at(5, 0),
             ends_at: Some(at(4, 0)),
-            provider_item: None,
         };
 
         assert_eq!(
@@ -336,7 +310,6 @@ mod tests {
             terms: terms(4900),
             starts_at: at(5, 0),
             ends_at: Some(at(5, 0)),
-            provider_item: None,
         };
 
         assert!(Subscription::try_from(parts).is_ok());
@@ -353,7 +326,6 @@ mod tests {
             terms: closed.terms().clone(),
             starts_at: closed.starts_at(),
             ends_at: closed.ends_at(),
-            provider_item: None,
         };
 
         assert_eq!(Subscription::try_from(parts), Ok(closed));

@@ -17521,25 +17521,6 @@
           {
             "type": "object",
             "required": [
-              "PaymentRequired"
-            ],
-            "properties": {
-              "PaymentRequired": {
-                "type": "object",
-                "required": [
-                  "reason"
-                ],
-                "properties": {
-                  "reason": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
               "BadGateway"
             ],
             "properties": {

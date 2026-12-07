@@ -170,11 +170,9 @@ mod tests {
                 monthly_price: Money::from_minor(4900),
                 offer: Offer::Standard,
                 features: BTreeSet::from([IamFeature::Mfa, IamFeature::Branding]),
-                provider_price: None,
             },
             starts_at: at(1),
             ends_at,
-            provider_item: None,
         })
         .expect("a subscription")
     }
