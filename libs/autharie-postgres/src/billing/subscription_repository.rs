@@ -198,6 +198,32 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
         row.map(Subscription::try_from).transpose()
     }
 
+    async fn for_provider_item(
+        &self,
+        item: &ProviderSubscriptionItemId,
+    ) -> Result<Option<Subscription>, CoreError> {
+        let row = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query_as!(
+                SubscriptionRow,
+                r#"
+                SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
+                       features, starts_at, ends_at, provider_subscription_id, provider_item_id
+                FROM billing_subscriptions
+                WHERE provider_item_id = $1
+                ORDER BY starts_at DESC, id DESC
+                LIMIT 1
+                "#,
+                item.as_str()
+            )
+            .fetch_optional(&mut ***tx)
+            .await
+        }
+        .map_err(failed("find the subscription of a provider item"))?;
+
+        row.map(Subscription::try_from).transpose()
+    }
+
     async fn list_in_period(
         &self,
         organisation_id: &OrganisationId,

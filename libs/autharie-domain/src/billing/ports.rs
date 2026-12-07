@@ -8,8 +8,8 @@ use crate::{
     billing::{
         BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
         BillingSuspensionId, CardSummary, ProviderCustomerId, ProviderEvent, ProviderEventId,
-        ProviderInvoice, ProviderInvoiceId, ProviderPaymentMethodId, Statement, StatementId,
-        StatementSource, Subscription, Tier, TierCode,
+        ProviderInvoice, ProviderInvoiceId, ProviderPaymentMethodId, ProviderSubscriptionItemId,
+        Statement, StatementId, StatementSource, Subscription, Tier, TierCode,
     },
     deployments::DeploymentId,
     organisation::OrganisationId,
@@ -49,6 +49,12 @@ pub trait SubscriptionRepository: Send + Sync {
     fn latest_for(
         &self,
         deployment_id: &DeploymentId,
+    ) -> impl Future<Output = Result<Option<Subscription>, CoreError>> + Send;
+
+    /// The row a provider invoice line points at through its subscription item.
+    fn for_provider_item(
+        &self,
+        item: &ProviderSubscriptionItemId,
     ) -> impl Future<Output = Result<Option<Subscription>, CoreError>> + Send;
 
     /// The rows Autharie rates itself: provider-managed rows are left out.

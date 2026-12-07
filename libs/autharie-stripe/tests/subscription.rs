@@ -352,19 +352,19 @@ fn subscription_invoice(extra: Value) -> Value {
                 "amount": 4900,
                 "description": "1 x Pro",
                 "period": {"start": instant(2026, 12, 1), "end": instant(2027, 1, 1)},
-                "metadata": {"deployment_id": deployment().to_string()}
+                "subscription_item": "si_1"
             },
             {
                 "amount": 100,
-                "description": "no deployment",
+                "description": "no item",
                 "period": {"start": instant(2026, 12, 1), "end": instant(2027, 1, 1)},
-                "metadata": {}
+                "subscription_item": null
             },
             {
                 "amount": 200,
-                "description": "bad deployment",
+                "description": "bad item",
                 "period": {"start": instant(2026, 12, 1), "end": instant(2027, 1, 1)},
-                "metadata": {"deployment_id": "not-a-uuid"}
+                "subscription_item": "not an item"
             }
         ]}
     });
@@ -398,8 +398,12 @@ fn the_four_invoice_events_of_a_subscription_carry_its_lines_and_state() {
         assert_eq!(invoice, ProviderInvoiceId::parse("in_1").unwrap());
         assert_eq!(period, BillingPeriod::new(2026, 12).unwrap(), "{kind}");
         assert_eq!(read_state, state);
-        assert_eq!(lines.len(), 1, "lines without a deployment are skipped");
-        assert_eq!(lines[0].deployment, deployment());
+        assert_eq!(
+            lines.len(),
+            1,
+            "lines without a subscription item are skipped"
+        );
+        assert_eq!(lines[0].item.as_str(), "si_1");
         assert_eq!(lines[0].amount, Money::from_minor(4900));
         assert_eq!(lines[0].description, "1 x Pro");
         assert_eq!(
@@ -420,7 +424,7 @@ fn the_period_is_the_month_the_invoice_was_issued_even_when_a_line_looks_back() 
         subscription_invoice(json!({"lines": {"data": [{
             "amount": -1200,
             "description": "Unused time",
-            "metadata": {"deployment_id": "00000000-0000-7000-8000-000000000001"},
+            "subscription_item": "si_1",
             "period": {"start": instant(2026, 11, 20), "end": instant(2026, 12, 1)},
         }]}})),
     );

@@ -1,10 +1,7 @@
-use autharie_domain::{
-    billing::{
-        BillingError, BillingPeriod, InvoiceState, Money, ProviderCustomerId, ProviderEvent,
-        ProviderEventId, ProviderEventKind, ProviderInvoiceId, ProviderInvoiceLine,
-        ProviderPaymentMethodId, StatementId,
-    },
-    deployments::DeploymentId,
+use autharie_domain::billing::{
+    BillingError, BillingPeriod, InvoiceState, Money, ProviderCustomerId, ProviderEvent,
+    ProviderEventId, ProviderEventKind, ProviderInvoiceId, ProviderInvoiceLine,
+    ProviderPaymentMethodId, ProviderSubscriptionItemId, StatementId,
 };
 use chrono::{DateTime, TimeZone, Utc};
 use hmac::{Hmac, Mac};
@@ -119,13 +116,13 @@ fn instant(value: Option<&Value>) -> Option<DateTime<Utc>> {
 }
 
 fn invoice_line(line: &Value) -> Option<ProviderInvoiceLine> {
-    let deployment = line
-        .pointer("/metadata/deployment_id")
+    let item = line
+        .get("subscription_item")
         .and_then(Value::as_str)
-        .and_then(|raw| raw.parse::<DeploymentId>().ok())?;
+        .and_then(|raw| ProviderSubscriptionItemId::parse(raw).ok())?;
 
     Some(ProviderInvoiceLine {
-        deployment,
+        item,
         description: line
             .get("description")
             .and_then(Value::as_str)

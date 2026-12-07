@@ -108,19 +108,19 @@ where
         for line in lines {
             let Some(subscription) = self
                 .subscriptions
-                .latest_for(&line.deployment)
+                .for_provider_item(&line.item)
                 .await?
                 .filter(|subscription| subscription.organisation_id() == *organisation_id)
             else {
                 warn!(
-                    deployment = %line.deployment,
-                    "a provider invoice line names a deployment with no subscription"
+                    item = %line.item,
+                    "a provider invoice line names an item with no subscription"
                 );
                 continue;
             };
 
             resolved.push(StatementLine {
-                deployment_id: line.deployment,
+                deployment_id: subscription.deployment_id(),
                 subscription_id: subscription.id(),
                 tier: subscription.terms().tier.clone(),
                 monthly_price: subscription.terms().monthly_price,
@@ -439,6 +439,8 @@ mod tests {
 
     use chrono::TimeZone;
     use uuid::Uuid;
+
+    use crate::billing::ProviderSubscriptionItemId;
 
     use super::*;
     use crate::{
@@ -804,6 +806,21 @@ mod tests {
                 Box::pin(async move { Ok(found) })
             });
             let world = self.world.clone();
+            mock.expect_for_provider_item().returning(move |item| {
+                let found = world.with(|world| {
+                    world
+                        .subscriptions
+                        .iter()
+                        .rev()
+                        .find(|subscription| {
+                            format!("si_{}", subscription.deployment_id().0.as_u128())
+                                == item.as_str()
+                        })
+                        .cloned()
+                });
+                Box::pin(async move { Ok(found) })
+            });
+            let world = self.world.clone();
             mock.expect_open().returning(move |subscription| {
                 world.with(|world| {
                     world.subscriptions.push(subscription.clone());
@@ -1022,7 +1039,8 @@ mod tests {
 
     fn provider_line(deployment_id: DeploymentId, amount: i64) -> ProviderInvoiceLine {
         ProviderInvoiceLine {
-            deployment: deployment_id,
+            item: ProviderSubscriptionItemId::parse(&format!("si_{}", deployment_id.0.as_u128()))
+                .unwrap(),
             description: "1 x editor".to_string(),
             amount: Money::from_minor(amount),
             period_start: period().starts_at(),
