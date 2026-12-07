@@ -7,13 +7,15 @@
 //! lifecycle needs credentials no tenant workload ever holds, and happens
 //! once. Splitting those two is the point.
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use autharie_core::{
-    ArchiveConfig,
+    AnnouncementImages, ArchiveConfig,
     backups::{BucketName, ObjectStoreError, ports::BackupStoreAdmin},
 };
-use autharie_s3::{ObjectStoreConfig, S3ObjectStore, STARTUP_GRACE, StoreEncryption};
+use autharie_s3::{
+    ObjectStoreConfig, S3AnnouncementImageStore, S3ObjectStore, STARTUP_GRACE, StoreEncryption,
+};
 use tracing::{error, info, warn};
 
 use crate::args::{Args, ObjectStoreArgs};
@@ -26,7 +28,28 @@ impl ObjectStoreArgs {
     /// name means. An empty endpoint means AWS, and those two are different
     /// questions that a single "is it configured" flag would conflate.
     pub fn config(&self) -> Option<Result<ObjectStoreConfig, ObjectStoreError>> {
-        if self.bucket.trim().is_empty() {
+        self.config_for(&self.bucket)
+    }
+
+    /// `None` when announcement images are switched off, which is what an
+    /// empty bucket name means here too. Sharing the archive bucket is
+    /// refused: its rules are written for backups, and one mistake on it
+    /// would put archives and public images side by side.
+    pub fn announcement_image_config(&self) -> Option<Result<ObjectStoreConfig, ObjectStoreError>> {
+        if self.announcement_image_bucket.trim() == self.bucket.trim()
+            && !self.bucket.trim().is_empty()
+        {
+            return Some(Err(ObjectStoreError::InvalidBucketName {
+                value: self.announcement_image_bucket.clone(),
+                reason: "announcement images cannot share the archive bucket".to_string(),
+            }));
+        }
+
+        self.config_for(&self.announcement_image_bucket)
+    }
+
+    fn config_for(&self, bucket: &str) -> Option<Result<ObjectStoreConfig, ObjectStoreError>> {
+        if bucket.trim().is_empty() {
             return None;
         }
 
@@ -44,7 +67,7 @@ impl ObjectStoreArgs {
         };
 
         Some(
-            BucketName::new(self.bucket.clone()).map(|bucket| ObjectStoreConfig {
+            BucketName::new(bucket.to_string()).map(|bucket| ObjectStoreConfig {
                 endpoint: self.endpoint.clone(),
                 region: self.region.clone(),
                 access_key_id: self.access_key_id.clone(),
@@ -106,27 +129,83 @@ pub async fn ensure_archive_bucket_within(args: Arc<Args>, grace: Duration) {
 
     let bucket = config.bucket.clone();
     let store = S3ObjectStore::new(config);
+
+    match retrying(&bucket, grace, || store.ensure_bucket(&bucket)).await {
+        Ok(()) => info!(bucket = bucket.as_str(), "archives have somewhere to go"),
+        Err(error) => error!(
+            bucket = bucket.as_str(),
+            %error,
+            "the archive bucket could not be reached: nothing will be backed up until it can"
+        ),
+    }
+}
+
+async fn retrying<F, Fut>(
+    bucket: &BucketName,
+    grace: Duration,
+    mut attempt: F,
+) -> Result<(), ObjectStoreError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(), ObjectStoreError>>,
+{
     let deadline = tokio::time::Instant::now() + grace;
 
     loop {
-        match store.ensure_bucket(&bucket).await {
-            Ok(()) => {
-                info!(bucket = bucket.as_str(), "archives have somewhere to go");
-                return;
-            }
+        match attempt().await {
+            Ok(()) => return Ok(()),
             Err(error) if tokio::time::Instant::now() < deadline => {
                 info!(bucket = bucket.as_str(), %error, "the object store is not up yet, trying again");
                 tokio::time::sleep(RETRY_INTERVAL).await;
             }
-            Err(error) => {
-                error!(
-                    bucket = bucket.as_str(),
-                    %error,
-                    "the archive bucket could not be reached: nothing will be backed up until it can"
-                );
-                return;
-            }
+            Err(error) => return Err(error),
         }
+    }
+}
+
+/// Where announcement images are kept, as this installation was configured.
+///
+/// Reports a bucket that is off or cannot be addressed once, here, and hands
+/// back a store that answers "unavailable" rather than failing the start.
+pub fn announcement_images(args: &Args) -> AnnouncementImages {
+    match args.object_store.announcement_image_config() {
+        None => {
+            warn!("no announcement image bucket is configured: announcements carry no image");
+            AnnouncementImages::Unconfigured
+        }
+        Some(Err(error)) => {
+            error!(%error, "the configured announcement image bucket cannot be used: announcements carry no image");
+            AnnouncementImages::Unconfigured
+        }
+        Some(Ok(config)) => AnnouncementImages::S3(S3AnnouncementImageStore::new(config)),
+    }
+}
+
+/// Creates the announcement image bucket if it is not there, with the same
+/// patience as [`ensure_archive_bucket`] and the same refusal to block the
+/// control plane over it.
+pub async fn ensure_announcement_image_bucket(args: Arc<Args>) {
+    ensure_announcement_image_bucket_within(args, STARTUP_GRACE).await
+}
+
+pub async fn ensure_announcement_image_bucket_within(args: Arc<Args>, grace: Duration) {
+    let Some(Ok(config)) = args.object_store.announcement_image_config() else {
+        return;
+    };
+
+    let bucket = config.bucket.clone();
+    let store = S3AnnouncementImageStore::new(config);
+
+    match retrying(&bucket, grace, || store.ensure_bucket()).await {
+        Ok(()) => info!(
+            bucket = bucket.as_str(),
+            "announcement images have somewhere to go"
+        ),
+        Err(error) => error!(
+            bucket = bucket.as_str(),
+            %error,
+            "the announcement image bucket could not be reached: uploads fail until it can"
+        ),
     }
 }
 
@@ -157,6 +236,41 @@ mod tests {
             .expect("the bucket is valid");
         assert!(config.endpoint.is_none());
         assert_eq!(config.bucket.as_str(), "autharie-backups");
+    }
+
+    #[test]
+    fn announcement_images_go_to_a_bucket_of_their_own() {
+        let config = ObjectStoreArgs::default()
+            .announcement_image_config()
+            .expect("images are on")
+            .expect("the bucket is valid");
+
+        assert_eq!(config.bucket.as_str(), "autharie-announcements");
+    }
+
+    #[test]
+    fn an_empty_image_bucket_switches_images_off_and_leaves_archiving_on() {
+        let args = ObjectStoreArgs {
+            announcement_image_bucket: " ".to_string(),
+            ..ObjectStoreArgs::default()
+        };
+
+        assert!(args.announcement_image_config().is_none());
+        assert!(args.config().is_some());
+    }
+
+    #[test]
+    fn announcement_images_never_share_the_archive_bucket() {
+        let args = ObjectStoreArgs {
+            announcement_image_bucket: "autharie-backups".to_string(),
+            ..ObjectStoreArgs::default()
+        };
+
+        assert!(
+            args.announcement_image_config()
+                .expect("images were asked for")
+                .is_err()
+        );
     }
 
     #[test]

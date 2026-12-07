@@ -1,3 +1,4 @@
+pub mod announcement_images;
 pub mod bootstrap;
 pub mod credentials;
 pub mod herald_identity;

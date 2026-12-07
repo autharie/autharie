@@ -108,6 +108,12 @@ objectStore:
   endpoint: ""
   region: us-east-1
   bucket: autharie-backups
+  # Announcement header images, in the same store with the same credentials.
+  # A bucket of its own, created by the control plane when it starts, and
+  # never `bucket`: that one carries the rules written for backups. It gets
+  # no public policy: images only leave through the control plane. Empty
+  # switches images off.
+  announcementImageBucket: autharie-announcements
   forcePathStyle: true
   # managed, none, or kms:<key id>. "managed" against the in-chart RustFS
   # needs the same secret to also carry `sse-master-key` -- RustFS refuses

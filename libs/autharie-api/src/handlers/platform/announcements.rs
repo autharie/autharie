@@ -1,12 +1,15 @@
 use autharie_auth::Identity;
 use autharie_core::announcements::{
-    AnnouncementCategory, AnnouncementId,
+    AnnouncementCategory, AnnouncementId, MAX_IMAGE_BYTES,
     commands::{CreateAnnouncementCommand, UpdateAnnouncementCommand},
     ports::AnnouncementService,
 };
 use axum::{
     Extension, Json,
-    extract::{Query, State},
+    body::Bytes,
+    extract::{Query, State, rejection::BytesRejection},
+    http::StatusCode,
+    response::IntoResponse,
 };
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Utc};
@@ -17,8 +20,8 @@ use uuid::Uuid;
 use crate::{
     errors::ApiError,
     handlers::announcements::{
-        AnnouncementAction, AnnouncementAudience, AnnouncementPoint, ListAnnouncementsQuery,
-        ListPlatformAnnouncementsResponse, PlatformAnnouncementResponse,
+        AnnouncementAction, AnnouncementAudience, AnnouncementImageFile, AnnouncementPoint,
+        ListAnnouncementsQuery, ListPlatformAnnouncementsResponse, PlatformAnnouncementResponse,
     },
     response::Response,
     state::AppState,
@@ -39,6 +42,17 @@ pub struct PlatformAnnouncementRoute {
 pub struct PlatformAnnouncementPublicationRoute {
     pub announcement_id: Uuid,
 }
+
+#[derive(TypedPath, IntoParams, Deserialize)]
+#[typed_path("/platform/announcements/{announcement_id}/image")]
+pub struct PlatformAnnouncementImageRoute {
+    pub announcement_id: Uuid,
+}
+
+/// What the image route lets through before the domain weighs it. Above the
+/// 2 MB an image may weigh, so the refusal of a heavier one is the domain's
+/// and reads like every other; a body past this is cut by the server.
+pub const IMAGE_BODY_LIMIT: usize = 2 * MAX_IMAGE_BYTES;
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -289,6 +303,88 @@ pub async fn unpublish_announcement_handler(
     let announcement = state
         .service
         .unpublish_announcement(identity, AnnouncementId(announcement_id))
+        .await?;
+
+    Ok(Response::OK(PlatformAnnouncementResponse::at(
+        announcement,
+        Utc::now(),
+    )))
+}
+
+#[utoipa::path(
+    put,
+    path = "/announcements/{announcement_id}/image",
+    summary = "set the header image of an announcement",
+    tag = "platform",
+    description = "The body is the image itself, not a form. PNG, JPEG or WebP, at most 2 MB;                    which of the three is read from its first bytes and the `Content-Type`                    header is ignored. A new upload replaces the image and changes                    `image_path`. Requires operate_fleet.",
+    params(PlatformAnnouncementImageRoute),
+    request_body(
+        content = inline(AnnouncementImageFile),
+        content_type = "application/octet-stream",
+        description = "The bytes of the image"
+    ),
+    responses(
+        (status = 200, description = "The announcement with its new image", body = PlatformAnnouncementResponse),
+        (status = 401, description = "Unauthorized", body = ApiError),
+        (status = 403, description = "This needs the operate_fleet right", body = ApiError),
+        (status = 404, description = "No such announcement", body = ApiError),
+        (status = 413, description = "The image weighs more than 2 MB", body = ApiError),
+        (status = 415, description = "The image is not a PNG, a JPEG or a WebP", body = ApiError),
+        (status = 503, description = "This installation stores no announcement images", body = ApiError),
+        (status = 500, description = "Internal Server Error", body = ApiError)
+    ),
+    security(("bearer_auth" = []))
+)]
+pub async fn set_announcement_image_handler(
+    PlatformAnnouncementImageRoute { announcement_id }: PlatformAnnouncementImageRoute,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response<PlatformAnnouncementResponse>, ApiError> {
+    let bytes = body.map_err(|rejection| {
+        let reason = rejection.body_text();
+
+        match rejection.into_response().status() {
+            StatusCode::PAYLOAD_TOO_LARGE => ApiError::PayloadTooLarge { reason },
+            _ => ApiError::BadRequest { reason },
+        }
+    })?;
+
+    let announcement = state
+        .service
+        .set_announcement_image(identity, AnnouncementId(announcement_id), bytes.to_vec())
+        .await?;
+
+    Ok(Response::OK(PlatformAnnouncementResponse::at(
+        announcement,
+        Utc::now(),
+    )))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/announcements/{announcement_id}/image",
+    summary = "remove the header image of an announcement",
+    tag = "platform",
+    description = "The announcement goes back to its gradient header. Answers the same on an                    announcement that had no image. Requires operate_fleet.",
+    params(PlatformAnnouncementImageRoute),
+    responses(
+        (status = 200, description = "The announcement without an image", body = PlatformAnnouncementResponse),
+        (status = 401, description = "Unauthorized", body = ApiError),
+        (status = 403, description = "This needs the operate_fleet right", body = ApiError),
+        (status = 404, description = "No such announcement", body = ApiError),
+        (status = 500, description = "Internal Server Error", body = ApiError)
+    ),
+    security(("bearer_auth" = []))
+)]
+pub async fn remove_announcement_image_handler(
+    PlatformAnnouncementImageRoute { announcement_id }: PlatformAnnouncementImageRoute,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+) -> Result<Response<PlatformAnnouncementResponse>, ApiError> {
+    let announcement = state
+        .service
+        .remove_announcement_image(identity, AnnouncementId(announcement_id))
         .await?;
 
     Ok(Response::OK(PlatformAnnouncementResponse::at(

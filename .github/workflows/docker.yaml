@@ -215,6 +215,7 @@ jobs:
       - name: Object store tests
         run: |
           cargo test -p autharie-s3 --test object_store
+          cargo test -p autharie-s3 --test announcement_images
           cargo test -p autharie-api --test archive_bucket
         env:
           SQLX_OFFLINE: "true"

@@ -231,3 +231,15 @@ Amendments
 - Amended: 2026-12-07 J1 lives in one SQL function, `announcement_reaches(announcement, reader, at)`, used by the list, the unread count and the three read writes.
 - Amended: 2026-12-07 the trail gains `announcement.scheduled` and `announcement.unpublished`. The console's trail adapter must learn both in `ui-reader`.
 - Amended: 2026-12-07 `image_path` and the three image routes ship with `cp-images`; `cp-model` does not answer them yet.
+- Amended: 2026-12-07 `AnnouncementImageStore::get` hands back the stored bytes and the domain reads their format again: the content type of an answer never comes from the store. The port takes an `ImageBytes` on `put`.
+- Amended: 2026-12-07 `AnnouncementError` also gains `ImageNotFound`: a key nothing is stored under, or one that is not 32 lowercase hex characters, answers `404`.
+- Amended: 2026-12-07 `GET /announcement-images/{key}` does not look the key up in the database. After a second upload the first path answers `404` because its object is deleted; see ADR 0016 for the case where that deletion fails.
+- Amended: 2026-12-07 `ANNOUNCEMENT_IMAGE_BUCKET` defaults to `autharie-announcements`, like `OBJECT_STORE_BUCKET` has a default. Naming the archive bucket is refused and switches images off.
+- Amended: 2026-12-07 without a bucket, `PUT …/image` and `GET /announcement-images/{key}` answer `503`. `DELETE …/image` still detaches the image from the announcement.
+- Amended: 2026-12-07 a store that is configured and does not answer is a `500`, logged, like any other failing dependency. `503` only means images are switched off.
+- Amended: 2026-12-07 the trail gains `announcement.image_set` (with the content type and the weight) and `announcement.image_removed`. Removing an image an announcement does not have writes nothing. The console's trail adapter must learn both in `ui-reader`.
+- Amended: 2026-12-07 the upload route accepts a body up to 4 MB so that the 2 MB refusal is the domain's and reads like the others; a body past 4 MB is cut by the server with the same `413`.
+- Amended: 2026-12-07 `ui-reader` also carries the Platform list (state, audience, views, clicks) and its Publish, Unpublish and Delete actions, so `@spec-ann2-26` is covered there: the regenerated client no longer types the v1 page. Until `ui-editor`, "New announcement" writes a draft for everyone with one point and an optional link, and there is no Edit.
+- Amended: 2026-12-07 a page slug is `organisation`, `deployment` or `identity`, then a tab of that space, then a sub-page when the tab has some (`organisation.settings.billing`, `deployment.observability.logs`, `identity.branding.theme`). The registry is read from the console's own navigation tables.
+- Amended: 2026-12-07 the important dialog shows what the first unread answer of a page load carries. Later answers of the same load never open it.
+- Amended: 2026-12-07 the console has no DOM test tooling. `@spec-ann2-20` is tested on the card's static markup, `@spec-ann2-21` on the rule that picks the announcement to show, `@spec-ann2-22` on the registry. That closing the dialog calls `seen` is not covered by a test.

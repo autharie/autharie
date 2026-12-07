@@ -7,7 +7,7 @@ use crate::{
     CoreError,
     announcements::{
         Announcement, AnnouncementCursor, AnnouncementId, AnnouncementPage, AnnouncementStats,
-        ReportedAnnouncement, UnreadAnnouncements,
+        ImageBytes, ImageKey, ReportedAnnouncement, UnreadAnnouncements,
         commands::{
             CreateAnnouncementCommand, ListAnnouncementsCommand, UpdateAnnouncementCommand,
         },
@@ -85,6 +85,21 @@ pub trait AnnouncementRepository: Send + Sync {
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 }
 
+pub trait AnnouncementImageStore: Send + Sync {
+    fn put(
+        &self,
+        key: &ImageKey,
+        image: &ImageBytes,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn get(
+        &self,
+        key: &ImageKey,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, CoreError>> + Send;
+
+    fn delete(&self, key: &ImageKey) -> impl Future<Output = Result<(), CoreError>> + Send;
+}
+
 pub trait AnnouncementService: Send + Sync {
     fn list_published_announcements(
         &self,
@@ -151,4 +166,22 @@ pub trait AnnouncementService: Send + Sync {
         identity: Identity,
         id: AnnouncementId,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn set_announcement_image(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+        bytes: Vec<u8>,
+    ) -> impl Future<Output = Result<ReportedAnnouncement, CoreError>> + Send;
+
+    fn remove_announcement_image(
+        &self,
+        identity: Identity,
+        id: AnnouncementId,
+    ) -> impl Future<Output = Result<ReportedAnnouncement, CoreError>> + Send;
+
+    fn announcement_image(
+        &self,
+        key: String,
+    ) -> impl Future<Output = Result<ImageBytes, CoreError>> + Send;
 }

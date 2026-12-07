@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod content;
+pub mod image;
 pub mod ports;
 pub mod service;
 
@@ -15,6 +16,7 @@ pub use content::{
     Action, ActionLabel, ActionTarget, AnnouncementCategory, AnnouncementIcon, AnnouncementLink,
     Audience, ConsolePage, Point, PointText, PointTitle, Points,
 };
+pub use image::{ImageBytes, ImageFormat, ImageKey, MAX_IMAGE_BYTES};
 
 pub const MAX_TITLE_LENGTH: usize = 120;
 pub const DEFAULT_PAGE_SIZE: usize = 20;
@@ -33,6 +35,18 @@ pub enum AnnouncementError {
 
     #[error("announcement '{id}' is a draft")]
     NotPublished { id: AnnouncementId },
+
+    #[error("image: must weigh at most {max} bytes")]
+    ImageTooLarge { max: usize },
+
+    #[error("image: must be a PNG, a JPEG or a WebP")]
+    UnsupportedImage,
+
+    #[error("no such image")]
+    ImageNotFound,
+
+    #[error("this installation stores no announcement images")]
+    ImagesUnavailable,
 }
 
 impl AnnouncementError {
@@ -129,6 +143,7 @@ pub struct Announcement {
     pub title: AnnouncementTitle,
     pub category: AnnouncementCategory,
     pub important: bool,
+    pub image: Option<ImageKey>,
     pub points: Points,
     pub action: Option<Action>,
     pub audience: Audience,
@@ -151,6 +166,7 @@ impl Announcement {
             title,
             category,
             important: false,
+            image: None,
             points,
             action: None,
             audience: Audience::Everyone,
@@ -247,6 +263,12 @@ pub struct AnnouncementStats {
 pub struct ReportedAnnouncement {
     pub announcement: Announcement,
     pub stats: AnnouncementStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacedImage {
+    pub announcement: ReportedAnnouncement,
+    pub discarded: Option<ImageKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
