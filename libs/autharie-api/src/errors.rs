@@ -1,7 +1,7 @@
 use autharie_core::{
     CoreError, agents::AgentError, announcements::AnnouncementError, backups::keys::KeyError,
     billing::BillingError, dataplane::credential::CredentialError, iam::IamError, smtp::SmtpError,
-    themes::ThemeError, webhooks::WebhookError,
+    support::SupportError, themes::ThemeError, webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -545,6 +545,19 @@ impl From<CoreError> for ApiError {
                     reason: value.to_string(),
                 }
             }
+            CoreError::Support(SupportError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::Support(SupportError::NotFound { .. }) => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::Support(
+                SupportError::TicketClosed { .. }
+                | SupportError::AlreadyDone { .. }
+                | SupportError::NotDone { .. },
+            ) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
             CoreError::Agent(AgentError::InvalidCedar { .. }) => ApiError::Unprocessable {
                 reason: value.to_string(),
             },

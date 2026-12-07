@@ -303,6 +303,20 @@ where
     }
 }
 
+impl<R> autharie_domain::support::ports::SupportPolicy for AuthariePolicy<R>
+where
+    R: PermissionProvider,
+{
+    async fn can_use_support(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+    ) -> Result<(), CoreError> {
+        self.require(identity, organisation_id, Permissions::VIEW_MEMBERS)
+            .await
+    }
+}
+
 impl<R> LogPolicy for AuthariePolicy<R>
 where
     R: PermissionProvider,
@@ -559,6 +573,26 @@ mod tests {
 
     fn policy_holding(permissions: Permissions) -> AuthariePolicy<StaticPermissionProvider> {
         AuthariePolicy::new(StaticPermissionProvider { permissions })
+    }
+
+    #[tokio::test]
+    async fn support_is_open_to_whoever_may_view_members() {
+        use autharie_domain::support::ports::SupportPolicy;
+
+        let organisation_id = OrganisationId(Uuid::new_v4());
+
+        assert!(
+            policy_holding(Permissions::VIEW_MEMBERS)
+                .can_use_support(test_identity(), organisation_id)
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            policy_holding(Permissions::VIEW_BILLING)
+                .can_use_support(test_identity(), organisation_id)
+                .await,
+            Err(CoreError::PermissionDenied { .. })
+        ));
     }
 
     #[tokio::test]
