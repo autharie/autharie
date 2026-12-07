@@ -48,6 +48,9 @@ pub enum ApiError {
     Unprocessable { reason: String },
 
     #[error("{reason}")]
+    PaymentRequired { reason: String },
+
+    #[error("{reason}")]
     BadGateway { reason: String },
 
     #[error("{reason}")]
@@ -168,6 +171,15 @@ impl IntoResponse for ApiError {
                 Json(ApiErrorResponse::new(
                     "E_UNPROCESSABLE",
                     StatusCode::UNPROCESSABLE_ENTITY,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::PaymentRequired { reason } => (
+                StatusCode::PAYMENT_REQUIRED,
+                Json(ApiErrorResponse::new(
+                    "E_PAYMENT_REQUIRED",
+                    StatusCode::PAYMENT_REQUIRED,
                     reason,
                 )),
             )
@@ -466,6 +478,11 @@ impl From<CoreError> for ApiError {
 
                 ApiError::BadGateway {
                     reason: "the payment provider did not answer as expected".to_string(),
+                }
+            }
+            CoreError::Billing(BillingError::PaymentRefused { .. }) => {
+                ApiError::PaymentRequired {
+                    reason: "the payment was refused".to_string(),
                 }
             }
             CoreError::Billing(BillingError::Provider { .. }) => {
@@ -1435,6 +1452,12 @@ mod tests {
                     reason: "card_declined".to_string(),
                 },
                 StatusCode::BAD_GATEWAY,
+            ),
+            (
+                BillingError::PaymentRefused {
+                    reason: "card_declined".to_string(),
+                },
+                StatusCode::PAYMENT_REQUIRED,
             ),
             (BillingError::NotConfigured, StatusCode::SERVICE_UNAVAILABLE),
             (

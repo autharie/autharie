@@ -54,6 +54,7 @@ fn terms() -> SubscriptionTerms {
         monthly_price: Money::from_minor(4900),
         offer: Offer::Standard,
         features: BTreeSet::from([IamFeature::Mfa]),
+        provider_price: None,
     }
 }
 

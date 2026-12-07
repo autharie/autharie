@@ -2,8 +2,8 @@ use autharie_domain::{
     CoreError,
     billing::{
         BillingAccount, BillingAddress, BillingAddressInput, BillingDetails, BillingEmail,
-        BillingName, CardSummary, CardSummaryInput, PaymentMethodStatus, ProviderCustomerId, Siren,
-        VatNumber, ports::BillingAccountRepository,
+        BillingName, CardSummary, CardSummaryInput, PaymentMethodStatus, ProviderCustomerId,
+        ProviderSubscriptionId, Siren, VatNumber, ports::BillingAccountRepository,
     },
     organisation::OrganisationId,
 };
@@ -43,6 +43,7 @@ struct AccountRow {
     card_last4: Option<String>,
     card_exp_month: Option<i16>,
     card_exp_year: Option<i16>,
+    provider_subscription_id: Option<String>,
 }
 
 impl TryFrom<AccountRow> for BillingAccount {
@@ -92,6 +93,16 @@ impl TryFrom<AccountRow> for BillingAccount {
             })
             .transpose()?;
 
+        let provider_subscription = row
+            .provider_subscription_id
+            .as_deref()
+            .map(|value| {
+                ProviderSubscriptionId::parse(value).map_err(|reason| {
+                    invalid("billing_accounts.provider_subscription_id", value, reason)
+                })
+            })
+            .transpose()?;
+
         let card = match (
             row.card_brand.as_deref(),
             row.card_last4.as_deref(),
@@ -126,6 +137,7 @@ impl TryFrom<AccountRow> for BillingAccount {
                 &row.payment_method,
             )?,
             card,
+            provider_subscription,
         })
     }
 }
@@ -142,7 +154,8 @@ impl BillingAccountRepository for PostgresBillingAccountRepository<'_> {
                 r#"
                 SELECT organisation_id, name, email, address_line1, address_line2, postal_code,
                        city, country, vat_number, siren, provider_customer_id, payment_method,
-                       card_brand, card_last4, card_exp_month, card_exp_year
+                       card_brand, card_last4, card_exp_month, card_exp_year,
+                       provider_subscription_id
                 FROM billing_accounts
                 WHERE organisation_id = $1
                 FOR UPDATE
@@ -168,7 +181,8 @@ impl BillingAccountRepository for PostgresBillingAccountRepository<'_> {
                 r#"
                 SELECT organisation_id, name, email, address_line1, address_line2, postal_code,
                        city, country, vat_number, siren, provider_customer_id, payment_method,
-                       card_brand, card_last4, card_exp_month, card_exp_year
+                       card_brand, card_last4, card_exp_month, card_exp_year,
+                       provider_subscription_id
                 FROM billing_accounts
                 WHERE provider_customer_id = $1
                 FOR UPDATE
@@ -194,8 +208,8 @@ impl BillingAccountRepository for PostgresBillingAccountRepository<'_> {
             INSERT INTO billing_accounts
                 (organisation_id, name, email, address_line1, address_line2, postal_code, city,
                  country, vat_number, siren, provider_customer_id, payment_method,
-                 card_brand, card_last4, card_exp_month, card_exp_year)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                 card_brand, card_last4, card_exp_month, card_exp_year, provider_subscription_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
             ON CONFLICT (organisation_id) DO UPDATE
                 SET name = EXCLUDED.name,
                     email = EXCLUDED.email,
@@ -212,6 +226,7 @@ impl BillingAccountRepository for PostgresBillingAccountRepository<'_> {
                     card_last4 = EXCLUDED.card_last4,
                     card_exp_month = EXCLUDED.card_exp_month,
                     card_exp_year = EXCLUDED.card_exp_year,
+                    provider_subscription_id = EXCLUDED.provider_subscription_id,
                     updated_at = now()
             "#,
             account.organisation_id.0,
@@ -229,7 +244,11 @@ impl BillingAccountRepository for PostgresBillingAccountRepository<'_> {
             card.map(CardSummary::brand),
             card.map(CardSummary::last4),
             card.map(|card| i16::from(card.exp_month())),
-            card.map(|card| i16::try_from(card.exp_year()).unwrap_or(i16::MAX))
+            card.map(|card| i16::try_from(card.exp_year()).unwrap_or(i16::MAX)),
+            account
+                .provider_subscription
+                .as_ref()
+                .map(ProviderSubscriptionId::as_str)
         )
         .execute(&mut ***tx)
         .await

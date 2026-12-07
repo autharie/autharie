@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO billing_subscriptions\n                (id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,\n                 features, starts_at, ends_at, provider_subscription_id, provider_item_id)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "TextArray",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c98956cd1ee32228ba0b60a9b5431419f442c9370c5eb9e04b65aa9ce906018"
+}
