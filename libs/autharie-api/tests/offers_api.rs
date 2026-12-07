@@ -66,6 +66,7 @@ fn runtime(server: &MockServer) -> BillingRuntime {
         .expect("a provider"),
         first_period: BillingPeriod::new(2031, 1).expect("a period"),
         return_url: "https://console.test/billing".to_string(),
+        vat_rate_bp: 2_000,
     }
 }
 
@@ -309,6 +310,38 @@ fn catch_all<'a>(server: &'a MockServer, status: u16) -> Mock<'a> {
 }
 
 /// @offer-editor-A1
+/// @offer-pricing-A1
+#[tokio::test]
+async fn an_offer_priced_excluding_tax_is_read_back_with_the_tax_included() {
+    scenario(async |fixture| {
+        let server = MockServer::start();
+        catalogue(&server);
+        let code = fixture.code("ht");
+
+        let (status, body) = call(
+            &fixture.app(operator(), Some(&server)),
+            Method::POST,
+            "/platform/offers",
+            Some(json!({
+                "code": code,
+                "name": "Pro HT",
+                "price_minor": 1000,
+                "price_basis": "excluding_tax",
+                "unit": "per_deployment_hour"
+            })),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let created = json_of(&body)["data"].clone();
+        assert_eq!(created["price_minor"], 1000);
+        assert_eq!(created["price_basis"], "excluding_tax");
+        assert_eq!(created["price_including_tax_minor"], 1200);
+        assert_eq!(created["unit"], "per_deployment_hour");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one_price() {
     scenario(async |fixture| {
@@ -340,6 +373,8 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
         assert_eq!(created["price_minor"], 4900);
         assert_eq!(created["currency"], "EUR");
         assert_eq!(created["unit"], "per_deployment_month");
+        assert_eq!(created["price_basis"], "including_tax");
+        assert_eq!(created["price_including_tax_minor"], 4900);
         assert_eq!(
             created["limits"],
             json!({

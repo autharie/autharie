@@ -1,5 +1,6 @@
 use autharie_domain::billing::{
-    BillingError, ProviderCustomerId, ProviderInvoice, ProviderInvoiceId, Statement, StatementLine,
+    BillingError, BillingUnit, ProviderCustomerId, ProviderInvoice, ProviderInvoiceId, Statement,
+    StatementLine,
 };
 use std::collections::HashMap;
 
@@ -23,14 +24,19 @@ async fn add_item(
     customer: &ProviderCustomerId,
     invoice: &ProviderInvoiceId,
     line: &StatementLine,
-    product: Option<&str>,
+    product: Option<&CatalogueProduct>,
     key: &str,
 ) -> Result<(), BillingError> {
     let amount = line.amount.minor().to_string();
     let description = format!(
-        "{} for deployment {}, {} to {}",
+        "{} for deployment {}{}, {} to {}",
         line.tier,
         line.deployment_id,
+        product
+            .and_then(|product| product.unit)
+            .and_then(|unit| time_in(unit, line))
+            .map(|time| format!(", {time}"))
+            .unwrap_or_default(),
         line.starts_at.to_rfc3339(),
         line.ends_at.to_rfc3339(),
     );
@@ -50,9 +56,10 @@ async fn add_item(
 
     let form = match product {
         Some(product) => form
-            .field("price_data[product]", product)
+            .field("price_data[product]", &product.id)
             .field("price_data[currency]", CURRENCY)
             .field("price_data[unit_amount]", &amount)
+            .field("price_data[tax_behavior]", "inclusive")
             .field("quantity", "1"),
         None => form.field("currency", CURRENCY).field("amount", &amount),
     };
@@ -63,16 +70,47 @@ async fn add_item(
         .map(drop)
 }
 
+/// A catalogue product and the unit of measure its offer is read in.
+struct CatalogueProduct {
+    id: String,
+    unit: Option<BillingUnit>,
+}
+
+/// The time a line covers, in the unit of its offer: "2.17 hours". The amount is
+/// the time really spent, so this only says it in the offer's own words. A month is
+/// the billing period itself and needs no figure.
+fn time_in(unit: BillingUnit, line: &StatementLine) -> Option<String> {
+    let (seconds, name) = match unit {
+        BillingUnit::PerDeploymentHour => (3_600, "hours"),
+        BillingUnit::PerDeploymentDay => (86_400, "days"),
+        BillingUnit::PerDeploymentWeek => (604_800, "weeks"),
+        BillingUnit::PerDeploymentMonth => return None,
+    };
+    let quantity = line.covered_seconds as f64 / f64::from(seconds);
+
+    Some(format!("{quantity:.2} {name}"))
+}
+
 /// The catalogue product an offer was mirrored to, found by the offer code the
 /// product carries. Offers that predate the catalogue have none, and their
 /// lines keep a free amount.
-async fn product_of(client: &Client, tier: &str) -> Result<Option<String>, BillingError> {
+async fn product_of(client: &Client, tier: &str) -> Result<Option<CatalogueProduct>, BillingError> {
     let query = format!("metadata['offer_code']:'{tier}' AND active:'true'");
     let found: ProductSearch = client
         .get(PRODUCT_SEARCH, &[], &[("query", query.as_str())])
         .await?;
 
-    Ok(found.data.into_iter().next().map(|product| product.id))
+    Ok(found
+        .data
+        .into_iter()
+        .next()
+        .map(|product| CatalogueProduct {
+            unit: product
+                .metadata
+                .get("unit")
+                .and_then(|raw| raw.parse::<BillingUnit>().ok()),
+            id: product.id,
+        }))
 }
 
 async fn find(client: &Client, statement_id: &str) -> Result<Option<Found>, BillingError> {
@@ -117,7 +155,7 @@ async fn complete(
     statement_id: &str,
     invoice: ProviderInvoiceId,
 ) -> Result<ProviderInvoice, BillingError> {
-    let mut products: HashMap<&str, Option<String>> = HashMap::new();
+    let mut products: HashMap<&str, Option<CatalogueProduct>> = HashMap::new();
 
     for (index, line) in statement.lines().iter().enumerate() {
         let tier = line.tier.as_str();
@@ -126,7 +164,7 @@ async fn complete(
         }
 
         let key = format!("statement:{statement_id}:line:{index}");
-        let product = products.get(tier).and_then(Option::as_deref);
+        let product = products.get(tier).and_then(Option::as_ref);
         add_item(client, customer, &invoice, line, product, &key).await?;
     }
 

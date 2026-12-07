@@ -3,7 +3,7 @@ use autharie_core::{
     CoreError,
     billing::{
         BillingError, BillingUnit, Money, NewOffer, OfferChanges, OfferOverview, OfferVisibility,
-        Tier, TierCode, TierLimits,
+        PriceBasis, Tier, TierCode, TierLimits,
     },
     offers::Offer,
 };
@@ -34,7 +34,13 @@ pub struct OfferView {
     pub code: String,
     pub name: String,
     pub description: Option<String>,
+    /// The price as entered, in minor units, on `price_basis`.
     pub price_minor: i64,
+    pub price_basis: PriceBasis,
+    /// What is charged per `unit`, tax included, in minor units.
+    pub price_including_tax_minor: i64,
+    /// The same price over an average month, tax included, in minor units.
+    pub monthly_price_including_tax_minor: i64,
     #[schema(example = "EUR")]
     pub currency: &'static str,
     pub unit: BillingUnit,
@@ -52,7 +58,10 @@ impl OfferView {
             code: tier.code.to_string(),
             name: tier.name.clone(),
             description: tier.description.clone(),
-            price_minor: tier.monthly_price.minor(),
+            price_minor: tier.entered_price.minor(),
+            price_basis: tier.price_basis,
+            price_including_tax_minor: tier.monthly_price.minor(),
+            monthly_price_including_tax_minor: tier.monthly_price.minor(),
             currency: CURRENCY,
             unit: tier.unit,
             limits: tier.limits,
@@ -87,8 +96,11 @@ pub struct CreateOfferRequest {
     pub code: String,
     pub name: String,
     pub description: Option<String>,
+    /// In minor units, on `price_basis`.
     pub price_minor: i64,
-    /// Defaults to `per_deployment_month`.
+    /// Whether `price_minor` includes tax. Defaults to `including_tax`.
+    pub price_basis: Option<PriceBasis>,
+    /// What the price is counted on. Defaults to `per_deployment_month`.
     pub unit: Option<BillingUnit>,
     /// Defaults to no limit on every kind.
     pub limits: Option<TierLimits>,
@@ -209,6 +221,7 @@ pub async fn create_offer_handler(
         name: request.name,
         description: request.description,
         price: Money::from_minor(request.price_minor),
+        price_basis: request.price_basis.unwrap_or(PriceBasis::IncludingTax),
         unit: request.unit.unwrap_or(BillingUnit::PerDeploymentMonth),
         limits: request.limits.unwrap_or_default(),
         profile: request.profile.unwrap_or(Offer::Free),
@@ -217,7 +230,7 @@ pub async fn create_offer_handler(
 
     let tier = state
         .service
-        .create_catalogue_offer(identity, offer, &runtime.provider)
+        .create_catalogue_offer(identity, offer, runtime.vat_rate_bp, &runtime.provider)
         .await?;
 
     Ok(Response::Created(OfferResponse {
@@ -266,7 +279,13 @@ pub async fn update_offer_handler(
 
     let tier = state
         .service
-        .update_catalogue_offer(identity, known_code(&code)?, changes, &runtime.provider)
+        .update_catalogue_offer(
+            identity,
+            known_code(&code)?,
+            changes,
+            runtime.vat_rate_bp,
+            &runtime.provider,
+        )
         .await?;
 
     Ok(Response::OK(OfferResponse {

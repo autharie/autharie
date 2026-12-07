@@ -1,7 +1,7 @@
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue,
+        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue, PriceBasis,
         ProviderPriceId, ProviderProductId,
     },
 };
@@ -14,9 +14,19 @@ use crate::{
     wire::Created,
 };
 
-fn interval(unit: BillingUnit) -> &'static str {
+fn unit_label(unit: BillingUnit) -> &'static str {
     match unit {
+        BillingUnit::PerDeploymentHour => "hour",
+        BillingUnit::PerDeploymentDay => "day",
+        BillingUnit::PerDeploymentWeek => "week",
         BillingUnit::PerDeploymentMonth => "month",
+    }
+}
+
+const fn tax_behavior(basis: PriceBasis) -> &'static str {
+    match basis {
+        PriceBasis::IncludingTax => "inclusive",
+        PriceBasis::ExcludingTax => "exclusive",
     }
 }
 
@@ -28,20 +38,30 @@ async fn new_price(
 ) -> Result<ProviderPriceId, BillingError> {
     let key = match replacing {
         Some(old) => format!(
-            "offer:{}:price:{}:{}",
+            "offer:{}:price:{}:{}:{}:{}",
             offer.code,
             old.as_str(),
-            offer.price.minor()
+            offer.price.minor(),
+            offer.price_basis,
+            offer.unit
         ),
-        None => format!("offer:{}:price:{}", offer.code, offer.price.minor()),
+        None => format!(
+            "offer:{}:price:{}:{}:{}",
+            offer.code,
+            offer.price.minor(),
+            offer.price_basis,
+            offer.unit
+        ),
     };
     let amount = offer.price.minor().to_string();
     let form = Form::new()
         .field("product", product.as_str())
         .field("currency", CURRENCY)
         .field("unit_amount", &amount)
-        .field("recurring[interval]", interval(offer.unit))
-        .field("metadata[offer_code]", offer.code.as_str());
+        .field("tax_behavior", tax_behavior(offer.price_basis))
+        .field("metadata[offer_code]", offer.code.as_str())
+        .field("metadata[unit]", offer.unit.as_str())
+        .field("recurring[interval]", "month");
 
     let created: Created = client.post(PRICES, &[], &form, &key).await?;
 
@@ -84,7 +104,9 @@ impl PaymentCatalogue for StripePaymentProvider {
         let form = Form::new()
             .field("name", &offer.name)
             .optional("description", offer.description.as_deref())
-            .field("metadata[offer_code]", offer.code.as_str());
+            .field("unit_label", unit_label(offer.unit))
+            .field("metadata[offer_code]", offer.code.as_str())
+            .field("metadata[unit]", offer.unit.as_str());
 
         let created: Created = self
             .client

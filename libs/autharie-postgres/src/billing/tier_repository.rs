@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingUnit, CatalogueRefs, Hosting, Money, OfferVisibility, ProviderPriceId,
+        BillingUnit, CatalogueRefs, Hosting, Money, OfferVisibility, PriceBasis, ProviderPriceId,
         ProviderProductId, Tier, TierCode, TierLimits, ports::TierRepository,
     },
     deployments::DeploymentKind,
@@ -32,6 +32,9 @@ struct TierRow {
     code: String,
     name: String,
     monthly_price_minor: i64,
+    entered_price_minor: Option<i64>,
+    price_basis: String,
+    vat_rate_bp: i32,
     offer: String,
     features: Vec<String>,
     engines: Vec<String>,
@@ -85,6 +88,12 @@ impl TryFrom<TierRow> for Tier {
             code: parsed::<TierCode>("billing_tiers.code", &row.code)?,
             name: row.name,
             monthly_price: Money::from_minor(row.monthly_price_minor),
+            entered_price: Money::from_minor(
+                row.entered_price_minor.unwrap_or(row.monthly_price_minor),
+            ),
+            price_basis: parsed::<PriceBasis>("billing_tiers.price_basis", &row.price_basis)?,
+            vat_rate_bp: u32::try_from(row.vat_rate_bp)
+                .map_err(|reason| invalid("billing_tiers.vat_rate_bp", "<int>", reason))?,
             offer: parsed::<Offer>("billing_tiers.offer", &row.offer)?,
             features,
             engines,
@@ -109,7 +118,8 @@ impl TierRepository for PostgresTierRepository<'_> {
             sqlx::query_as!(
                 TierRow,
                 r#"
-                SELECT code, name, monthly_price_minor, offer, features, engines, hostings,
+                SELECT code, name, monthly_price_minor, entered_price_minor,
+                       price_basis, vat_rate_bp, offer, features, engines, hostings,
                        availability, description, unit, limits, legacy, provider_product_id,
                        provider_price_id
                 FROM billing_tiers
@@ -130,7 +140,8 @@ impl TierRepository for PostgresTierRepository<'_> {
             sqlx::query_as!(
                 TierRow,
                 r#"
-                SELECT code, name, monthly_price_minor, offer, features, engines, hostings,
+                SELECT code, name, monthly_price_minor, entered_price_minor,
+                       price_basis, vat_rate_bp, offer, features, engines, hostings,
                        availability, description, unit, limits, legacy, provider_product_id,
                        provider_price_id
                 FROM billing_tiers
@@ -153,14 +164,18 @@ impl TierRepository for PostgresTierRepository<'_> {
         sqlx::query!(
             r#"
             INSERT INTO billing_tiers
-                (code, name, monthly_price_minor, offer, features, engines, hostings,
+                (code, name, monthly_price_minor, entered_price_minor,
+                 price_basis, vat_rate_bp, offer, features, engines, hostings,
                  availability, description, unit, limits, legacy, provider_product_id,
                  provider_price_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
             "#,
             tier.code.as_str(),
             tier.name,
             tier.monthly_price.minor(),
+            tier.entered_price.minor(),
+            tier.price_basis.to_string(),
+            i32::try_from(tier.vat_rate_bp).unwrap_or(i32::MAX),
             tier.offer.to_string(),
             &columns.features,
             &columns.engines,
@@ -187,14 +202,17 @@ impl TierRepository for PostgresTierRepository<'_> {
         sqlx::query!(
             r#"
             UPDATE billing_tiers
-            SET name = $2, monthly_price_minor = $3, availability = $4, description = $5,
-                limits = $6, provider_product_id = $7, provider_price_id = $8,
+            SET name = $2, monthly_price_minor = $3, entered_price_minor = $4,
+                vat_rate_bp = $5, availability = $6, description = $7,
+                limits = $8, provider_product_id = $9, provider_price_id = $10,
                 updated_at = now()
             WHERE code = $1
             "#,
             tier.code.as_str(),
             tier.name,
             tier.monthly_price.minor(),
+            tier.entered_price.minor(),
+            i32::try_from(tier.vat_rate_bp).unwrap_or(i32::MAX),
             tier.availability.to_string(),
             tier.description,
             columns.limits,

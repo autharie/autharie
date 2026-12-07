@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO billing_tiers\n                (code, name, monthly_price_minor, entered_price_minor,\n                 price_basis, vat_rate_bp, offer, features, engines, hostings,\n                 availability, description, unit, limits, legacy, provider_product_id,\n                 provider_price_id)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int4",
+        "Text",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Bool",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c45d82c72bad290a94a4177278a5597d0810a6de2155efd899adf4835cef342"
+}

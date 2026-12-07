@@ -52,6 +52,13 @@ pub(crate) struct Search {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct Product {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) metadata: std::collections::HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct ProductSearch {
-    pub(crate) data: Vec<Created>,
+    pub(crate) data: Vec<Product>,
 }

@@ -18111,7 +18111,11 @@
       },
       "BillingUnit": {
         "type": "string",
+        "description": "The unit of measure the offer is read in, by the console and by the payment\nprovider: \"2.17 hours\" rather than \"7 800 seconds\". The price is a monthly price\nand the amount is always the time really spent, so the unit never changes it.",
         "enum": [
+          "per_deployment_hour",
+          "per_deployment_day",
+          "per_deployment_week",
           "per_deployment_month"
         ]
       },
@@ -18882,9 +18886,21 @@
           "name": {
             "type": "string"
           },
+          "price_basis": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PriceBasis",
+                "description": "Whether `price_minor` includes tax. Defaults to `including_tax`."
+              }
+            ]
+          },
           "price_minor": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "In minor units, on `price_basis`."
           },
           "profile": {
             "oneOf": [
@@ -18904,7 +18920,7 @@
               },
               {
                 "$ref": "#/components/schemas/BillingUnit",
-                "description": "Defaults to `per_deployment_month`."
+                "description": "What the price is counted on. Defaults to `per_deployment_month`."
               }
             ]
           }
@@ -22287,6 +22303,9 @@
           "code",
           "name",
           "price_minor",
+          "price_basis",
+          "price_including_tax_minor",
+          "monthly_price_including_tax_minor",
           "currency",
           "unit",
           "limits",
@@ -22317,12 +22336,26 @@
           "limits": {
             "$ref": "#/components/schemas/TierLimits"
           },
+          "monthly_price_including_tax_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The same price over an average month, tax included, in minor units."
+          },
           "name": {
             "type": "string"
           },
+          "price_basis": {
+            "$ref": "#/components/schemas/PriceBasis"
+          },
+          "price_including_tax_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What is charged per `unit`, tax included, in minor units."
+          },
           "price_minor": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The price as entered, in minor units, on `price_basis`."
           },
           "profile": {
             "$ref": "#/components/schemas/Offer"
@@ -22574,6 +22607,14 @@
         "format": "int32",
         "description": "The Postgres major an archive was taken from.\n\nCarried because a physical backup cannot be restored onto a different one,\nand because discovering that at restore time means discovering it during an\noutage. A logical dump does not care, which is why the constraint belongs\nto the method rather than to every backup.",
         "minimum": 0
+      },
+      "PriceBasis": {
+        "type": "string",
+        "description": "Whether the price an operator enters already carries the tax.",
+        "enum": [
+          "including_tax",
+          "excluding_tax"
+        ]
       },
       "Provider": {
         "type": "string",

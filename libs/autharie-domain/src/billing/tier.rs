@@ -121,6 +121,52 @@ impl FromStr for Hosting {
     }
 }
 
+/// Whether the price an operator enters already carries the tax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PriceBasis {
+    IncludingTax,
+    ExcludingTax,
+}
+
+impl PriceBasis {
+    pub const ALL: [Self; 2] = [Self::IncludingTax, Self::ExcludingTax];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IncludingTax => "including_tax",
+            Self::ExcludingTax => "excluding_tax",
+        }
+    }
+
+    /// What the customer pays for a price entered on this basis.
+    pub fn charged(self, entered: Money, vat_rate_bp: u32) -> Money {
+        match self {
+            Self::IncludingTax => entered,
+            Self::ExcludingTax => entered.with_tax(vat_rate_bp),
+        }
+    }
+}
+
+impl fmt::Display for PriceBasis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for PriceBasis {
+    type Err = BillingError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|basis| basis.as_str() == s)
+            .ok_or_else(|| BillingError::InvalidPriceBasis {
+                value: s.to_string(),
+            })
+    }
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
 )]
@@ -171,6 +217,7 @@ pub struct TierLimits {
 pub struct Tier {
     pub code: TierCode,
     pub name: String,
+    /// The monthly price, tax included: what is charged.
     pub monthly_price: Money,
     pub offer: Offer,
     pub features: BTreeSet<IamFeature>,
@@ -179,6 +226,11 @@ pub struct Tier {
     pub availability: OfferVisibility,
     pub description: Option<String>,
     pub unit: BillingUnit,
+    /// The monthly price as the operator entered it, on `price_basis`.
+    pub entered_price: Money,
+    pub price_basis: PriceBasis,
+    /// The tax rate in force when the price was written, in basis points.
+    pub vat_rate_bp: u32,
     pub limits: TierLimits,
     pub legacy: bool,
     #[serde(skip)]
@@ -237,13 +289,16 @@ mod tests {
             code: TierCode::parse("standard-2026").unwrap(),
             name: "Standard".to_string(),
             monthly_price: Money::from_minor(4900),
+            entered_price: Money::from_minor(4900),
+            price_basis: crate::billing::PriceBasis::IncludingTax,
+            vat_rate_bp: 0,
             offer: Offer::Standard,
             features: BTreeSet::from([IamFeature::Mfa, IamFeature::Branding]),
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared, Hosting::SelfHosted],
             availability: OfferVisibility::Available,
             description: None,
-            unit: BillingUnit::PerDeploymentMonth,
+            unit: crate::billing::BillingUnit::PerDeploymentMonth,
             limits: TierLimits::default(),
             legacy: false,
             catalogue: None,

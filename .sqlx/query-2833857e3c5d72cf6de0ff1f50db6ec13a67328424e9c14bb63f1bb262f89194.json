@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT code, name, monthly_price_minor, offer, features, engines, hostings,\n                       availability, description, unit, limits, legacy, provider_product_id,\n                       provider_price_id\n                FROM billing_tiers\n                ORDER BY monthly_price_minor, code\n                ",
+  "query": "\n                SELECT code, name, monthly_price_minor, entered_price_minor,\n                       price_basis, vat_rate_bp, offer, features, engines, hostings,\n                       availability, description, unit, limits, legacy, provider_product_id,\n                       provider_price_id\n                FROM billing_tiers\n                ORDER BY monthly_price_minor, code\n                ",
   "describe": {
     "columns": [
       {
@@ -20,56 +20,71 @@
       },
       {
         "ordinal": 3,
+        "name": "entered_price_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "price_basis",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "vat_rate_bp",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
         "name": "offer",
         "type_info": "Text"
       },
       {
-        "ordinal": 4,
+        "ordinal": 7,
         "name": "features",
         "type_info": "TextArray"
       },
       {
-        "ordinal": 5,
+        "ordinal": 8,
         "name": "engines",
         "type_info": "TextArray"
       },
       {
-        "ordinal": 6,
+        "ordinal": 9,
         "name": "hostings",
         "type_info": "TextArray"
       },
       {
-        "ordinal": 7,
+        "ordinal": 10,
         "name": "availability",
         "type_info": "Text"
       },
       {
-        "ordinal": 8,
+        "ordinal": 11,
         "name": "description",
         "type_info": "Text"
       },
       {
-        "ordinal": 9,
+        "ordinal": 12,
         "name": "unit",
         "type_info": "Text"
       },
       {
-        "ordinal": 10,
+        "ordinal": 13,
         "name": "limits",
         "type_info": "Jsonb"
       },
       {
-        "ordinal": 11,
+        "ordinal": 14,
         "name": "legacy",
         "type_info": "Bool"
       },
       {
-        "ordinal": 12,
+        "ordinal": 15,
         "name": "provider_product_id",
         "type_info": "Text"
       },
       {
-        "ordinal": 13,
+        "ordinal": 16,
         "name": "provider_price_id",
         "type_info": "Text"
       }
@@ -79,6 +94,9 @@
     },
     "nullable": [
       false,
+      false,
+      false,
+      true,
       false,
       false,
       false,
@@ -94,5 +112,5 @@
       true
     ]
   },
-  "hash": "cf5915e537ddd94ef877b3ea5903cf088e8abf367de44d8281f02079cfaa65ba"
+  "hash": "2833857e3c5d72cf6de0ff1f50db6ec13a67328424e9c14bb63f1bb262f89194"
 }
