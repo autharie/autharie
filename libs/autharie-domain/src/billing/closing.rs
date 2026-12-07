@@ -386,6 +386,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_month_with_no_deployment_gives_no_statement_even_with_a_valid_account() {
+        let fixture = Fixture::new().with_account(true, PaymentMethodStatus::Valid);
+
+        assert_eq!(close_november(&fixture).await.expect("closed"), None);
+        assert!(fixture.shelf.all().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_period_before_the_first_period_gives_no_statement() {
         let fixture = paying(Fixture::new());
 
