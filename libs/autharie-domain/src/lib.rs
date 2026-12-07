@@ -6,6 +6,7 @@ use crate::dataplane::value_objects::DataPlaneId;
 
 pub mod action;
 pub mod agents;
+pub mod announcements;
 pub mod audit;
 pub mod backups;
 pub mod billing;
@@ -289,6 +290,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     Theme(#[from] crate::themes::ThemeError),
+
+    #[error(transparent)]
+    Announcement(#[from] crate::announcements::AnnouncementError),
 
     #[error(transparent)]
     Profile(#[from] crate::dataplane::cluster_profile::ProfileError),

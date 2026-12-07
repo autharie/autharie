@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     CoreError,
+    announcements::AnnouncementId,
     audit::{AuditChange, AuditCursor},
     dataplane::value_objects::DataPlaneId,
 };
@@ -111,6 +112,14 @@ pub enum FleetAuditAction {
     OperatorRevoked,
     #[serde(rename = "feature.default_changed")]
     FeatureDefaultChanged,
+    #[serde(rename = "announcement.created")]
+    AnnouncementCreated,
+    #[serde(rename = "announcement.updated")]
+    AnnouncementUpdated,
+    #[serde(rename = "announcement.published")]
+    AnnouncementPublished,
+    #[serde(rename = "announcement.deleted")]
+    AnnouncementDeleted,
 }
 
 impl FleetAuditAction {
@@ -119,7 +128,7 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneDrained,
         Self::DataPlaneDisabled,
@@ -129,6 +138,10 @@ impl FleetAuditAction {
         Self::OperatorGranted,
         Self::OperatorRevoked,
         Self::FeatureDefaultChanged,
+        Self::AnnouncementCreated,
+        Self::AnnouncementUpdated,
+        Self::AnnouncementPublished,
+        Self::AnnouncementDeleted,
     ];
 }
 
@@ -144,6 +157,10 @@ impl fmt::Display for FleetAuditAction {
             Self::OperatorGranted => "operator.granted",
             Self::OperatorRevoked => "operator.revoked",
             Self::FeatureDefaultChanged => "feature.default_changed",
+            Self::AnnouncementCreated => "announcement.created",
+            Self::AnnouncementUpdated => "announcement.updated",
+            Self::AnnouncementPublished => "announcement.published",
+            Self::AnnouncementDeleted => "announcement.deleted",
         };
 
         write!(f, "{name}")
@@ -164,6 +181,10 @@ impl FromStr for FleetAuditAction {
             "operator.granted" => Ok(Self::OperatorGranted),
             "operator.revoked" => Ok(Self::OperatorRevoked),
             "feature.default_changed" => Ok(Self::FeatureDefaultChanged),
+            "announcement.created" => Ok(Self::AnnouncementCreated),
+            "announcement.updated" => Ok(Self::AnnouncementUpdated),
+            "announcement.published" => Ok(Self::AnnouncementPublished),
+            "announcement.deleted" => Ok(Self::AnnouncementDeleted),
             other => Err(CoreError::InternalError(format!(
                 "unknown fleet audit action '{other}'"
             ))),
@@ -183,6 +204,7 @@ pub enum FleetTarget {
     DataPlane { id: DataPlaneId },
     Operator { subject: String },
     Feature { key: String },
+    Announcement { id: AnnouncementId },
 }
 
 /// One statement about something that happened to the installation, never

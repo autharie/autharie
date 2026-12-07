@@ -2,6 +2,7 @@ use utoipa::OpenApi;
 
 use crate::handlers::{
     actions::ActionApiDoc,
+    announcements::AnnouncementApiDoc,
     audit::AuditApiDoc,
     billing::{BillingApiDoc, OrganisationBillingApiDoc},
     cloud_credentials::CloudCredentialApiDoc,
@@ -50,6 +51,7 @@ use crate::handlers::{
         (path = "/organisations", api = OrganisationBillingApiDoc),
         (path = "/deployments", api = MetricsIngestApiDoc),
         (path = "/users", api = UserApiDoc),
+        (path = "/announcements", api = AnnouncementApiDoc),
         (path = "/dataplanes", api = DataPlaneApiDoc),
         (path = "/cloud-providers", api = CloudProviderApiDoc),
         (path = "/regions", api = RegionApiDoc),
@@ -165,8 +167,9 @@ fn served_paths() -> Vec<&'static str> {
     use axum_extra::routing::TypedPath;
 
     use crate::handlers::{
-        actions, audit, billing, cloud_credentials, dataplanes, deployments, invitations, logs,
-        members, metrics, organisations, permissions, platform, releases, roles, traces, users,
+        actions, announcements, audit, billing, cloud_credentials, dataplanes, deployments,
+        invitations, logs, members, metrics, organisations, permissions, platform, releases, roles,
+        traces, users,
     };
 
     vec![
@@ -267,6 +270,12 @@ fn served_paths() -> Vec<&'static str> {
         <roles::update_role::UpdateRoleRoute as TypedPath>::PATH,
         <roles::delete_role::DeleteRoleRoute as TypedPath>::PATH,
         <users::get_user_organisations::GetUserOrganisationsRoute as TypedPath>::PATH,
+        <announcements::list_announcements::ListAnnouncementsRoute as TypedPath>::PATH,
+        <announcements::unread::UnreadAnnouncementsRoute as TypedPath>::PATH,
+        <announcements::mark_seen::AnnouncementsSeenRoute as TypedPath>::PATH,
+        <platform::announcements::PlatformAnnouncementsRoute as TypedPath>::PATH,
+        <platform::announcements::PlatformAnnouncementRoute as TypedPath>::PATH,
+        <platform::announcements::PlatformAnnouncementStatusRoute as TypedPath>::PATH,
         <platform::fleet_audit_log::FleetAuditLogRoute as TypedPath>::PATH,
         <platform::features::FeaturesRoute as TypedPath>::PATH,
         <platform::features::FeatureRoute as TypedPath>::PATH,

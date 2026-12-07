@@ -3,6 +3,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use autharie_domain::CoreError;
+use autharie_domain::announcements::AnnouncementId;
 use autharie_domain::audit::{
     AuditChange, AuditCursor,
     fleet::{
@@ -24,6 +25,7 @@ struct FleetAuditRow {
     target_dataplane_id: Option<Uuid>,
     target_subject: Option<String>,
     target_feature: Option<String>,
+    target_announcement_id: Option<Uuid>,
     change_before: Option<serde_json::Value>,
     change_after: Option<serde_json::Value>,
     recorded_at: DateTime<Utc>,
@@ -41,6 +43,7 @@ impl FleetAuditRow {
             self.target_dataplane_id,
             self.target_subject,
             self.target_feature,
+            self.target_announcement_id,
         )?;
 
         let change = match (self.change_before, self.change_after) {
@@ -81,7 +84,8 @@ impl<'tx> PostgresFleetAuditRepository<'tx> {
 impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
     async fn append(&self, entry: FleetAuditEntry) -> Result<(), CoreError> {
         let (actor_type, actor_subject, actor_client_id) = actor_to_row(&entry.actor);
-        let (target_dataplane_id, target_subject, target_feature) = target_to_row(&entry.target);
+        let (target_dataplane_id, target_subject, target_feature, target_announcement_id) =
+            target_to_row(&entry.target);
         let (change_before, change_after) = match &entry.change {
             Some(change) => (Some(change.before().clone()), Some(change.after().clone())),
             None => (None, None),
@@ -100,12 +104,13 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_dataplane_id,
                 target_subject,
                 target_feature,
+                target_announcement_id,
                 change_before,
                 change_after,
                 recorded_at
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
             )
             "#,
                 entry.id.0,
@@ -116,6 +121,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_dataplane_id,
                 target_subject,
                 target_feature,
+                target_announcement_id,
                 change_before,
                 change_after,
                 entry.recorded_at,
@@ -150,6 +156,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_dataplane_id,
                        target_subject,
                        target_feature,
+                       target_announcement_id,
                        change_before,
                        change_after,
                        recorded_at
@@ -182,6 +189,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_dataplane_id,
                        target_subject,
                        target_feature,
+                       target_announcement_id,
                        change_before,
                        change_after,
                        recorded_at
@@ -254,11 +262,14 @@ fn parse_actor(
     }
 }
 
-fn target_to_row(target: &FleetTarget) -> (Option<Uuid>, Option<String>, Option<String>) {
+fn target_to_row(
+    target: &FleetTarget,
+) -> (Option<Uuid>, Option<String>, Option<String>, Option<Uuid>) {
     match target {
-        FleetTarget::DataPlane { id } => (Some(id.0), None, None),
-        FleetTarget::Operator { subject } => (None, Some(subject.clone()), None),
-        FleetTarget::Feature { key } => (None, None, Some(key.clone())),
+        FleetTarget::DataPlane { id } => (Some(id.0), None, None, None),
+        FleetTarget::Operator { subject } => (None, Some(subject.clone()), None, None),
+        FleetTarget::Feature { key } => (None, None, Some(key.clone()), None),
+        FleetTarget::Announcement { id } => (None, None, None, Some(id.0)),
     }
 }
 
@@ -266,14 +277,18 @@ fn parse_target(
     dataplane_id: Option<Uuid>,
     subject: Option<String>,
     feature: Option<String>,
+    announcement_id: Option<Uuid>,
 ) -> Result<FleetTarget, CoreError> {
-    match (dataplane_id, subject, feature) {
-        (Some(id), None, None) => Ok(FleetTarget::DataPlane {
+    match (dataplane_id, subject, feature, announcement_id) {
+        (Some(id), None, None, None) => Ok(FleetTarget::DataPlane {
             id: DataPlaneId(id),
         }),
-        (None, Some(subject), None) => Ok(FleetTarget::Operator { subject }),
-        (None, None, Some(key)) => Ok(FleetTarget::Feature { key }),
-        (None, None, None) => Err(CoreError::InternalError(
+        (None, Some(subject), None, None) => Ok(FleetTarget::Operator { subject }),
+        (None, None, Some(key), None) => Ok(FleetTarget::Feature { key }),
+        (None, None, None, Some(id)) => Ok(FleetTarget::Announcement {
+            id: AnnouncementId(id),
+        }),
+        (None, None, None, None) => Err(CoreError::InternalError(
             "fleet audit entry names no target".to_string(),
         )),
         _ => Err(CoreError::InternalError(
@@ -355,27 +370,46 @@ mod tests {
         let cluster = FleetTarget::DataPlane {
             id: DataPlaneId(Uuid::new_v4()),
         };
-        let (id, subject, feature) = target_to_row(&cluster);
-        assert_eq!(parse_target(id, subject, feature).expect("known"), cluster);
+        let (id, subject, feature, announcement) = target_to_row(&cluster);
+        assert_eq!(
+            parse_target(id, subject, feature, announcement).expect("known"),
+            cluster
+        );
 
         let operator = FleetTarget::Operator {
             subject: "operator-1".to_string(),
         };
-        let (id, subject, feature) = target_to_row(&operator);
-        assert_eq!(parse_target(id, subject, feature).expect("known"), operator);
+        let (id, subject, feature, announcement) = target_to_row(&operator);
+        assert_eq!(
+            parse_target(id, subject, feature, announcement).expect("known"),
+            operator
+        );
 
         let flag = FleetTarget::Feature {
             key: "customer_cloud".to_string(),
         };
-        let (id, subject, feature) = target_to_row(&flag);
-        assert_eq!(parse_target(id, subject, feature).expect("known"), flag);
+        let (id, subject, feature, announcement) = target_to_row(&flag);
+        assert_eq!(
+            parse_target(id, subject, feature, announcement).expect("known"),
+            flag
+        );
+
+        let announced = FleetTarget::Announcement {
+            id: AnnouncementId(Uuid::new_v4()),
+        };
+        let (id, subject, feature, announcement) = target_to_row(&announced);
+        assert_eq!(
+            parse_target(id, subject, feature, announcement).expect("known"),
+            announced
+        );
     }
 
     #[test]
     fn a_row_naming_no_target_or_two_is_refused() {
-        assert!(parse_target(None, None, None).is_err());
-        assert!(parse_target(Some(Uuid::new_v4()), Some("s".to_string()), None).is_err());
-        assert!(parse_target(None, Some("s".to_string()), Some("f".to_string())).is_err());
+        assert!(parse_target(None, None, None, None).is_err());
+        assert!(parse_target(Some(Uuid::new_v4()), Some("s".to_string()), None, None).is_err());
+        assert!(parse_target(None, Some("s".to_string()), Some("f".to_string()), None).is_err());
+        assert!(parse_target(None, None, Some("f".to_string()), Some(Uuid::new_v4())).is_err());
     }
 
     /// Every action name is written by `Display` and read back by `FromStr`,

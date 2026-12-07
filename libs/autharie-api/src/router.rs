@@ -18,11 +18,11 @@ use utoipa_swagger_ui::SwaggerUi;
 use crate::{
     errors::ApiError,
     handlers::{
-        actions::action_routes, audit::audit_routes, billing::billing_routes,
-        cloud_credentials::cloud_credential_routes, cloud_providers::cloud_providers_routes,
-        dataplanes::dataplanes_routes, deployments::deployment_routes,
-        invitations::invitation_routes, logs::logs_routes, members::member_routes,
-        metrics::metrics_routes, organisations::organisation_routes,
+        actions::action_routes, announcements::announcement_routes, audit::audit_routes,
+        billing::billing_routes, cloud_credentials::cloud_credential_routes,
+        cloud_providers::cloud_providers_routes, dataplanes::dataplanes_routes,
+        deployments::deployment_routes, invitations::invitation_routes, logs::logs_routes,
+        members::member_routes, metrics::metrics_routes, organisations::organisation_routes,
         permissions::permissions_routes, platform::platform_routes, regions::regions_routes,
         releases::releases_routes, roles::role_routes, traces::traces_routes, users::user_routes,
     },
@@ -116,6 +116,7 @@ pub fn router(state: AppState) -> Result<Router, ApiError> {
         .merge(logs_routes(state.clone()))
         .merge(traces_routes(state.clone()))
         .merge(user_routes(state.clone()))
+        .merge(announcement_routes(state.clone()))
         .merge(dataplanes_routes(state.clone()))
         .merge(regions_routes(state.clone()))
         .merge(releases_routes(state.clone()))
