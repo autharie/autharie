@@ -543,6 +543,10 @@ where
     }
 }
 
+fn item_of(deployment: Uuid) -> String {
+    format!("si_{}", deployment.simple())
+}
+
 fn nowhere() -> String {
     "http://127.0.0.1:1".to_string()
 }
@@ -567,7 +571,7 @@ impl Installation {
                 json!({
                     "amount": amount,
                     "description": "1 x editor",
-                    "metadata": {"deployment_id": deployment.to_string()},
+                    "subscription_item": item_of(*deployment),
                     "period": {"start": start.timestamp(), "end": end.timestamp()}
                 })
             })
@@ -604,6 +608,20 @@ impl Installation {
         let second = self.deployment("second", "successful", true).await;
         self.back_up(first).await;
         self.back_up(second).await;
+
+        for deployment in [first, second] {
+            sqlx::query(
+                "UPDATE billing_subscriptions \
+                 SET provider_subscription_id = $2, provider_item_id = $3 \
+                 WHERE deployment_id = $1",
+            )
+            .bind(deployment)
+            .bind(format!("sub_{}", self.tag))
+            .bind(item_of(deployment))
+            .execute(&self.pool)
+            .await
+            .expect("a provider-managed subscription");
+        }
 
         [first, second]
     }
