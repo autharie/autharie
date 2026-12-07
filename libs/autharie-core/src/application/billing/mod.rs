@@ -161,7 +161,8 @@ impl SubscriptionService for AutharieService {
             subscription_repository,
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-        );
+        )
+        .with_subscriptions(self.provider_billing());
 
         let before = lifecycle.terms_of(deployment.id).await?;
         let subscription = lifecycle
@@ -543,6 +544,7 @@ impl AutharieService {
             ProviderEventKind::InvoiceUncollectible { invoice, statement } => {
                 collection.uncollectible(&invoice, statement, now).await
             }
+            ProviderEventKind::SubscriptionInvoice { .. } => Ok(()),
             ProviderEventKind::Ignored => Ok(()),
         }
     }
