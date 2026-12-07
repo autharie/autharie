@@ -284,6 +284,14 @@ struct Stripe<'a> {
 impl<'a> Stripe<'a> {
     fn searching(server: &'a MockServer, found: Value) -> Mock<'a> {
         server.mock(|when, then| {
+            when.method(GET).path("/v1/products/search");
+            then.status(200).json_body(json!({
+                "object": "search_result",
+                "data": [],
+                "has_more": false
+            }));
+        });
+        server.mock(|when, then| {
             when.method(GET).path("/v1/invoices/search");
             then.status(200).json_body(json!({
                 "object": "search_result",
