@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingUnit, CatalogueRefs, Hosting, Money, ProviderPriceId, ProviderProductId, Tier,
-        TierCode, TierLimits, ports::TierRepository,
+        BillingUnit, CatalogueRefs, Hosting, Money, OfferVisibility, ProviderPriceId,
+        ProviderProductId, Tier, TierCode, TierLimits, ports::TierRepository,
     },
     deployments::DeploymentKind,
     offers::Offer,
@@ -36,7 +36,7 @@ struct TierRow {
     features: Vec<String>,
     engines: Vec<String>,
     hostings: Vec<String>,
-    selectable: bool,
+    availability: String,
     description: Option<String>,
     unit: String,
     limits: serde_json::Value,
@@ -89,7 +89,10 @@ impl TryFrom<TierRow> for Tier {
             features,
             engines,
             hostings,
-            selectable: row.selectable,
+            availability: parsed::<OfferVisibility>(
+                "billing_tiers.availability",
+                &row.availability,
+            )?,
             description: row.description,
             unit: parsed::<BillingUnit>("billing_tiers.unit", &row.unit)?,
             limits,
@@ -107,7 +110,7 @@ impl TierRepository for PostgresTierRepository<'_> {
                 TierRow,
                 r#"
                 SELECT code, name, monthly_price_minor, offer, features, engines, hostings,
-                       selectable, description, unit, limits, legacy, provider_product_id,
+                       availability, description, unit, limits, legacy, provider_product_id,
                        provider_price_id
                 FROM billing_tiers
                 ORDER BY monthly_price_minor, code
@@ -128,7 +131,7 @@ impl TierRepository for PostgresTierRepository<'_> {
                 TierRow,
                 r#"
                 SELECT code, name, monthly_price_minor, offer, features, engines, hostings,
-                       selectable, description, unit, limits, legacy, provider_product_id,
+                       availability, description, unit, limits, legacy, provider_product_id,
                        provider_price_id
                 FROM billing_tiers
                 WHERE code = $1
@@ -151,7 +154,7 @@ impl TierRepository for PostgresTierRepository<'_> {
             r#"
             INSERT INTO billing_tiers
                 (code, name, monthly_price_minor, offer, features, engines, hostings,
-                 selectable, description, unit, limits, legacy, provider_product_id,
+                 availability, description, unit, limits, legacy, provider_product_id,
                  provider_price_id)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             "#,
@@ -162,7 +165,7 @@ impl TierRepository for PostgresTierRepository<'_> {
             &columns.features,
             &columns.engines,
             &columns.hostings,
-            tier.selectable,
+            tier.availability.to_string(),
             tier.description,
             tier.unit.to_string(),
             columns.limits,
@@ -184,7 +187,7 @@ impl TierRepository for PostgresTierRepository<'_> {
         sqlx::query!(
             r#"
             UPDATE billing_tiers
-            SET name = $2, monthly_price_minor = $3, selectable = $4, description = $5,
+            SET name = $2, monthly_price_minor = $3, availability = $4, description = $5,
                 limits = $6, provider_product_id = $7, provider_price_id = $8,
                 updated_at = now()
             WHERE code = $1
@@ -192,7 +195,7 @@ impl TierRepository for PostgresTierRepository<'_> {
             tier.code.as_str(),
             tier.name,
             tier.monthly_price.minor(),
-            tier.selectable,
+            tier.availability.to_string(),
             tier.description,
             columns.limits,
             tier.catalogue.as_ref().map(|refs| refs.product.as_str()),

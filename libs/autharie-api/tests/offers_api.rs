@@ -150,15 +150,15 @@ impl Fixture {
             .cloned()
     }
 
-    async fn legacy_row(&self, name: &str, selectable: bool) -> String {
+    async fn legacy_row(&self, name: &str, availability: &str) -> String {
         let code = self.code(name);
         sqlx::query(
             "INSERT INTO billing_tiers \
-             (code, name, monthly_price_minor, offer, features, engines, hostings, selectable) \
+             (code, name, monthly_price_minor, offer, features, engines, hostings, availability) \
              VALUES ($1, $1, 100, 'standard', '{mfa}', '{ferriskey}', '{shared}', $2)",
         )
         .bind(&code)
-        .bind(selectable)
+        .bind(availability)
         .execute(&self.pool)
         .await
         .expect("a legacy row");
@@ -327,7 +327,7 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
                 "price_minor": 4900,
                 "limits": {"deployments": 3, "mcp_servers": 10},
                 "profile": "standard",
-                "selectable": false
+                "availability": "hidden"
             })),
         )
         .await;
@@ -351,7 +351,7 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
             })
         );
         assert_eq!(created["profile"], "standard");
-        assert_eq!(created["selectable"], false);
+        assert_eq!(created["availability"], "hidden");
         assert_eq!(created["legacy"], false);
 
         let listed = fixture.listed(&code).await.expect("the offer is listed");
@@ -375,7 +375,7 @@ async fn a_minimal_body_gets_the_defaults() {
 
         assert_eq!(offer["unit"], "per_deployment_month");
         assert_eq!(offer["profile"], "free");
-        assert_eq!(offer["selectable"], true);
+        assert_eq!(offer["availability"], "available");
         assert_eq!(offer["description"], Value::Null);
         assert_eq!(offer["price_minor"], 0);
         assert_eq!(
@@ -471,8 +471,13 @@ async fn a_null_description_clears_it_and_an_absent_one_keeps_it() {
         assert_eq!(status, StatusCode::CREATED, "{body}");
 
         let path = format!("/platform/offers/{code}");
-        let (status, body) =
-            call(&app, Method::PUT, &path, Some(json!({"selectable": false}))).await;
+        let (status, body) = call(
+            &app,
+            Method::PUT,
+            &path,
+            Some(json!({"availability": "hidden"})),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(json_of(&body)["data"]["description"], "kept");
 
@@ -676,12 +681,12 @@ async fn any_member_reads_only_the_selectable_editor_offers() {
             "/platform/offers",
             Some(json!({
                 "code": fixture.code("hidden"), "name": "Hidden",
-                "price_minor": 100, "selectable": false
+                "price_minor": 100, "availability": "hidden"
             })),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        let old = fixture.legacy_row("old", true).await;
+        let old = fixture.legacy_row("old", "available").await;
 
         let (status, body) = call(&fixture.app(member(), None), Method::GET, "/offers", None).await;
 
@@ -707,6 +712,50 @@ async fn any_member_reads_only_the_selectable_editor_offers() {
                 .iter()
                 .all(|offer| offer.get("subscriptions").is_none())
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn hiding_an_offer_removes_it_from_the_offers_a_member_reads() {
+    scenario(async |fixture| {
+        let server = MockServer::start();
+        catalogue(&server);
+        let code = fixture.create(&server, "shown", 100).await;
+        let offered = async |fixture: &Fixture| {
+            let (status, body) =
+                call(&fixture.app(member(), None), Method::GET, "/offers", None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            json_of(&body)["data"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .any(|offer| offer["code"] == code)
+        };
+        assert!(offered(fixture).await);
+
+        let path = format!("/platform/offers/{code}");
+        let app = fixture.app(operator(), Some(&server));
+        let (status, body) = call(
+            &app,
+            Method::PUT,
+            &path,
+            Some(json!({"availability": "hidden"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["data"]["availability"], "hidden");
+        assert!(!offered(fixture).await);
+
+        let (status, body) = call(
+            &app,
+            Method::PUT,
+            &path,
+            Some(json!({"availability": "available"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(offered(fixture).await);
     })
     .await;
 }
@@ -784,6 +833,10 @@ async fn a_bad_body_answers_400_naming_the_field() {
                     "code": good, "name": "A", "price_minor": 1, "description": "d".repeat(501)
                 }),
             ),
+            (
+                "availability",
+                json!({"code": good, "name": "A", "price_minor": 1, "availability": "visible"}),
+            ),
         ] {
             let (status, text) = call(&app, Method::POST, "/platform/offers", Some(body)).await;
 
@@ -814,6 +867,7 @@ async fn an_update_cannot_carry_a_code_or_a_bad_value() {
             ("unit", json!({"unit": "per_deployment_month"})),
             ("name", json!({"name": ""})),
             ("price", json!({"price_minor": -5})),
+            ("availability", json!({"availability": "visible"})),
         ] {
             let (status, text) = call(&app, Method::PUT, &path, Some(body)).await;
 
@@ -883,7 +937,7 @@ async fn a_duplicate_code_is_a_409_and_the_provider_is_not_called_again() {
 #[tokio::test]
 async fn a_legacy_offer_cannot_be_edited_or_deleted() {
     scenario(async |fixture| {
-        let code = fixture.legacy_row("legacy", false).await;
+        let code = fixture.legacy_row("legacy", "hidden").await;
         let server = MockServer::start();
         let untouched = catch_all(&server, 200);
         let app = fixture.app(operator(), Some(&server));

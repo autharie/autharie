@@ -2,8 +2,8 @@ use autharie_auth::Identity;
 use autharie_core::{
     CoreError,
     billing::{
-        BillingError, BillingUnit, Money, NewOffer, OfferChanges, OfferOverview, Tier, TierCode,
-        TierLimits,
+        BillingError, BillingUnit, Money, NewOffer, OfferChanges, OfferOverview, OfferVisibility,
+        Tier, TierCode, TierLimits,
     },
     offers::Offer,
 };
@@ -40,7 +40,7 @@ pub struct OfferView {
     pub unit: BillingUnit,
     pub limits: TierLimits,
     pub profile: Offer,
-    pub selectable: bool,
+    pub availability: OfferVisibility,
     pub legacy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscriptions: Option<usize>,
@@ -57,7 +57,7 @@ impl OfferView {
             unit: tier.unit,
             limits: tier.limits,
             profile: tier.offer,
-            selectable: tier.selectable,
+            availability: tier.availability,
             legacy: tier.legacy,
             subscriptions,
         }
@@ -94,8 +94,8 @@ pub struct CreateOfferRequest {
     pub limits: Option<TierLimits>,
     /// The sizing profile, `free` when absent. Fixed once the offer exists.
     pub profile: Option<Offer>,
-    /// Defaults to `true`.
-    pub selectable: Option<bool>,
+    /// Defaults to `available`.
+    pub availability: Option<OfferVisibility>,
 }
 
 fn double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -116,7 +116,7 @@ pub struct UpdateOfferRequest {
     pub price_minor: Option<i64>,
     /// Replaces every limit at once.
     pub limits: Option<TierLimits>,
-    pub selectable: Option<bool>,
+    pub availability: Option<OfferVisibility>,
 }
 
 fn refused(rejection: JsonRejection) -> ApiError {
@@ -212,7 +212,7 @@ pub async fn create_offer_handler(
         unit: request.unit.unwrap_or(BillingUnit::PerDeploymentMonth),
         limits: request.limits.unwrap_or_default(),
         profile: request.profile.unwrap_or(Offer::Free),
-        selectable: request.selectable.unwrap_or(true),
+        availability: request.availability.unwrap_or(OfferVisibility::Available),
     };
 
     let tier = state
@@ -261,7 +261,7 @@ pub async fn update_offer_handler(
         description: request.description,
         price: request.price_minor.map(Money::from_minor),
         limits: request.limits,
-        selectable: request.selectable,
+        availability: request.availability,
     };
 
     let tier = state

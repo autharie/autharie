@@ -1709,11 +1709,11 @@
           "billing"
         ],
         "summary": "list the offers a deployment can be created on",
-        "description": "The selectable offers created in the editor, the legacy ones excluded. Any signed-in member may read them.",
+        "description": "The available offers created in the editor, the legacy ones excluded. Any signed-in member may read them.",
         "operationId": "list_selectable_offers_handler",
         "responses": {
           "200": {
-            "description": "The selectable offers",
+            "description": "The available offers",
             "content": {
               "application/json": {
                 "schema": {
@@ -18847,6 +18847,17 @@
           "price_minor"
         ],
         "properties": {
+          "availability": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OfferVisibility",
+                "description": "Defaults to `available`."
+              }
+            ]
+          },
           "code": {
             "type": "string",
             "example": "pro-2026"
@@ -18885,13 +18896,6 @@
                 "description": "The sizing profile, `free` when absent. Fixed once the offer exists."
               }
             ]
-          },
-          "selectable": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "Defaults to `true`."
           },
           "unit": {
             "oneOf": [
@@ -22287,10 +22291,13 @@
           "unit",
           "limits",
           "profile",
-          "selectable",
+          "availability",
           "legacy"
         ],
         "properties": {
+          "availability": {
+            "$ref": "#/components/schemas/OfferVisibility"
+          },
           "code": {
             "type": "string"
           },
@@ -22320,9 +22327,6 @@
           "profile": {
             "$ref": "#/components/schemas/Offer"
           },
-          "selectable": {
-            "type": "boolean"
-          },
           "subscriptions": {
             "type": [
               "integer",
@@ -22334,6 +22338,13 @@
             "$ref": "#/components/schemas/BillingUnit"
           }
         }
+      },
+      "OfferVisibility": {
+        "type": "string",
+        "enum": [
+          "available",
+          "hidden"
+        ]
       },
       "OffersResponse": {
         "type": "object",
@@ -25878,6 +25889,16 @@
       "UpdateOfferRequest": {
         "type": "object",
         "properties": {
+          "availability": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OfferVisibility"
+              }
+            ]
+          },
           "description": {
             "type": [
               "string",
@@ -25908,12 +25929,6 @@
               "null"
             ],
             "format": "int64"
-          },
-          "selectable": {
-            "type": [
-              "boolean",
-              "null"
-            ]
           }
         },
         "additionalProperties": false

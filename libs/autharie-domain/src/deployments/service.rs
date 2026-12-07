@@ -1184,7 +1184,7 @@ mod tests {
             features: std::collections::BTreeSet::new(),
             engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
             hostings: vec![crate::billing::Hosting::Shared],
-            selectable: true,
+            availability: crate::billing::OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
             limits: crate::billing::TierLimits::default(),

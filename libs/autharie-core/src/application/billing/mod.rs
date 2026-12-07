@@ -92,7 +92,7 @@ impl SubscriptionService for AutharieService {
             .list()
             .await?
             .into_iter()
-            .filter(|tier| tier.selectable)
+            .filter(|tier| tier.is_selectable())
             .collect())
     }
 

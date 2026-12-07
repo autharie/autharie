@@ -18,10 +18,10 @@ pub struct SelectableOffersRoute;
     path = "",
     summary = "list the offers a deployment can be created on",
     tag = "billing",
-    description = "The selectable offers created in the editor, the legacy ones excluded. Any \
+    description = "The available offers created in the editor, the legacy ones excluded. Any \
                    signed-in member may read them.",
     responses(
-        (status = 200, description = "The selectable offers", body = OffersResponse),
+        (status = 200, description = "The available offers", body = OffersResponse),
         (status = 401, description = "Unauthorized", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)
     ),

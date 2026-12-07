@@ -121,6 +121,43 @@ impl FromStr for Hosting {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferVisibility {
+    /// Visible and usable when creating a new deployment.
+    Available,
+    Hidden,
+}
+
+impl OfferVisibility {
+    pub const ALL: [Self; 2] = [Self::Available, Self::Hidden];
+}
+
+impl fmt::Display for OfferVisibility {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Available => f.write_str("available"),
+            Self::Hidden => f.write_str("hidden"),
+        }
+    }
+}
+
+impl FromStr for OfferVisibility {
+    type Err = BillingError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "available" => Ok(Self::Available),
+            "hidden" => Ok(Self::Hidden),
+            _ => Err(BillingError::InvalidAvailability {
+                value: s.to_string(),
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TierLimits {
     pub deployments: Option<u32>,
@@ -139,7 +176,7 @@ pub struct Tier {
     pub features: BTreeSet<IamFeature>,
     pub engines: Vec<DeploymentKind>,
     pub hostings: Vec<Hosting>,
-    pub selectable: bool,
+    pub availability: OfferVisibility,
     pub description: Option<String>,
     pub unit: BillingUnit,
     pub limits: TierLimits,
@@ -153,6 +190,10 @@ impl Tier {
     /// The limits that replace the code defaults: none for a legacy tier.
     pub fn enforced_limits(&self) -> Option<&TierLimits> {
         (!self.legacy).then_some(&self.limits)
+    }
+
+    pub fn is_selectable(&self) -> bool {
+        self.availability == OfferVisibility::Available
     }
 
     pub fn is_billable(&self) -> bool {
@@ -200,7 +241,7 @@ mod tests {
             features: BTreeSet::from([IamFeature::Mfa, IamFeature::Branding]),
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared, Hosting::SelfHosted],
-            selectable: true,
+            availability: OfferVisibility::Available,
             description: None,
             unit: BillingUnit::PerDeploymentMonth,
             limits: TierLimits::default(),
@@ -297,6 +338,42 @@ mod tests {
             })
         );
         assert!("Shared".parse::<Hosting>().is_err());
+    }
+
+    #[test]
+    fn availability_round_trips_through_its_text_and_serde() {
+        for availability in OfferVisibility::ALL {
+            assert_eq!(
+                availability.to_string().parse::<OfferVisibility>().unwrap(),
+                availability
+            );
+            assert_eq!(
+                serde_json::to_string(&availability).unwrap(),
+                format!("\"{availability}\"")
+            );
+        }
+    }
+
+    #[test]
+    fn availability_refuses_an_unknown_text() {
+        assert_eq!(
+            "visible".parse::<OfferVisibility>(),
+            Err(BillingError::InvalidAvailability {
+                value: "visible".to_string()
+            })
+        );
+        assert!(serde_json::from_str::<OfferVisibility>("\"Hidden\"").is_err());
+    }
+
+    #[test]
+    fn only_an_available_tier_is_selectable() {
+        let mut tier = tier();
+
+        assert!(tier.is_selectable());
+
+        tier.availability = OfferVisibility::Hidden;
+
+        assert!(!tier.is_selectable());
     }
 
     #[test]

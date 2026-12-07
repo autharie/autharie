@@ -4,8 +4,8 @@ use autharie_auth::Identity;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Money, PaymentCatalogue,
-        ProviderPriceId, ProviderProductId, TierCode, TierLimits,
+        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Money, OfferVisibility,
+        PaymentCatalogue, ProviderPriceId, ProviderProductId, TierCode, TierLimits,
         offers_admin::{NewOffer, OfferAdminService, OfferAdminServiceImpl, OfferChanges},
         ports::TierRepository,
     },
@@ -136,7 +136,7 @@ fn new_offer() -> NewOffer {
             ..TierLimits::default()
         },
         profile: Offer::Free,
-        selectable: true,
+        availability: OfferVisibility::Available,
     }
 }
 
@@ -228,6 +228,52 @@ async fn an_offer_is_stored_updated_counted_and_deleted() {
         }
         service.delete_offer(caller(), code()).await?;
         assert_eq!(tiers.find(&code()).await?, None);
+
+        Ok(())
+    })
+    .await
+    else {
+        return;
+    };
+}
+
+#[tokio::test]
+async fn an_availability_is_stored_and_read_back() {
+    let Some(()) = scratch(async |tx| {
+        let service = OfferAdminServiceImpl::new(
+            PostgresTierRepository::new(&tx),
+            Catalogue::working(),
+            Operator,
+        );
+        let tiers = PostgresTierRepository::new(&tx);
+
+        let created = service
+            .create_offer(
+                caller(),
+                NewOffer {
+                    availability: OfferVisibility::Hidden,
+                    ..new_offer()
+                },
+            )
+            .await?;
+        assert_eq!(created.availability, OfferVisibility::Hidden);
+        assert_eq!(
+            tiers.find(&code()).await?.map(|tier| tier.availability),
+            Some(OfferVisibility::Hidden)
+        );
+
+        let shown = service
+            .update_offer(
+                caller(),
+                code(),
+                OfferChanges {
+                    availability: Some(OfferVisibility::Available),
+                    ..OfferChanges::default()
+                },
+            )
+            .await?;
+        assert_eq!(shown.availability, OfferVisibility::Available);
+        assert_eq!(tiers.find(&code()).await?, Some(shown));
 
         Ok(())
     })

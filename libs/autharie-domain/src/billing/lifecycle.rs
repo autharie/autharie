@@ -75,7 +75,7 @@ where
     ) -> Result<TierChoice, CoreError> {
         refuse_if_suspended(request.organisation)?;
 
-        let any_selectable = self.tiers.list().await?.iter().any(|tier| tier.selectable);
+        let any_selectable = self.tiers.list().await?.iter().any(Tier::is_selectable);
 
         if !any_selectable {
             let tier = self.legacy_tier(request.offer).await?;
@@ -259,7 +259,7 @@ fn refuse_if_suspended(organisation: &Organisation) -> Result<(), CoreError> {
 }
 
 fn require_selectable(tier: &Tier) -> Result<(), CoreError> {
-    if tier.selectable {
+    if tier.is_selectable() {
         return Ok(());
     }
 
@@ -283,7 +283,7 @@ mod tests {
     use crate::{
         billing::{
             BillingAccount, BillingAddress, BillingAddressInput, BillingDetails, BillingEmail,
-            BillingName, Money, PaymentMethodStatus,
+            BillingName, Money, OfferVisibility, PaymentMethodStatus,
             ports::{MockBillingAccountRepository, MockSubscriptionRepository, MockTierRepository},
         },
         dataplane::value_objects::{DataPlaneId, DeploymentResources},
@@ -511,7 +511,7 @@ mod tests {
             features: BTreeSet::from([IamFeature::Mfa]),
             engines: vec![DeploymentKind::Ferriskey],
             hostings: vec![Hosting::Shared],
-            selectable: true,
+            availability: OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
             limits: crate::billing::TierLimits::default(),
@@ -532,7 +532,7 @@ mod tests {
         Tier {
             code: TierCode::legacy(offer),
             offer,
-            selectable: false,
+            availability: OfferVisibility::Hidden,
             engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
             hostings: Hosting::ALL.to_vec(),
             ..tier("placeholder", price)
@@ -804,7 +804,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_or_unselectable_tier_is_refused() {
         let hidden = Tier {
-            selectable: false,
+            availability: OfferVisibility::Hidden,
             ..tier("hidden-2026", 0)
         };
         let fixture = Fixture::new(vec![free(), hidden.clone()]);
@@ -1029,7 +1029,7 @@ mod tests {
         let organisation = organisation();
         let mut deployment = deployment_of(&organisation);
         let hidden = Tier {
-            selectable: false,
+            availability: OfferVisibility::Hidden,
             ..tier("hidden-2026", 0)
         };
         let fixture = Fixture::new(vec![free(), hidden.clone()]).holding(subscription_of(
@@ -1086,7 +1086,7 @@ mod tests {
     #[tokio::test]
     async fn while_no_tier_is_selectable_a_free_legacy_tier_is_chosen_without_a_gate() {
         let hidden = Tier {
-            selectable: false,
+            availability: OfferVisibility::Hidden,
             ..pro()
         };
         let fixture = Fixture::new(vec![legacy(Offer::Standard, 0), hidden.clone()]).refusing();
@@ -1114,7 +1114,7 @@ mod tests {
     #[tokio::test]
     async fn while_no_tier_is_selectable_a_priced_legacy_tier_keeps_the_paid_gate() {
         let hidden = Tier {
-            selectable: false,
+            availability: OfferVisibility::Hidden,
             ..pro()
         };
         let organisation = organisation();
