@@ -10,7 +10,6 @@ pub mod money;
 pub mod offers_admin;
 pub mod period;
 pub mod ports;
-pub mod provider_subscription;
 pub mod rating;
 pub mod sending;
 pub mod statement;
@@ -27,21 +26,14 @@ pub use catalogue::{
     BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue, ProviderPriceId,
     ProviderProductId,
 };
-pub use events::{
-    InvoiceState, ProviderEvent, ProviderEventId, ProviderEventKind, ProviderInvoiceLine,
-    ProviderPaymentMethodId,
-};
+pub use events::{ProviderEvent, ProviderEventId, ProviderEventKind, ProviderPaymentMethodId};
 pub use money::Money;
 pub use offers_admin::{NewOffer, OfferChanges, OfferOverview};
 pub use period::BillingPeriod;
-pub use provider_subscription::{
-    ItemRef, NoSubscriptions, PaymentSubscriptions, ProviderSubscriptionId,
-    ProviderSubscriptionItemId,
-};
 pub use rating::{FirstInvoice, estimate, first_invoice, rate};
 pub use statement::{
-    ProviderInvoice, ProviderInvoiceId, ProviderStatementParts, Statement, StatementId,
-    StatementLine, StatementParts, StatementSource, StatementStatus,
+    ProviderInvoice, ProviderInvoiceId, Statement, StatementId, StatementLine, StatementParts,
+    StatementStatus,
 };
 pub use subscription::{
     Segment, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
@@ -79,9 +71,6 @@ pub enum BillingError {
 
     #[error("'{value}' is not a statement status")]
     InvalidStatementStatus { value: String },
-
-    #[error("'{value}' is not a statement source")]
-    InvalidStatementSource { value: String },
 
     #[error("invalid {field}: {reason}")]
     InvalidBillingDetails {
@@ -156,9 +145,6 @@ pub enum BillingError {
 
     #[error("payment provider failure: {reason}")]
     Provider { reason: String },
-
-    #[error("the payment was refused: {reason}")]
-    PaymentRefused { reason: String },
 
     #[error("billing is not configured")]
     NotConfigured,

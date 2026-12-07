@@ -98,7 +98,6 @@ mod tests {
             monthly_price: Money::from_minor(4900),
             offer: Offer::Standard,
             features: open.iter().copied().collect::<BTreeSet<_>>(),
-            provider_price: None,
         }
     }
 

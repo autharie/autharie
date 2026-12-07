@@ -1,9 +1,6 @@
-use chrono::{DateTime, Utc};
-
 use crate::billing::{
-    BillingError, BillingPeriod, Money,
+    BillingError,
     account::{ProviderCustomerId, provider_reference},
-    provider_subscription::ProviderSubscriptionItemId,
     statement::{ProviderInvoiceId, StatementId},
 };
 
@@ -34,23 +31,6 @@ impl ProviderPaymentMethodId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderInvoiceLine {
-    pub item: ProviderSubscriptionItemId,
-    pub description: String,
-    pub amount: Money,
-    pub period_start: DateTime<Utc>,
-    pub period_end: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InvoiceState {
-    Open,
-    Paid,
-    PaymentFailed,
-    Uncollectible,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderEventKind {
     PaymentMethodReady {
         customer: ProviderCustomerId,
@@ -68,13 +48,6 @@ pub enum ProviderEventKind {
         invoice: ProviderInvoiceId,
         statement: Option<StatementId>,
     },
-    SubscriptionInvoice {
-        customer: ProviderCustomerId,
-        invoice: ProviderInvoiceId,
-        period: BillingPeriod,
-        lines: Vec<ProviderInvoiceLine>,
-        state: InvoiceState,
-    },
     Ignored,
 }
 
@@ -87,27 +60,6 @@ pub struct ProviderEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_subscription_invoice_carries_one_line_per_deployment_and_its_state() {
-        let line = |amount| ProviderInvoiceLine {
-            item: ProviderSubscriptionItemId::parse("si_1").unwrap(),
-            description: "1 x editor".to_string(),
-            amount: Money::from_minor(amount),
-            period_start: DateTime::UNIX_EPOCH,
-            period_end: DateTime::UNIX_EPOCH,
-        };
-        let invoice = |state| ProviderEventKind::SubscriptionInvoice {
-            customer: ProviderCustomerId::parse("cus_1").unwrap(),
-            invoice: ProviderInvoiceId::parse("in_1").unwrap(),
-            period: BillingPeriod::new(2026, 12).unwrap(),
-            lines: vec![line(4900)],
-            state,
-        };
-
-        assert_eq!(invoice(InvoiceState::Paid), invoice(InvoiceState::Paid));
-        assert_ne!(invoice(InvoiceState::Open), invoice(InvoiceState::Paid));
-    }
 
     #[test]
     fn an_event_id_follows_the_provider_reference_rule() {

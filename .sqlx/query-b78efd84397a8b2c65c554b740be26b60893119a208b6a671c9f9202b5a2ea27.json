@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT organisation_id, name, email, address_line1, address_line2, postal_code,\n                       city, country, vat_number, siren, provider_customer_id, payment_method,\n                       card_brand, card_last4, card_exp_month, card_exp_year,\n                       provider_subscription_id\n                FROM billing_accounts\n                WHERE organisation_id = $1\n                FOR UPDATE\n                ",
+  "query": "\n                SELECT organisation_id, name, email, address_line1, address_line2, postal_code,\n                       city, country, vat_number, siren, provider_customer_id, payment_method,\n                       card_brand, card_last4, card_exp_month, card_exp_year\n                FROM billing_accounts\n                WHERE organisation_id = $1\n                FOR UPDATE\n                ",
   "describe": {
     "columns": [
       {
@@ -82,11 +82,6 @@
         "ordinal": 15,
         "name": "card_exp_year",
         "type_info": "Int2"
-      },
-      {
-        "ordinal": 16,
-        "name": "provider_subscription_id",
-        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -110,9 +105,8 @@
       true,
       true,
       true,
-      true,
       true
     ]
   },
-  "hash": "2b5291cec7c44609caa2eb76eca63f39e5284151c934cd5ddbb43bcf90d36ad8"
+  "hash": "b78efd84397a8b2c65c554b740be26b60893119a208b6a671c9f9202b5a2ea27"
 }

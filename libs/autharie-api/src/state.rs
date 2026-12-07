@@ -157,11 +157,9 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         .with_credential_keys(keys.clone());
     let cloud = customer_cloud_providers(&args, &service, keys.as_ref());
     let resizers = customer_cluster_resizers(&args, &service, keys.as_ref());
-    let billing = BillingRuntime::from_args(&args.billing)?.map(Arc::new);
     let service = service
         .with_cloud_providers(cloud)
-        .with_cluster_resizers(resizers)
-        .with_provider_billing(billing.as_ref().map(|runtime| runtime.provider.clone()));
+        .with_cluster_resizers(resizers);
 
     // Best-effort, like every other optional integration here: a cluster
     // this pod cannot reach, or a Secret that never turns up, means no
@@ -187,6 +185,7 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         .configured()
         .map(|url| Arc::new(QuickwitTraceSearchIndex::new(url)));
 
+    let billing = BillingRuntime::from_args(&args.billing)?.map(Arc::new);
     let dataplane_releases = DataplaneReleases::from_args(&args.dataplane).map(Arc::new);
 
     Ok(AppState {

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, organisation_id, period, status, source, provider_invoice_id,\n                       hosted_invoice_url, created_at, updated_at\n                FROM billing_statements\n                WHERE status IN ('held', 'draft')\n                ORDER BY period, created_at, id\n                ",
+  "query": "\n                SELECT id, organisation_id, period, status, provider_invoice_id,\n                       hosted_invoice_url, created_at, updated_at\n                FROM billing_statements\n                WHERE status IN ('held', 'draft')\n                ORDER BY period, created_at, id\n                ",
   "describe": {
     "columns": [
       {
@@ -25,26 +25,21 @@
       },
       {
         "ordinal": 4,
-        "name": "source",
-        "type_info": "Text"
-      },
-      {
-        "ordinal": 5,
         "name": "provider_invoice_id",
         "type_info": "Text"
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "hosted_invoice_url",
         "type_info": "Text"
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -57,12 +52,11 @@
       false,
       false,
       false,
-      false,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "f6aac902cbd32715178ce360aab1da7f979db854d0c2bb1b55abdfec2a0ad345"
+  "hash": "ad5467f5084b54a023e097f02b7fed8d33af90f6a32d1a6b702bf6398df0fca2"
 }

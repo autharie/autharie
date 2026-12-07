@@ -608,7 +608,6 @@ dependencies = [
  "autharie-persistence",
  "autharie-postgres",
  "autharie-scaleway",
- "autharie-stripe",
  "autharie-transit",
  "chrono",
  "futures",

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
-    billing::{BillingError, ProviderSubscriptionId, card::CardSummary},
+    billing::{BillingError, card::CardSummary},
     organisation::OrganisationId,
 };
 
@@ -288,7 +288,6 @@ pub struct BillingAccount {
     pub customer: Option<ProviderCustomerId>,
     pub payment_method: PaymentMethodStatus,
     pub card: Option<CardSummary>,
-    pub provider_subscription: Option<ProviderSubscriptionId>,
 }
 
 impl BillingAccount {
@@ -299,7 +298,6 @@ impl BillingAccount {
             customer: None,
             payment_method: PaymentMethodStatus::Missing,
             card: None,
-            provider_subscription: None,
         }
     }
 
