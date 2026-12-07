@@ -36,6 +36,14 @@ fn item() -> ItemRef {
     }
 }
 
+fn price_known(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/prices/price_1");
+        then.status(200)
+            .json_body(json!({"product": "prod_1", "currency": "eur", "unit_amount": 4900}));
+    });
+}
+
 fn error_body(kind: &str, code: &str) -> Value {
     json!({"error": {"type": kind, "code": code, "message": "do not echo this"}})
 }
@@ -43,6 +51,7 @@ fn error_body(kind: &str, code: &str) -> Value {
 #[tokio::test]
 async fn the_first_deployment_creates_the_subscription_and_returns_its_item() {
     let server = MockServer::start();
+    price_known(&server);
     let created = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/subscriptions")
@@ -51,7 +60,10 @@ async fn the_first_deployment_creates_the_subscription_and_returns_its_item() {
             .header("Idempotency-Key", format!("sub:{}:add", deployment()))
             .x_www_form_urlencoded_tuple("customer", "cus_1")
             .x_www_form_urlencoded_tuple("collection_method", "charge_automatically")
-            .x_www_form_urlencoded_tuple("items[0][price]", "price_1")
+            .x_www_form_urlencoded_tuple("items[0][price_data][product]", "prod_1")
+            .x_www_form_urlencoded_tuple("items[0][price_data][currency]", "eur")
+            .x_www_form_urlencoded_tuple("items[0][price_data][unit_amount]", "4900")
+            .x_www_form_urlencoded_tuple("items[0][price_data][recurring][interval]", "month")
             .x_www_form_urlencoded_tuple(
                 "items[0][metadata][deployment_id]",
                 deployment().to_string(),
@@ -78,12 +90,16 @@ async fn the_first_deployment_creates_the_subscription_and_returns_its_item() {
 #[tokio::test]
 async fn a_later_deployment_adds_an_item_to_the_existing_subscription() {
     let server = MockServer::start();
+    price_known(&server);
     let created = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/subscription_items")
             .header("Idempotency-Key", format!("sub:{}:add", deployment()))
             .x_www_form_urlencoded_tuple("subscription", "sub_1")
-            .x_www_form_urlencoded_tuple("price", "price_1")
+            .x_www_form_urlencoded_tuple("price_data[product]", "prod_1")
+            .x_www_form_urlencoded_tuple("price_data[currency]", "eur")
+            .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
+            .x_www_form_urlencoded_tuple("price_data[recurring][interval]", "month")
             .x_www_form_urlencoded_tuple("metadata[deployment_id]", deployment().to_string())
             .x_www_form_urlencoded_tuple("proration_behavior", "create_prorations")
             .x_www_form_urlencoded_tuple("payment_behavior", "error_if_incomplete");
@@ -108,6 +124,7 @@ async fn a_later_deployment_adds_an_item_to_the_existing_subscription() {
 #[tokio::test]
 async fn a_subscription_answer_without_an_item_is_a_provider_failure() {
     let server = MockServer::start();
+    price_known(&server);
     server.mock(|when, then| {
         when.method(POST).path("/v1/subscriptions");
         then.status(200)
@@ -128,6 +145,7 @@ async fn a_subscription_answer_without_an_item_is_a_provider_failure() {
 #[tokio::test]
 async fn an_incomplete_subscription_is_a_refused_payment() {
     let server = MockServer::start();
+    price_known(&server);
     server.mock(|when, then| {
         when.method(POST).path("/v1/subscriptions");
         then.status(200).json_body(json!({
@@ -152,6 +170,7 @@ async fn an_incomplete_subscription_is_a_refused_payment() {
 async fn a_card_refusal_is_a_refused_payment_whose_reason_is_generic() {
     for (status, kind) in [(402, "card_error"), (400, "card_error"), (402, "api_error")] {
         let server = MockServer::start();
+        price_known(&server);
         server.mock(|when, then| {
             when.method(POST).path("/v1/subscriptions");
             then.status(status)
@@ -177,6 +196,7 @@ async fn a_card_refusal_is_a_refused_payment_whose_reason_is_generic() {
 async fn any_other_failure_is_a_provider_failure() {
     for status in [500, 400, 429] {
         let server = MockServer::start();
+        price_known(&server);
         server.mock(|when, then| {
             when.method(POST).path("/v1/subscription_items");
             then.status(status)
@@ -203,11 +223,15 @@ async fn any_other_failure_is_a_provider_failure() {
 #[tokio::test]
 async fn changing_the_price_updates_the_item_with_a_proration() {
     let server = MockServer::start();
+    price_known(&server);
     let updated = server.mock(|when, then| {
         when.method(POST)
             .path("/v1/subscription_items/si_1")
             .header("Idempotency-Key", "sub:si_1:price:price_1")
-            .x_www_form_urlencoded_tuple("price", "price_1")
+            .x_www_form_urlencoded_tuple("price_data[product]", "prod_1")
+            .x_www_form_urlencoded_tuple("price_data[currency]", "eur")
+            .x_www_form_urlencoded_tuple("price_data[unit_amount]", "4900")
+            .x_www_form_urlencoded_tuple("price_data[recurring][interval]", "month")
             .x_www_form_urlencoded_tuple("proration_behavior", "create_prorations");
         then.status(200).json_body(json!({"id": "si_1"}));
     });
