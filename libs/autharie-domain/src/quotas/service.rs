@@ -9,6 +9,7 @@ use crate::{
         AuditAction, AuditChange, AuditEntry, AuditEntryId, AuditTarget, AuditTargetKind,
         ports::AuditRepository, service::audit_actor,
     },
+    billing::TierLimits,
     deployments::{DeploymentId, ports::DeploymentPolicy, ports::DeploymentRepository},
     offers::Offer,
     organisation::{
@@ -25,7 +26,7 @@ use crate::{
             DeploymentQuotaService, OrganisationQuotaService, OrganisationScopeQuotaService,
             QuotaChange, QuotaRepository,
         },
-        resolve, resolve_for_plan,
+        resolve, resolve_deployments_in, resolve_for_plan, resolve_in,
     },
     user::ports::UserRepository,
 };
@@ -57,6 +58,41 @@ pub async fn require_room<Q: QuotaRepository>(
     let quota = effective(quotas, organisation_id, offer, kind).await?;
 
     refuse_past(quota, kind.as_str(), held)
+}
+
+/// `require_room` for a deployment that may be on an editor offer.
+pub async fn require_deployment_room<Q: QuotaRepository>(
+    quotas: &Q,
+    organisation_id: OrganisationId,
+    deployment_id: DeploymentId,
+    offer: Option<Offer>,
+    kind: QuotaKind,
+    held: usize,
+) -> Result<(), CoreError> {
+    let limits = quotas.deployment_tier_limits(deployment_id).await?;
+    let overrides = quotas.overrides(organisation_id).await?;
+    let quota = resolve_in(overrides.get(&kind).copied(), limits.as_ref(), offer, kind);
+
+    refuse_past(quota, kind.as_str(), held)
+}
+
+/// Refuses a deployment create when the organisation already holds what the
+/// creating offer allows: an editor offer's own limit, else the plan's.
+pub async fn require_deployments_room<Q: QuotaRepository>(
+    quotas: &Q,
+    organisation_id: OrganisationId,
+    plan: Plan,
+    limits: Option<&TierLimits>,
+    held: usize,
+) -> Result<(), CoreError> {
+    let overrides = quotas.organisation_overrides(organisation_id).await?;
+    let quota = resolve_deployments_in(
+        overrides.get(&OrganisationQuotaKind::Deployments).copied(),
+        limits,
+        plan,
+    );
+
+    refuse_past(quota, OrganisationQuotaKind::Deployments.as_str(), held)
 }
 
 /// Refuses a create when the organisation already holds what its quota allows.
@@ -493,6 +529,7 @@ where
             })?;
 
         let overrides = self.quotas.overrides(organisation_id).await?;
+        let limits = self.quotas.deployment_tier_limits(deployment_id).await?;
 
         Ok(QuotaKind::ALL
             .into_iter()
@@ -501,7 +538,7 @@ where
 
                 EffectiveQuota {
                     kind,
-                    quota: resolve(overridden, deployment.offer, kind),
+                    quota: resolve_in(overridden, limits.as_ref(), deployment.offer, kind),
                     overridden: overridden.is_some(),
                 }
             })
@@ -640,6 +677,77 @@ mod tests {
             ),
             recorded,
         )
+    }
+
+    /// @offer-editor-A8
+    #[tokio::test]
+    async fn an_editor_offer_of_two_refuses_a_third_server_and_an_override_of_five_allows_it() {
+        let deployment = DeploymentId(Uuid::from_u128(9));
+        let limits = TierLimits {
+            mcp_servers: Some(2),
+            ..TierLimits::default()
+        };
+        let quotas = InMemoryQuotas::default().with_tier_limits(deployment, limits);
+
+        require_deployment_room(
+            &quotas,
+            org(),
+            deployment,
+            Some(Offer::Scale),
+            QuotaKind::McpServers,
+            1,
+        )
+        .await
+        .expect("a second fits");
+
+        let refused = require_deployment_room(
+            &quotas,
+            org(),
+            deployment,
+            Some(Offer::Scale),
+            QuotaKind::McpServers,
+            2,
+        )
+        .await
+        .expect_err("two held");
+        assert!(matches!(
+            refused,
+            CoreError::OrganisationLimitReached {
+                max: 2,
+                current: 2,
+                ..
+            }
+        ));
+
+        require_deployment_room(
+            &quotas.with(org(), QuotaKind::McpServers, Quota::Limited(5)),
+            org(),
+            deployment,
+            Some(Offer::Scale),
+            QuotaKind::McpServers,
+            2,
+        )
+        .await
+        .expect("the override of five allows a third");
+    }
+
+    /// @offer-editor-A11
+    #[tokio::test]
+    async fn a_deployment_without_editor_limits_keeps_its_offer_default() {
+        let refused = require_deployment_room(
+            &InMemoryQuotas::default(),
+            org(),
+            DeploymentId(Uuid::from_u128(9)),
+            Some(Offer::Free),
+            QuotaKind::McpServers,
+            1,
+        )
+        .await;
+
+        assert!(matches!(
+            refused,
+            Err(CoreError::OrganisationLimitReached { max: 1, .. })
+        ));
     }
 
     #[tokio::test]

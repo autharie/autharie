@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT t.limits AS \"limits!\"\n                FROM billing_subscriptions s\n                JOIN billing_tiers t ON t.code = s.tier_code\n                WHERE s.deployment_id = $1 AND s.ends_at IS NULL AND NOT t.legacy\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "limits!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ce755ea71fe930f515545af3755193953e8c5d9aa5c34066f3dc10bfb15c7b79"
+}

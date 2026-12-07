@@ -22,7 +22,7 @@ use crate::{
     deployments::{Deployment, DeploymentId, DeploymentKind, ports::DeploymentRepository},
     generate_uuid_v7,
     organisation::OrganisationId,
-    quotas::{QuotaKind, ports::QuotaRepository, service::require_room},
+    quotas::{QuotaKind, ports::QuotaRepository, service::require_deployment_room},
     user::ports::UserRepository,
     webhooks::{
         RETRY_DELIVERY_ACTION_TYPE, ROTATE_SECRET_ACTION_TYPE, WEBHOOK_CREATED_AUDIT,
@@ -453,9 +453,10 @@ where
             .serialise_creates(deployment_id.0, QuotaKind::Webhooks.as_str())
             .await?;
         let held = self.webhooks.list(deployment_id).await?.len();
-        require_room(
+        require_deployment_room(
             &self.quotas,
             organisation_id,
+            deployment_id,
             deployment.offer,
             QuotaKind::Webhooks,
             held,

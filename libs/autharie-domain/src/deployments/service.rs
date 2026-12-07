@@ -24,9 +24,8 @@ use crate::{
         Organisation, OrganisationId, ports::OrganisationRepository, value_objects::Plan,
     },
     quotas::{
-        OrganisationQuotaKind,
         ports::QuotaRepository,
-        service::{live_deployments, require_organisation_room},
+        service::{live_deployments, require_deployments_room},
     },
     user::{UserId, ports::UserRepository},
 };
@@ -493,11 +492,11 @@ where
                 .lock_instance_count(&organisation.id)
                 .await?;
             let live = live_deployments(&self.deployment_repository, organisation.id).await?;
-            require_organisation_room(
+            require_deployments_room(
                 &self.quotas,
                 organisation.id,
                 organisation.plan,
-                OrganisationQuotaKind::Deployments,
+                command.editor_limits(),
                 live,
             )
             .await?;
@@ -1186,6 +1185,11 @@ mod tests {
             engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
             hostings: vec![crate::billing::Hosting::Shared],
             selectable: true,
+            description: None,
+            unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            limits: crate::billing::TierLimits::default(),
+            legacy: false,
+            catalogue: None,
         }
     }
 
@@ -3042,6 +3046,85 @@ mod tests {
                     } if limit_type == "deployments"
                 ),
                 "{refused}"
+            );
+        }
+
+        /// @offer-editor-A7
+        #[tokio::test]
+        async fn an_editor_offer_limit_of_one_allows_the_first_deployment_and_refuses_the_second() {
+            let tier = crate::billing::Tier {
+                limits: crate::billing::TierLimits {
+                    deployments: Some(1),
+                    ..crate::billing::TierLimits::default()
+                },
+                ..a_catalogue_tier(Offer::Free)
+            };
+            let command = |name: &str| {
+                a_free_command(name)
+                    .subscribed_to(&tier)
+                    .expect("a shared offer suits ferriskey")
+            };
+
+            let mut deployments = holding(live(0));
+            deployments
+                .expect_insert()
+                .times(1)
+                .returning(|_| Box::pin(async { Ok(()) }));
+            service_with(
+                deployments,
+                a_plane_with_room(),
+                Plan::Enterprise,
+                InMemoryQuotas::default(),
+                InMemoryOffers::default(),
+            )
+            .create_deployment(caller(), command("first"))
+            .await
+            .expect("the first deployment fits the offer");
+
+            let mut deployments = holding(live(1));
+            deployments.expect_insert().never();
+            let refused = service_with(
+                deployments,
+                MockDataPlaneRepository::new(),
+                Plan::Enterprise,
+                InMemoryQuotas::default(),
+                InMemoryOffers::default(),
+            )
+            .create_deployment(caller(), command("second"))
+            .await
+            .expect_err("one held");
+
+            assert!(
+                matches!(
+                    refused,
+                    CoreError::OrganisationLimitReached {
+                        ref limit_type,
+                        max: 1,
+                        current: 1,
+                    } if limit_type == "deployments"
+                ),
+                "{refused}"
+            );
+        }
+
+        /// @offer-editor-A11
+        #[tokio::test]
+        async fn a_legacy_tier_keeps_the_plan_constant() {
+            let tier = crate::billing::Tier {
+                legacy: true,
+                limits: crate::billing::TierLimits {
+                    deployments: Some(1),
+                    ..crate::billing::TierLimits::default()
+                },
+                ..a_catalogue_tier(Offer::Free)
+            };
+
+            assert_eq!(
+                a_free_command("legacy")
+                    .subscribed_to(&tier)
+                    .expect("a shared offer suits ferriskey")
+                    .editor_limits(),
+                None
             );
         }
 

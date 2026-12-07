@@ -21,6 +21,17 @@ pub trait TierRepository: Send + Sync {
 
     fn find(&self, code: &TierCode)
     -> impl Future<Output = Result<Option<Tier>, CoreError>> + Send;
+
+    fn insert(&self, tier: &Tier) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn update(&self, tier: &Tier) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn delete(&self, code: &TierCode) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn count_open_subscriptions(
+        &self,
+        code: &TierCode,
+    ) -> impl Future<Output = Result<usize, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

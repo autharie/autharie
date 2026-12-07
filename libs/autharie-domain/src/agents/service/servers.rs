@@ -19,7 +19,7 @@ use crate::{
     deployments::{Deployment, DeploymentId, ports::DeploymentRepository},
     generate_uuid_v7,
     organisation::{OrganisationId, ports::OrganisationRepository},
-    quotas::{QuotaKind, ports::QuotaRepository, service::require_room},
+    quotas::{QuotaKind, ports::QuotaRepository, service::require_deployment_room},
     user::ports::UserRepository,
 };
 
@@ -123,9 +123,10 @@ where
             .serialise_creates(deployment_id.0, QuotaKind::McpServers.as_str())
             .await?;
         let known = self.publisher.agents.list_servers(deployment_id).await?;
-        require_room(
+        require_deployment_room(
             &self.quotas,
             organisation_id,
+            deployment_id,
             deployment.offer,
             QuotaKind::McpServers,
             known.len(),
