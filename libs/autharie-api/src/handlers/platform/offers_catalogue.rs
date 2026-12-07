@@ -3,7 +3,7 @@ use autharie_core::{
     CoreError,
     billing::{
         BillingError, BillingUnit, Money, NewOffer, OfferChanges, OfferOverview, OfferVisibility,
-        PriceBasis, Tier, TierCode, TierLimits,
+        Tier, TierCode, TierLimits,
     },
     offers::Offer,
 };
@@ -34,9 +34,10 @@ pub struct OfferView {
     pub code: String,
     pub name: String,
     pub description: Option<String>,
-    /// The price as entered, in minor units, on `price_basis`.
+    /// The monthly price excluding tax, in minor units.
     pub price_minor: i64,
-    pub price_basis: PriceBasis,
+    /// The VAT rate of the offer, in basis points (2000 is 20 %).
+    pub vat_rate_bp: u32,
     /// What is charged per `unit`, tax included, in minor units.
     pub price_including_tax_minor: i64,
     /// The same price over an average month, tax included, in minor units.
@@ -59,7 +60,7 @@ impl OfferView {
             name: tier.name.clone(),
             description: tier.description.clone(),
             price_minor: tier.entered_price.minor(),
-            price_basis: tier.price_basis,
+            vat_rate_bp: tier.vat_rate_bp,
             price_including_tax_minor: tier.monthly_price.minor(),
             monthly_price_including_tax_minor: tier.monthly_price.minor(),
             currency: CURRENCY,
@@ -96,10 +97,10 @@ pub struct CreateOfferRequest {
     pub code: String,
     pub name: String,
     pub description: Option<String>,
-    /// In minor units, on `price_basis`.
+    /// The monthly price excluding tax, in minor units.
     pub price_minor: i64,
-    /// Whether `price_minor` includes tax. Defaults to `including_tax`.
-    pub price_basis: Option<PriceBasis>,
+    /// The VAT rate in basis points (2000 is 20 %). Defaults to `BILLING_VAT_PERCENT`.
+    pub vat_rate_bp: Option<u32>,
     /// What the price is counted on. Defaults to `per_deployment_month`.
     pub unit: Option<BillingUnit>,
     /// Defaults to no limit on every kind.
@@ -126,6 +127,8 @@ pub struct UpdateOfferRequest {
     #[schema(value_type = Option<String>, nullable)]
     pub description: Option<Option<String>>,
     pub price_minor: Option<i64>,
+    /// The VAT rate in basis points. The price including tax is recomputed.
+    pub vat_rate_bp: Option<u32>,
     /// Replaces every limit at once.
     pub limits: Option<TierLimits>,
     pub availability: Option<OfferVisibility>,
@@ -221,7 +224,7 @@ pub async fn create_offer_handler(
         name: request.name,
         description: request.description,
         price: Money::from_minor(request.price_minor),
-        price_basis: request.price_basis.unwrap_or(PriceBasis::IncludingTax),
+        vat_rate_bp: request.vat_rate_bp.unwrap_or(runtime.vat_rate_bp),
         unit: request.unit.unwrap_or(BillingUnit::PerDeploymentMonth),
         limits: request.limits.unwrap_or_default(),
         profile: request.profile.unwrap_or(Offer::Free),
@@ -230,7 +233,7 @@ pub async fn create_offer_handler(
 
     let tier = state
         .service
-        .create_catalogue_offer(identity, offer, runtime.vat_rate_bp, &runtime.provider)
+        .create_catalogue_offer(identity, offer, &runtime.provider)
         .await?;
 
     Ok(Response::Created(OfferResponse {
@@ -273,19 +276,14 @@ pub async fn update_offer_handler(
         name: request.name,
         description: request.description,
         price: request.price_minor.map(Money::from_minor),
+        vat_rate_bp: request.vat_rate_bp,
         limits: request.limits,
         availability: request.availability,
     };
 
     let tier = state
         .service
-        .update_catalogue_offer(
-            identity,
-            known_code(&code)?,
-            changes,
-            runtime.vat_rate_bp,
-            &runtime.provider,
-        )
+        .update_catalogue_offer(identity, known_code(&code)?, changes, &runtime.provider)
         .await?;
 
     Ok(Response::OK(OfferResponse {

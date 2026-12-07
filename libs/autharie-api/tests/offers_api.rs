@@ -312,7 +312,7 @@ fn catch_all<'a>(server: &'a MockServer, status: u16) -> Mock<'a> {
 /// @offer-editor-A1
 /// @offer-pricing-A1
 #[tokio::test]
-async fn an_offer_priced_excluding_tax_is_read_back_with_the_tax_included() {
+async fn a_price_excluding_tax_and_a_vat_rate_are_read_back_as_the_price_including_tax() {
     scenario(async |fixture| {
         let server = MockServer::start();
         catalogue(&server);
@@ -326,7 +326,7 @@ async fn an_offer_priced_excluding_tax_is_read_back_with_the_tax_included() {
                 "code": code,
                 "name": "Pro HT",
                 "price_minor": 1000,
-                "price_basis": "excluding_tax",
+                "vat_rate_bp": 550,
                 "unit": "per_deployment_hour"
             })),
         )
@@ -335,8 +335,8 @@ async fn an_offer_priced_excluding_tax_is_read_back_with_the_tax_included() {
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let created = json_of(&body)["data"].clone();
         assert_eq!(created["price_minor"], 1000);
-        assert_eq!(created["price_basis"], "excluding_tax");
-        assert_eq!(created["price_including_tax_minor"], 1200);
+        assert_eq!(created["vat_rate_bp"], 550);
+        assert_eq!(created["price_including_tax_minor"], 1055);
         assert_eq!(created["unit"], "per_deployment_hour");
     })
     .await;
@@ -373,8 +373,8 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
         assert_eq!(created["price_minor"], 4900);
         assert_eq!(created["currency"], "EUR");
         assert_eq!(created["unit"], "per_deployment_month");
-        assert_eq!(created["price_basis"], "including_tax");
-        assert_eq!(created["price_including_tax_minor"], 4900);
+        assert_eq!(created["price_including_tax_minor"], 4900 + 4900 * 20 / 100);
+        assert_eq!(created["vat_rate_bp"], 2000);
         assert_eq!(
             created["limits"],
             json!({

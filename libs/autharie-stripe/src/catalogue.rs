@@ -1,7 +1,7 @@
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue, PriceBasis,
+        BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue,
         ProviderPriceId, ProviderProductId,
     },
 };
@@ -23,13 +23,6 @@ fn unit_label(unit: BillingUnit) -> &'static str {
     }
 }
 
-const fn tax_behavior(basis: PriceBasis) -> &'static str {
-    match basis {
-        PriceBasis::IncludingTax => "inclusive",
-        PriceBasis::ExcludingTax => "exclusive",
-    }
-}
-
 async fn new_price(
     client: &Client,
     product: &ProviderProductId,
@@ -38,18 +31,16 @@ async fn new_price(
 ) -> Result<ProviderPriceId, BillingError> {
     let key = match replacing {
         Some(old) => format!(
-            "offer:{}:price:{}:{}:{}:{}",
+            "offer:{}:price:{}:{}:{}",
             offer.code,
             old.as_str(),
             offer.price.minor(),
-            offer.price_basis,
             offer.unit
         ),
         None => format!(
-            "offer:{}:price:{}:{}:{}",
+            "offer:{}:price:{}:{}",
             offer.code,
             offer.price.minor(),
-            offer.price_basis,
             offer.unit
         ),
     };
@@ -58,7 +49,7 @@ async fn new_price(
         .field("product", product.as_str())
         .field("currency", CURRENCY)
         .field("unit_amount", &amount)
-        .field("tax_behavior", tax_behavior(offer.price_basis))
+        .field("tax_behavior", "exclusive")
         .field("metadata[offer_code]", offer.code.as_str())
         .field("metadata[unit]", offer.unit.as_str())
         .field("recurring[interval]", "month");

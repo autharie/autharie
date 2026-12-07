@@ -454,7 +454,6 @@ mod tests {
             name: "Pro".to_string(),
             monthly_price: Money::from_minor(4900),
             entered_price: Money::from_minor(4900),
-            price_basis: crate::billing::PriceBasis::IncludingTax,
             vat_rate_bp: 0,
             offer,
             features: BTreeSet::new(),

@@ -248,11 +248,9 @@ impl AutharieService {
         &self,
         identity: Identity,
         offer: NewOffer,
-        vat_rate_bp: u32,
         catalogue: &C,
     ) -> Result<Tier, CoreError> {
         OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .with_vat_rate_bp(vat_rate_bp)
             .create_offer(identity, offer)
             .await
     }
@@ -263,11 +261,9 @@ impl AutharieService {
         identity: Identity,
         code: TierCode,
         changes: OfferChanges,
-        vat_rate_bp: u32,
         catalogue: &C,
     ) -> Result<Tier, CoreError> {
         OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .with_vat_rate_bp(vat_rate_bp)
             .update_offer(identity, code, changes)
             .await
     }

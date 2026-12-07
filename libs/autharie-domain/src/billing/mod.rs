@@ -39,7 +39,7 @@ pub use subscription::{
     Segment, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
 };
 pub use suspension::{BillingSuspension, BillingSuspensionId};
-pub use tier::{Hosting, OfferVisibility, PriceBasis, Tier, TierCode, TierLimits};
+pub use tier::{Hosting, OfferVisibility, Tier, TierCode, TierLimits};
 
 use thiserror::Error;
 use uuid::Uuid;
@@ -65,9 +65,6 @@ pub enum BillingError {
 
     #[error("'{value}' is not a billing unit")]
     InvalidBillingUnit { value: String },
-
-    #[error("`{value}` is not a price basis")]
-    InvalidPriceBasis { value: String },
 
     #[error("'{value}' is not a payment method status")]
     InvalidPaymentMethodStatus { value: String },

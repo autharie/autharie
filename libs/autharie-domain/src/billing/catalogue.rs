@@ -5,7 +5,7 @@ use utoipa::ToSchema;
 
 use crate::{
     CoreError,
-    billing::{BillingError, Money, PriceBasis, TierCode},
+    billing::{BillingError, Money, TierCode},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -116,9 +116,8 @@ pub struct CatalogueOffer {
     pub code: TierCode,
     pub name: String,
     pub description: Option<String>,
-    /// The price as entered, on `price_basis`: what the provider is told.
+    /// The monthly price excluding tax: what the provider is told.
     pub price: Money,
-    pub price_basis: PriceBasis,
     pub unit: BillingUnit,
 }
 

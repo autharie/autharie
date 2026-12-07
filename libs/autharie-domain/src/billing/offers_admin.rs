@@ -6,7 +6,7 @@ use crate::{
     CoreError,
     billing::{
         BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Hosting, Money, OfferVisibility,
-        PaymentCatalogue, PriceBasis, Tier, TierCode, TierLimits, ports::TierRepository,
+        PaymentCatalogue, Tier, TierCode, TierLimits, ports::TierRepository,
     },
     deployments::DeploymentKind,
     offers::Offer,
@@ -14,8 +14,9 @@ use crate::{
     platform::{PlatformRight, ports::PlatformPolicy},
 };
 
-/// 20 %, the French rate, until an installation says otherwise.
+/// 20 %, the French rate, when an offer does not say.
 pub const DEFAULT_VAT_RATE_BP: u32 = 2_000;
+const MAX_VAT_RATE_BP: u32 = 10_000;
 const NAME_MAX_LEN: usize = 100;
 const DESCRIPTION_MAX_LEN: usize = 500;
 
@@ -30,9 +31,10 @@ pub struct NewOffer {
     pub code: TierCode,
     pub name: String,
     pub description: Option<String>,
-    /// The price as entered, on `price_basis`.
+    /// The monthly price excluding tax.
     pub price: Money,
-    pub price_basis: PriceBasis,
+    /// The VAT rate of the offer, in basis points (2000 is 20 %).
+    pub vat_rate_bp: u32,
     pub unit: BillingUnit,
     pub limits: TierLimits,
     pub profile: Offer,
@@ -45,6 +47,7 @@ pub struct OfferChanges {
     pub name: Option<String>,
     pub description: Option<Option<String>>,
     pub price: Option<Money>,
+    pub vat_rate_bp: Option<u32>,
     pub limits: Option<TierLimits>,
     pub availability: Option<OfferVisibility>,
 }
@@ -75,6 +78,14 @@ fn valid_description(raw: Option<&str>) -> Result<Option<String>, BillingError> 
     Ok(Some(description.to_string()))
 }
 
+fn valid_vat_rate(basis_points: u32) -> Result<u32, BillingError> {
+    if basis_points > MAX_VAT_RATE_BP {
+        return Err(invalid("vat_rate", "must be between 0 and 100 percent"));
+    }
+
+    Ok(basis_points)
+}
+
 fn valid_price(price: Money) -> Result<Money, BillingError> {
     if price.minor() < 0 {
         return Err(invalid("price", "must not be negative"));
@@ -84,15 +95,15 @@ fn valid_price(price: Money) -> Result<Money, BillingError> {
 }
 
 impl NewOffer {
-    pub fn into_tier(self, vat_rate_bp: u32) -> Result<Tier, BillingError> {
+    pub fn into_tier(self) -> Result<Tier, BillingError> {
         let entered = valid_price(self.price)?;
+        let vat_rate_bp = valid_vat_rate(self.vat_rate_bp)?;
 
         Ok(Tier {
             code: self.code,
             name: valid_name(&self.name)?,
-            monthly_price: self.price_basis.charged(entered, vat_rate_bp),
+            monthly_price: entered.with_tax(vat_rate_bp),
             entered_price: entered,
-            price_basis: self.price_basis,
             vat_rate_bp,
             offer: self.profile,
             features: IamFeature::ALL.into_iter().collect::<BTreeSet<_>>(),
@@ -109,7 +120,7 @@ impl NewOffer {
 }
 
 impl OfferChanges {
-    fn applied_to(self, tier: &Tier, vat_rate_bp: u32) -> Result<Tier, BillingError> {
+    fn applied_to(self, tier: &Tier) -> Result<Tier, BillingError> {
         let mut changed = tier.clone();
 
         if let Some(name) = &self.name {
@@ -120,10 +131,12 @@ impl OfferChanges {
         }
         if let Some(price) = self.price {
             changed.entered_price = valid_price(price)?;
-            changed.vat_rate_bp = vat_rate_bp;
-            changed.monthly_price = changed
-                .price_basis
-                .charged(changed.entered_price, vat_rate_bp);
+        }
+        if let Some(vat_rate_bp) = self.vat_rate_bp {
+            changed.vat_rate_bp = valid_vat_rate(vat_rate_bp)?;
+        }
+        if self.price.is_some() || self.vat_rate_bp.is_some() {
+            changed.monthly_price = changed.entered_price.with_tax(changed.vat_rate_bp);
         }
         if let Some(limits) = self.limits {
             changed.limits = limits;
@@ -142,7 +155,6 @@ fn catalogue_offer(tier: &Tier) -> CatalogueOffer {
         name: tier.name.clone(),
         description: tier.description.clone(),
         price: tier.entered_price,
-        price_basis: tier.price_basis,
         unit: tier.unit,
     }
 }
@@ -208,7 +220,6 @@ where
     tiers: T,
     catalogue: C,
     policy: P,
-    vat_rate_bp: u32,
 }
 
 impl<T, C, P> OfferAdminServiceImpl<T, C, P>
@@ -222,14 +233,7 @@ where
             tiers,
             catalogue,
             policy,
-            vat_rate_bp: DEFAULT_VAT_RATE_BP,
         }
-    }
-
-    /// The tax rate applied to a price entered excluding tax, in basis points.
-    pub fn with_vat_rate_bp(mut self, vat_rate_bp: u32) -> Self {
-        self.vat_rate_bp = vat_rate_bp;
-        self
     }
 
     async fn push_to_catalogue(&self, before: &Tier, after: &mut Tier) -> Result<(), CoreError> {
@@ -297,7 +301,7 @@ where
             .require(identity, PlatformRight::OperateFleet)
             .await?;
 
-        let mut tier = offer.into_tier(self.vat_rate_bp)?;
+        let mut tier = offer.into_tier()?;
 
         if self.tiers.find(&tier.code).await?.is_some() {
             return Err(BillingError::OfferCodeTaken {
@@ -329,7 +333,7 @@ where
             .await?;
 
         let before = editable(self.tiers.find(&code).await?, &code)?;
-        let mut after = changes.applied_to(&before, self.vat_rate_bp)?;
+        let mut after = changes.applied_to(&before)?;
 
         if after == before {
             return Ok(before);
@@ -513,7 +517,7 @@ mod tests {
             name: "Pro".to_string(),
             description: Some("For teams".to_string()),
             price: Money::from_minor(4900),
-            price_basis: PriceBasis::IncludingTax,
+            vat_rate_bp: 0,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
             limits: TierLimits {
                 deployments: Some(1),
@@ -527,7 +531,7 @@ mod tests {
     fn stored() -> Tier {
         Tier {
             catalogue: Some(refs()),
-            ..new_offer().into_tier(DEFAULT_VAT_RATE_BP).unwrap()
+            ..new_offer().into_tier().unwrap()
         }
     }
 
@@ -656,65 +660,91 @@ mod tests {
 
     /// @offer-pricing-A1
     #[test]
-    fn a_price_entered_excluding_tax_is_charged_with_the_tax_added() {
+    fn a_price_excluding_tax_and_a_vat_rate_give_the_price_including_tax() {
         let tier = NewOffer {
             price: Money::from_minor(1000),
-            price_basis: PriceBasis::ExcludingTax,
+            vat_rate_bp: 2_000,
             ..new_offer()
         }
-        .into_tier(2_000)
+        .into_tier()
         .unwrap();
 
         assert_eq!(tier.entered_price, Money::from_minor(1000));
-        assert_eq!(tier.monthly_price, Money::from_minor(1200));
         assert_eq!(tier.vat_rate_bp, 2_000);
+        assert_eq!(tier.monthly_price, Money::from_minor(1200));
     }
 
     /// @offer-pricing-A2
     #[test]
-    fn a_price_entered_including_tax_is_charged_as_entered() {
-        let tier = NewOffer {
-            price: Money::from_minor(1200),
-            price_basis: PriceBasis::IncludingTax,
+    fn the_vat_rate_is_the_offers_own_and_may_be_zero_or_any_rate() {
+        let at = |bp| {
+            NewOffer {
+                price: Money::from_minor(10_000),
+                vat_rate_bp: bp,
+                ..new_offer()
+            }
+            .into_tier()
+            .unwrap()
+            .monthly_price
+        };
+
+        assert_eq!(at(0), Money::from_minor(10_000));
+        assert_eq!(at(550), Money::from_minor(10_550));
+        assert_eq!(at(2_000), Money::from_minor(12_000));
+    }
+
+    #[test]
+    fn a_vat_rate_above_a_hundred_percent_is_refused() {
+        let refused = NewOffer {
+            vat_rate_bp: 10_001,
             ..new_offer()
         }
-        .into_tier(2_000)
-        .unwrap();
+        .into_tier();
 
-        assert_eq!(tier.entered_price, Money::from_minor(1200));
-        assert_eq!(tier.monthly_price, Money::from_minor(1200));
+        assert!(matches!(
+            refused,
+            Err(BillingError::InvalidOffer {
+                field: "vat_rate",
+                ..
+            })
+        ));
     }
 
     /// @offer-pricing-A5
     #[test]
-    fn changing_the_price_keeps_the_unit_and_the_basis_and_recomputes_what_is_charged() {
+    fn changing_the_price_or_the_rate_recomputes_what_is_charged_and_keeps_the_unit() {
         let before = NewOffer {
             price: Money::from_minor(1000),
-            price_basis: PriceBasis::ExcludingTax,
+            vat_rate_bp: 2_000,
             unit: BillingUnit::PerDeploymentHour,
             ..new_offer()
         }
-        .into_tier(2_000)
+        .into_tier()
         .unwrap();
 
-        let after = OfferChanges {
+        let dearer = OfferChanges {
             price: Some(Money::from_minor(2000)),
             ..OfferChanges::default()
         }
-        .applied_to(&before, 1_000)
+        .applied_to(&before)
+        .unwrap();
+        let taxed = OfferChanges {
+            vat_rate_bp: Some(1_000),
+            ..OfferChanges::default()
+        }
+        .applied_to(&before)
         .unwrap();
 
-        assert_eq!(after.unit, BillingUnit::PerDeploymentHour);
-        assert_eq!(after.price_basis, PriceBasis::ExcludingTax);
-        assert_eq!(after.entered_price, Money::from_minor(2000));
-        assert_eq!(after.monthly_price, Money::from_minor(2200));
-        assert_eq!(after.vat_rate_bp, 1_000);
+        assert_eq!(dearer.unit, BillingUnit::PerDeploymentHour);
+        assert_eq!(dearer.monthly_price, Money::from_minor(2400));
+        assert_eq!(taxed.entered_price, Money::from_minor(1000));
+        assert_eq!(taxed.monthly_price, Money::from_minor(1100));
     }
 
     #[test]
     fn an_editor_offer_has_every_feature_like_the_legacy_rows() {
         assert_eq!(
-            new_offer().into_tier(0).unwrap().features,
+            new_offer().into_tier().unwrap().features,
             IamFeature::ALL.into_iter().collect::<BTreeSet<_>>()
         );
     }
@@ -791,7 +821,7 @@ mod tests {
             price: Money::ZERO,
             ..new_offer()
         }
-        .into_tier(2_000)
+        .into_tier()
         .unwrap();
 
         assert_eq!(tier.name, "Pro");

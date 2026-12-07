@@ -209,7 +209,6 @@ async fn a_selectable_paid_tier_is_read_back_whole() {
             name: "Standard".to_string(),
             monthly_price: Money::from_minor(4900),
             entered_price: Money::from_minor(4900),
-            price_basis: autharie_domain::billing::PriceBasis::IncludingTax,
             vat_rate_bp: 0,
             offer: Offer::Standard,
             features: BTreeSet::from([IamFeature::Mfa, IamFeature::Branding]),

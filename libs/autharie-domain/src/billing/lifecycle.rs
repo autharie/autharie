@@ -508,7 +508,6 @@ mod tests {
             name: code.to_string(),
             monthly_price: Money::from_minor(price),
             entered_price: Money::from_minor(price),
-            price_basis: crate::billing::PriceBasis::IncludingTax,
             vat_rate_bp: 0,
             offer: Offer::Standard,
             features: BTreeSet::from([IamFeature::Mfa]),

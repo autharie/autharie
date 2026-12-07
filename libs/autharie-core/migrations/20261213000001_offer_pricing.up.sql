@@ -1,10 +1,8 @@
--- An offer states its monthly price on a tax basis (excluding or including tax), and the
--- unit of measure it is read in. `monthly_price_minor` stays what is charged, tax
--- included; `entered_price_minor` is what the operator typed, on `price_basis`.
+-- An offer states its monthly price excluding tax and its own VAT rate, and the unit of
+-- measure it is read in. `monthly_price_minor` stays what is charged, tax included;
+-- `entered_price_minor` is the price excluding tax. A row written before this has no
+-- rate: its price is read as the one charged, with a rate of 0.
 ALTER TABLE billing_tiers
-    ADD COLUMN price_basis TEXT NOT NULL DEFAULT 'including_tax'
-        CONSTRAINT billing_tiers_price_basis_known
-        CHECK (price_basis IN ('including_tax', 'excluding_tax')),
     ADD COLUMN vat_rate_bp INTEGER NOT NULL DEFAULT 0
         CONSTRAINT billing_tiers_vat_rate_not_negative CHECK (vat_rate_bp >= 0),
     ADD COLUMN entered_price_minor BIGINT;

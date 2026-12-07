@@ -18886,21 +18886,10 @@
           "name": {
             "type": "string"
           },
-          "price_basis": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/PriceBasis",
-                "description": "Whether `price_minor` includes tax. Defaults to `including_tax`."
-              }
-            ]
-          },
           "price_minor": {
             "type": "integer",
             "format": "int64",
-            "description": "In minor units, on `price_basis`."
+            "description": "The monthly price excluding tax, in minor units."
           },
           "profile": {
             "oneOf": [
@@ -18923,6 +18912,15 @@
                 "description": "What the price is counted on. Defaults to `per_deployment_month`."
               }
             ]
+          },
+          "vat_rate_bp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The VAT rate in basis points (2000 is 20 %). Defaults to `BILLING_VAT_PERCENT`.",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -22303,7 +22301,7 @@
           "code",
           "name",
           "price_minor",
-          "price_basis",
+          "vat_rate_bp",
           "price_including_tax_minor",
           "monthly_price_including_tax_minor",
           "currency",
@@ -22344,9 +22342,6 @@
           "name": {
             "type": "string"
           },
-          "price_basis": {
-            "$ref": "#/components/schemas/PriceBasis"
-          },
           "price_including_tax_minor": {
             "type": "integer",
             "format": "int64",
@@ -22355,7 +22350,7 @@
           "price_minor": {
             "type": "integer",
             "format": "int64",
-            "description": "The price as entered, in minor units, on `price_basis`."
+            "description": "The monthly price excluding tax, in minor units."
           },
           "profile": {
             "$ref": "#/components/schemas/Offer"
@@ -22369,6 +22364,12 @@
           },
           "unit": {
             "$ref": "#/components/schemas/BillingUnit"
+          },
+          "vat_rate_bp": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The VAT rate of the offer, in basis points (2000 is 20 %).",
+            "minimum": 0
           }
         }
       },
@@ -22607,14 +22608,6 @@
         "format": "int32",
         "description": "The Postgres major an archive was taken from.\n\nCarried because a physical backup cannot be restored onto a different one,\nand because discovering that at restore time means discovering it during an\noutage. A logical dump does not care, which is why the constraint belongs\nto the method rather than to every backup.",
         "minimum": 0
-      },
-      "PriceBasis": {
-        "type": "string",
-        "description": "Whether the price an operator enters already carries the tax.",
-        "enum": [
-          "including_tax",
-          "excluding_tax"
-        ]
       },
       "Provider": {
         "type": "string",
@@ -25970,6 +25963,15 @@
               "null"
             ],
             "format": "int64"
+          },
+          "vat_rate_bp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The VAT rate in basis points. The price including tax is recomputed.",
+            "minimum": 0
           }
         },
         "additionalProperties": false

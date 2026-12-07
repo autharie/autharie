@@ -3,5 +3,4 @@ ALTER TABLE billing_tiers
     ADD CONSTRAINT billing_tiers_unit_known CHECK (unit = 'per_deployment_month'),
     DROP CONSTRAINT billing_tiers_entered_price_not_negative,
     DROP COLUMN entered_price_minor,
-    DROP COLUMN vat_rate_bp,
-    DROP COLUMN price_basis;
+    DROP COLUMN vat_rate_bp;

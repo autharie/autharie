@@ -132,7 +132,6 @@ mod tests {
             name: "Standard".to_string(),
             monthly_price: Money::from_minor(4900),
             entered_price: Money::from_minor(4900),
-            price_basis: autharie_core::billing::PriceBasis::IncludingTax,
             vat_rate_bp: 0,
             offer: Offer::Standard,
             description: None,

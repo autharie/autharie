@@ -1188,7 +1188,6 @@ mod tests {
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
             entered_price: crate::billing::Money::from_minor(4900),
-            price_basis: crate::billing::PriceBasis::IncludingTax,
             vat_rate_bp: 0,
             limits: crate::billing::TierLimits::default(),
             legacy: false,
