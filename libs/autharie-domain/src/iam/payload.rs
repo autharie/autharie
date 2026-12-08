@@ -4,7 +4,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::IamError;
-use super::operation::{ApplicationName, IamOperation, RedirectUri, WebOrigin};
+use super::operation::{
+    ApplicationName, BackchannelLogoutUri, IamOperation, RedirectEntry, RedirectUri, Setting,
+    TokenLifetime, WebOrigin,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type")]
@@ -73,12 +76,66 @@ enum OperationPayload<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         enabled: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        redirect_uris: Option<Vec<&'a str>>,
+        consent_required: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        require_pkce: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        direct_access_grants_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        oauth_device_code_grant_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_token_lifetime: Option<Option<u32>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refresh_token_lifetime: Option<Option<u32>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id_token_lifetime: Option<Option<u32>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        temporary_token_lifetime: Option<Option<u32>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        backchannel_logout_uri: Option<Option<&'a str>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        backchannel_logout_session_required: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        redirect_uris: Option<Vec<EntryPayload<'a>>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        post_logout_redirect_uris: Option<Vec<EntryPayload<'a>>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         web_origins: Option<Vec<&'a str>>,
     },
     #[serde(rename = "applications.delete")]
     ApplicationsDelete { id: Uuid },
+    #[serde(rename = "applications.reveal_secret")]
+    ApplicationsRevealSecret { id: Uuid },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct EntryPayload<'a> {
+    value: &'a str,
+    enabled: bool,
+}
+
+fn entries(entries: &[RedirectEntry]) -> Vec<EntryPayload<'_>> {
+    entries
+        .iter()
+        .map(|entry| EntryPayload {
+            value: entry.value.as_str(),
+            enabled: entry.enabled,
+        })
+        .collect()
+}
+
+fn lifetime(setting: &Option<Setting<TokenLifetime>>) -> Option<Option<u32>> {
+    setting.as_ref().map(|setting| match setting {
+        Setting::Set(lifetime) => Some(lifetime.seconds()),
+        Setting::Clear => None,
+    })
+}
+
+fn backchannel(setting: &Option<Setting<BackchannelLogoutUri>>) -> Option<Option<&str>> {
+    setting.as_ref().map(|setting| match setting {
+        Setting::Set(uri) => Some(uri.as_str()),
+        Setting::Clear => None,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -158,20 +215,43 @@ impl<'a> OperationPayload<'a> {
                 id,
                 name,
                 enabled,
+                consent_required,
+                require_pkce,
+                direct_access_grants_enabled,
+                oauth_device_code_grant_enabled,
+                access_token_lifetime,
+                refresh_token_lifetime,
+                id_token_lifetime,
+                temporary_token_lifetime,
+                backchannel_logout_uri,
+                backchannel_logout_session_required,
                 redirect_uris,
+                post_logout_redirect_uris,
                 web_origins,
             } => Self::ApplicationsUpdate {
                 id: *id,
                 name: name.as_ref().map(ApplicationName::as_str),
                 enabled: *enabled,
-                redirect_uris: redirect_uris
-                    .as_ref()
-                    .map(|uris| uris.iter().map(RedirectUri::as_str).collect()),
+                consent_required: *consent_required,
+                require_pkce: *require_pkce,
+                direct_access_grants_enabled: *direct_access_grants_enabled,
+                oauth_device_code_grant_enabled: *oauth_device_code_grant_enabled,
+                access_token_lifetime: lifetime(access_token_lifetime),
+                refresh_token_lifetime: lifetime(refresh_token_lifetime),
+                id_token_lifetime: lifetime(id_token_lifetime),
+                temporary_token_lifetime: lifetime(temporary_token_lifetime),
+                backchannel_logout_uri: backchannel(backchannel_logout_uri),
+                backchannel_logout_session_required: *backchannel_logout_session_required,
+                redirect_uris: redirect_uris.as_deref().map(entries),
+                post_logout_redirect_uris: post_logout_redirect_uris.as_deref().map(entries),
                 web_origins: web_origins
                     .as_ref()
                     .map(|origins| origins.iter().map(WebOrigin::as_str).collect()),
             },
             IamOperation::ApplicationsDelete { id } => Self::ApplicationsDelete { id: *id },
+            IamOperation::ApplicationsRevealSecret { id } => {
+                Self::ApplicationsRevealSecret { id: *id }
+            }
         })
     }
 }
@@ -215,6 +295,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::iam::operation::{ApplicationUpdateInput, RedirectEntryInput};
 
     fn at() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 10, 24, 10, 5, 0).unwrap()
@@ -400,10 +481,9 @@ mod tests {
                 IamOperation::applications_create(
                     " My App ",
                     ApplicationKind::Spa,
-                    None,
+                    "my-app-a1b2c3",
                     Some(&["https://a.test/cb"]),
                     Some(&["https://a.test"]),
-                    || "a1b2c3".to_string(),
                 )
                 .unwrap(),
                 json!({
@@ -416,15 +496,8 @@ mod tests {
                 }),
             ),
             (
-                IamOperation::applications_create(
-                    "Job",
-                    ApplicationKind::M2m,
-                    Some("job"),
-                    None,
-                    None,
-                    || unreachable!(),
-                )
-                .unwrap(),
+                IamOperation::applications_create("Job", ApplicationKind::M2m, "job", None, None)
+                    .unwrap(),
                 json!({
                     "type": "applications.create",
                     "name": "Job",
@@ -433,18 +506,103 @@ mod tests {
                 }),
             ),
             (
-                IamOperation::applications_update(id, Some("New"), Some(false), None, None)
-                    .unwrap(),
+                IamOperation::applications_update(
+                    id,
+                    ApplicationUpdateInput {
+                        name: Some("New"),
+                        enabled: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
                 json!({
                     "type": "applications.update", "id": id, "name": "New", "enabled": false
                 }),
             ),
             (
-                IamOperation::applications_update(id, None, None, Some(&[]), Some(&[])).unwrap(),
+                IamOperation::applications_update(
+                    id,
+                    ApplicationUpdateInput {
+                        redirect_uris: Some(&[]),
+                        web_origins: Some(&[]),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
                 json!({
                     "type": "applications.update", "id": id,
                     "redirect_uris": [], "web_origins": []
                 }),
+            ),
+            (
+                IamOperation::applications_update(
+                    id,
+                    ApplicationUpdateInput {
+                        enabled: Some(true),
+                        consent_required: Some(true),
+                        require_pkce: Some(false),
+                        direct_access_grants_enabled: Some(true),
+                        oauth_device_code_grant_enabled: Some(false),
+                        access_token_lifetime: Some(Some(300)),
+                        refresh_token_lifetime: Some(None),
+                        id_token_lifetime: Some(Some(60)),
+                        temporary_token_lifetime: Some(None),
+                        backchannel_logout_uri: Some(Some("https://a.test/logout")),
+                        backchannel_logout_session_required: Some(true),
+                        redirect_uris: Some(&[
+                            RedirectEntryInput {
+                                value: "https://a.test/cb",
+                                enabled: false,
+                            },
+                            RedirectEntryInput {
+                                value: "https://a.test/cb2",
+                                enabled: true,
+                            },
+                        ]),
+                        post_logout_redirect_uris: Some(&[RedirectEntryInput {
+                            value: "https://a.test/bye",
+                            enabled: true,
+                        }]),
+                        web_origins: Some(&["https://a.test"]),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+                json!({
+                    "type": "applications.update", "id": id, "enabled": true,
+                    "consent_required": true, "require_pkce": false,
+                    "direct_access_grants_enabled": true,
+                    "oauth_device_code_grant_enabled": false,
+                    "access_token_lifetime": 300, "refresh_token_lifetime": null,
+                    "id_token_lifetime": 60, "temporary_token_lifetime": null,
+                    "backchannel_logout_uri": "https://a.test/logout",
+                    "backchannel_logout_session_required": true,
+                    "redirect_uris": [
+                        { "value": "https://a.test/cb", "enabled": false },
+                        { "value": "https://a.test/cb2", "enabled": true }
+                    ],
+                    "post_logout_redirect_uris": [
+                        { "value": "https://a.test/bye", "enabled": true }
+                    ],
+                    "web_origins": ["https://a.test"]
+                }),
+            ),
+            (
+                IamOperation::applications_update(
+                    id,
+                    ApplicationUpdateInput {
+                        backchannel_logout_uri: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+                json!({
+                    "type": "applications.update", "id": id, "backchannel_logout_uri": null
+                }),
+            ),
+            (
+                IamOperation::ApplicationsRevealSecret { id },
+                json!({ "type": "applications.reveal_secret", "id": id }),
             ),
             (
                 IamOperation::ApplicationsDelete { id },

@@ -19,6 +19,7 @@ const MAX_APPLICATION_NAME_CHARS: usize = 100;
 const MAX_CLIENT_ID_CHARS: usize = 63;
 const MAX_URI_CHARS: usize = 2048;
 const MAX_URI_ENTRIES: usize = 10;
+const MAX_TOKEN_LIFETIME_SECONDS: i64 = 2_592_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -449,6 +450,111 @@ fn origins_of(raw: &[String]) -> Result<Vec<WebOrigin>, IamError> {
     raw.iter().map(|origin| WebOrigin::parse(origin)).collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenLifetime(u32);
+
+impl TokenLifetime {
+    pub fn parse(seconds: i64) -> Result<Self, IamError> {
+        u32::try_from(seconds)
+            .ok()
+            .filter(|seconds| (1..=MAX_TOKEN_LIFETIME_SECONDS as u32).contains(seconds))
+            .map(Self)
+            .ok_or_else(|| IamError::rejected("a token lifetime is not valid"))
+    }
+
+    pub fn seconds(&self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct BackchannelLogoutUri(String);
+
+impl BackchannelLogoutUri {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let uri = RedirectUri::parse(raw)
+            .ok()
+            .filter(|uri| !uri.is_custom_scheme())
+            .ok_or_else(|| IamError::rejected("the backchannel logout URI is not valid"))?;
+
+        Ok(Self(uri.as_str().to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for BackchannelLogoutUri {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("BackchannelLogoutUri(<redacted>)")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting<T> {
+    Set(T),
+    Clear,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RedirectEntry {
+    pub value: RedirectUri,
+    pub enabled: bool,
+}
+
+impl fmt::Debug for RedirectEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RedirectEntry")
+            .field("value", &"<redacted>")
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRedirectEntry {
+    value: String,
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn lifetime_of(raw: Option<Option<i64>>) -> Result<Option<Setting<TokenLifetime>>, IamError> {
+    raw.map(|raw| match raw {
+        Some(seconds) => TokenLifetime::parse(seconds).map(Setting::Set),
+        None => Ok(Setting::Clear),
+    })
+    .transpose()
+}
+
+fn entries_of(raw: &[RawRedirectEntry]) -> Result<Vec<RedirectEntry>, IamError> {
+    if raw.len() > MAX_URI_ENTRIES {
+        return Err(IamError::rejected("there are too many redirect URIs"));
+    }
+    raw.iter()
+        .map(|entry| {
+            Ok(RedirectEntry {
+                value: RedirectUri::parse(&entry.value)?,
+                enabled: entry.enabled,
+            })
+        })
+        .collect()
+}
+
 fn create_application(
     name: &str,
     kind: ApplicationKind,
@@ -539,10 +645,24 @@ pub enum IamOperation {
         id: Uuid,
         name: Option<ApplicationName>,
         enabled: Option<bool>,
-        redirect_uris: Option<Vec<RedirectUri>>,
+        consent_required: Option<bool>,
+        require_pkce: Option<bool>,
+        direct_access_grants_enabled: Option<bool>,
+        oauth_device_code_grant_enabled: Option<bool>,
+        access_token_lifetime: Option<Setting<TokenLifetime>>,
+        refresh_token_lifetime: Option<Setting<TokenLifetime>>,
+        id_token_lifetime: Option<Setting<TokenLifetime>>,
+        temporary_token_lifetime: Option<Setting<TokenLifetime>>,
+        backchannel_logout_uri: Option<Setting<BackchannelLogoutUri>>,
+        backchannel_logout_session_required: Option<bool>,
+        redirect_uris: Option<Vec<RedirectEntry>>,
+        post_logout_redirect_uris: Option<Vec<RedirectEntry>>,
         web_origins: Option<Vec<WebOrigin>>,
     },
     ApplicationsDelete {
+        id: Uuid,
+    },
+    ApplicationsRevealSecret {
         id: Uuid,
     },
 }
@@ -618,12 +738,78 @@ enum RawOperation {
         #[serde(default)]
         enabled: Option<bool>,
         #[serde(default)]
-        redirect_uris: Option<Vec<String>>,
+        consent_required: Option<bool>,
+        #[serde(default)]
+        require_pkce: Option<bool>,
+        #[serde(default)]
+        direct_access_grants_enabled: Option<bool>,
+        #[serde(default)]
+        oauth_device_code_grant_enabled: Option<bool>,
+        #[serde(default, deserialize_with = "nullable")]
+        access_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        refresh_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        id_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        temporary_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        backchannel_logout_uri: Option<Option<String>>,
+        #[serde(default)]
+        backchannel_logout_session_required: Option<bool>,
+        #[serde(default)]
+        redirect_uris: Option<Vec<RawRedirectEntry>>,
+        #[serde(default)]
+        post_logout_redirect_uris: Option<Vec<RawRedirectEntry>>,
         #[serde(default)]
         web_origins: Option<Vec<String>>,
     },
     #[serde(rename = "applications.delete")]
     ApplicationsDelete { id: Uuid },
+    #[serde(rename = "applications.reveal_secret")]
+    ApplicationsRevealSecret { id: Uuid },
+}
+
+impl IamOperation {
+    fn changes_nothing(&self) -> bool {
+        match self {
+            Self::ApplicationsUpdate {
+                name,
+                enabled,
+                consent_required,
+                require_pkce,
+                direct_access_grants_enabled,
+                oauth_device_code_grant_enabled,
+                access_token_lifetime,
+                refresh_token_lifetime,
+                id_token_lifetime,
+                temporary_token_lifetime,
+                backchannel_logout_uri,
+                backchannel_logout_session_required,
+                redirect_uris,
+                post_logout_redirect_uris,
+                web_origins,
+                ..
+            } => {
+                name.is_none()
+                    && enabled.is_none()
+                    && consent_required.is_none()
+                    && require_pkce.is_none()
+                    && direct_access_grants_enabled.is_none()
+                    && oauth_device_code_grant_enabled.is_none()
+                    && access_token_lifetime.is_none()
+                    && refresh_token_lifetime.is_none()
+                    && id_token_lifetime.is_none()
+                    && temporary_token_lifetime.is_none()
+                    && backchannel_logout_uri.is_none()
+                    && backchannel_logout_session_required.is_none()
+                    && redirect_uris.is_none()
+                    && post_logout_redirect_uris.is_none()
+                    && web_origins.is_none()
+            }
+            _ => false,
+        }
+    }
 }
 
 fn first_page() -> u32 {
@@ -716,25 +902,53 @@ impl TryFrom<&str> for IamOperation {
                 id,
                 name,
                 enabled,
+                consent_required,
+                require_pkce,
+                direct_access_grants_enabled,
+                oauth_device_code_grant_enabled,
+                access_token_lifetime,
+                refresh_token_lifetime,
+                id_token_lifetime,
+                temporary_token_lifetime,
+                backchannel_logout_uri,
+                backchannel_logout_session_required,
                 redirect_uris,
+                post_logout_redirect_uris,
                 web_origins,
             } => {
-                if name.is_none()
-                    && enabled.is_none()
-                    && redirect_uris.is_none()
-                    && web_origins.is_none()
-                {
-                    return Err(IamError::rejected("the update changes nothing"));
-                }
-                Self::ApplicationsUpdate {
+                let update = Self::ApplicationsUpdate {
                     id,
                     name: name.as_deref().map(ApplicationName::parse).transpose()?,
                     enabled,
-                    redirect_uris: redirect_uris.as_deref().map(redirects_of).transpose()?,
+                    consent_required,
+                    require_pkce,
+                    direct_access_grants_enabled,
+                    oauth_device_code_grant_enabled,
+                    access_token_lifetime: lifetime_of(access_token_lifetime)?,
+                    refresh_token_lifetime: lifetime_of(refresh_token_lifetime)?,
+                    id_token_lifetime: lifetime_of(id_token_lifetime)?,
+                    temporary_token_lifetime: lifetime_of(temporary_token_lifetime)?,
+                    backchannel_logout_uri: backchannel_logout_uri
+                        .map(|uri| match uri {
+                            Some(uri) => BackchannelLogoutUri::parse(&uri).map(Setting::Set),
+                            None => Ok(Setting::Clear),
+                        })
+                        .transpose()?,
+                    backchannel_logout_session_required,
+                    redirect_uris: redirect_uris.as_deref().map(entries_of).transpose()?,
+                    post_logout_redirect_uris: post_logout_redirect_uris
+                        .as_deref()
+                        .map(entries_of)
+                        .transpose()?,
                     web_origins: web_origins.as_deref().map(origins_of).transpose()?,
+                };
+                if update.changes_nothing() {
+                    return Err(IamError::rejected("the update changes nothing"));
                 }
+                update
             }
             RawOperation::ApplicationsDelete { id } => Self::ApplicationsDelete { id },
+            RawOperation::ApplicationsRevealSecret { id } => Self::ApplicationsRevealSecret { id },
         })
     }
 }
@@ -1087,7 +1301,18 @@ mod tests {
                 id,
                 name: None,
                 enabled: Some(false),
+                consent_required: None,
+                require_pkce: None,
+                direct_access_grants_enabled: None,
+                oauth_device_code_grant_enabled: None,
+                access_token_lifetime: None,
+                refresh_token_lifetime: None,
+                id_token_lifetime: None,
+                temporary_token_lifetime: None,
+                backchannel_logout_uri: None,
+                backchannel_logout_session_required: None,
                 redirect_uris: Some(Vec::new()),
+                post_logout_redirect_uris: None,
                 web_origins: None,
             }
         );
@@ -1198,6 +1423,120 @@ mod tests {
         for secret in ["Payroll", "payroll"] {
             assert!(!shown.contains(secret), "{shown}");
         }
+    }
+
+    #[test]
+    fn spec_iam_application_detail_3_the_extended_update_parses_in_its_newtypes() {
+        let id = Uuid::parse_str(ID).unwrap();
+
+        assert_eq!(
+            app(json!({
+                "type": "applications.update",
+                "id": ID,
+                "consent_required": true,
+                "require_pkce": false,
+                "direct_access_grants_enabled": true,
+                "oauth_device_code_grant_enabled": false,
+                "access_token_lifetime": 300,
+                "refresh_token_lifetime": null,
+                "id_token_lifetime": 60,
+                "temporary_token_lifetime": 2592000,
+                "backchannel_logout_uri": "https://a.test/logout",
+                "backchannel_logout_session_required": true,
+                "redirect_uris": [{ "value": "https://a.test/cb", "enabled": false }],
+                "post_logout_redirect_uris": [{ "value": "https://a.test/bye", "enabled": true }],
+                "web_origins": ["https://a.test"]
+            }))
+            .unwrap(),
+            IamOperation::ApplicationsUpdate {
+                id,
+                name: None,
+                enabled: None,
+                consent_required: Some(true),
+                require_pkce: Some(false),
+                direct_access_grants_enabled: Some(true),
+                oauth_device_code_grant_enabled: Some(false),
+                access_token_lifetime: Some(Setting::Set(TokenLifetime::parse(300).unwrap())),
+                refresh_token_lifetime: Some(Setting::Clear),
+                id_token_lifetime: Some(Setting::Set(TokenLifetime::parse(60).unwrap())),
+                temporary_token_lifetime: Some(Setting::Set(
+                    TokenLifetime::parse(2_592_000).unwrap()
+                )),
+                backchannel_logout_uri: Some(Setting::Set(
+                    BackchannelLogoutUri::parse("https://a.test/logout").unwrap()
+                )),
+                backchannel_logout_session_required: Some(true),
+                redirect_uris: Some(vec![RedirectEntry {
+                    value: RedirectUri::parse("https://a.test/cb").unwrap(),
+                    enabled: false,
+                }]),
+                post_logout_redirect_uris: Some(vec![RedirectEntry {
+                    value: RedirectUri::parse("https://a.test/bye").unwrap(),
+                    enabled: true,
+                }]),
+                web_origins: Some(vec![WebOrigin::parse("https://a.test").unwrap()]),
+            }
+        );
+        assert!(matches!(
+            app(json!({ "type": "applications.update", "id": ID, "backchannel_logout_uri": null }))
+                .unwrap(),
+            IamOperation::ApplicationsUpdate {
+                backchannel_logout_uri: Some(Setting::Clear),
+                ..
+            }
+        ));
+        assert_eq!(
+            app(json!({ "type": "applications.reveal_secret", "id": ID })).unwrap(),
+            IamOperation::ApplicationsRevealSecret { id }
+        );
+    }
+
+    #[test]
+    fn spec_iam_application_detail_3_a_bad_extended_body_is_refused() {
+        let many: Vec<Value> = (0..=MAX_URI_ENTRIES)
+            .map(|i| json!({ "value": format!("https://a{i}.test/cb"), "enabled": true }))
+            .collect();
+        let update = |extra: Value| {
+            let mut body = json!({ "type": "applications.update", "id": ID });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            app(body)
+        };
+
+        for refused in [
+            update(json!({ "access_token_lifetime": 0 })),
+            update(json!({ "id_token_lifetime": 2592001 })),
+            update(json!({ "refresh_token_lifetime": -3 })),
+            update(json!({ "backchannel_logout_uri": "http://a.test/logout" })),
+            update(json!({ "backchannel_logout_uri": "com.acme:/logout" })),
+            update(json!({ "backchannel_logout_uri": "" })),
+            update(json!({ "redirect_uris": many })),
+            update(json!({ "post_logout_redirect_uris": many })),
+            update(json!({ "post_logout_redirect_uris": [{ "value": "nope", "enabled": true }] })),
+            update(json!({ "redirect_uris": ["https://a.test/cb"] })),
+            app(json!({ "type": "applications.reveal_secret" })),
+            app(json!({ "type": "applications.reveal_secret", "id": "../x" })),
+        ] {
+            assert!(
+                matches!(refused, Err(IamError::Rejected { .. })),
+                "{refused:?}"
+            );
+        }
+        assert!(update(json!({ "backchannel_logout_uri": "http://localhost:3000/x" })).is_ok());
+    }
+
+    #[test]
+    fn spec_iam_application_detail_9_an_update_body_never_reaches_a_log_line() {
+        let operation = app(json!({
+            "type": "applications.update",
+            "id": ID,
+            "backchannel_logout_uri": "https://payroll.acme.test/logout",
+            "post_logout_redirect_uris": [{ "value": "https://payroll.acme.test/bye", "enabled": true }]
+        }))
+        .unwrap();
+
+        assert!(!format!("{operation:?}").contains("payroll"));
     }
 
     #[test]
