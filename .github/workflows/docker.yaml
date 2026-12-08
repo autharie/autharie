@@ -313,8 +313,22 @@ jobs:
             --set dataplane.id=11111111-1111-1111-1111-111111111111 \
             --set controlPlane.url=http://control-plane:3333 \
             --set controlPlane.token=ci \
+            --set iggy.auth.password=ci-broker-password \
             > /tmp/rendered.yaml
           test -s /tmp/rendered.yaml
+
+      - name: reject the broker password the chart used to ship
+        run: |
+          for password in "" autharie; do
+            if helm template autharie charts/autharie-dataplane \
+              --set dataplane.id=11111111-1111-1111-1111-111111111111 \
+              --set controlPlane.url=http://control-plane:3333 \
+              --set controlPlane.token=ci \
+              --set "iggy.auth.password=${password}" >/dev/null 2>&1; then
+              echo "::error::the chart rendered with the broker password '${password}'"
+              exit 1
+            fi
+          done
 
       - name: reject an install that cannot work
         run: |
