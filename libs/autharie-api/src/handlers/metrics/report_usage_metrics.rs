@@ -1,8 +1,12 @@
+use autharie_auth::Identity;
 use autharie_core::{
     deployments::DeploymentId,
     metrics::{MetricKind, commands::RecordMetricBucketCommand, ports::MetricsService},
 };
-use axum::{Json, extract::State};
+use axum::{
+    Json,
+    extract::{Extension, State},
+};
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -59,6 +63,8 @@ pub struct ReportUsageMetricsResponse {
         (status = 200, description = "Buckets recorded", body = ReportUsageMetricsResponse),
         (status = 400, description = "An unknown metric name", body = ApiError),
         (status = 401, description = "Unauthorized", body = ApiError),
+        (status = 403, description = "The caller is not the data plane hosting this deployment", body = ApiError),
+        (status = 404, description = "Deployment not found", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)
     ),
     security(("bearer_auth" = []))
@@ -66,6 +72,7 @@ pub struct ReportUsageMetricsResponse {
 pub async fn report_usage_metrics_handler(
     ReportUsageMetricsRoute { deployment_id }: ReportUsageMetricsRoute,
     State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
     Json(request): Json<ReportUsageMetricsRequest>,
 ) -> Result<Response<ReportUsageMetricsResponse>, ApiError> {
     let commands = request
@@ -84,7 +91,10 @@ pub async fn report_usage_metrics_handler(
 
     let mut recorded = 0usize;
     for command in commands {
-        state.service.record_bucket(command).await?;
+        state
+            .service
+            .record_bucket(identity.clone(), command)
+            .await?;
         recorded += 1;
     }
 
@@ -96,7 +106,7 @@ pub async fn report_usage_metrics_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_helpers::app_state;
+    use crate::test_helpers::{app_state, user_identity};
     use uuid::Uuid;
 
     /// A batch is checked in full before anything is written: this must fail
@@ -111,6 +121,7 @@ mod tests {
                 deployment_id: DeploymentId(Uuid::new_v4()),
             },
             State(state),
+            Extension(user_identity("user-123")),
             Json(ReportUsageMetricsRequest {
                 points: vec![
                     ReportedMetricPoint {
