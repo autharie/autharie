@@ -17,6 +17,19 @@ pub struct ApplicationSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RedirectUriEntry {
+    pub id: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebOriginEntry {
+    pub id: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApplicationDetail {
     #[serde(flatten)]
     pub summary: ApplicationSummary,
@@ -24,13 +37,21 @@ pub struct ApplicationDetail {
     pub require_pkce: bool,
     pub token_exchange_enabled: bool,
     pub consent_required: bool,
-    pub redirect_uris: Vec<String>,
+    pub oauth_device_code_grant_enabled: bool,
+    pub redirect_uris: Vec<RedirectUriEntry>,
+    pub post_logout_redirect_uris: Vec<RedirectUriEntry>,
+    pub web_origins: Vec<WebOriginEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_token_lifetime: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token_lifetime: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_token_lifetime: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temporary_token_lifetime: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backchannel_logout_uri: Option<String>,
+    pub backchannel_logout_session_required: bool,
     pub updated_at: String,
 }
 
@@ -220,6 +241,20 @@ pub struct ApplicationRef {
     pub id: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct SecretRevealed {
+    pub client_secret: String,
+}
+
+impl fmt::Debug for SecretRevealed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecretRevealed")
+            .field("client_secret", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionsRevoked {
     pub id: String,
@@ -242,6 +277,7 @@ pub enum IamResult {
     SessionsRevoked(SessionsRevoked),
     ApplicationCreated(ApplicationCreated),
     ApplicationRef(ApplicationRef),
+    SecretRevealed(SecretRevealed),
 }
 
 impl IamResult {
@@ -276,10 +312,27 @@ pub(crate) mod fixtures {
             require_pkce: true,
             token_exchange_enabled: false,
             consent_required: false,
-            redirect_uris: vec!["https://app.example.com/callback".to_string()],
+            oauth_device_code_grant_enabled: false,
+            redirect_uris: vec![RedirectUriEntry {
+                id: "r1".to_string(),
+                value: "https://app.example.com/callback".to_string(),
+                enabled: true,
+            }],
+            post_logout_redirect_uris: vec![RedirectUriEntry {
+                id: "p1".to_string(),
+                value: "https://app.example.com/bye".to_string(),
+                enabled: false,
+            }],
+            web_origins: vec![WebOriginEntry {
+                id: "w1".to_string(),
+                value: "https://app.example.com".to_string(),
+            }],
             access_token_lifetime: Some(300),
             refresh_token_lifetime: None,
             id_token_lifetime: None,
+            temporary_token_lifetime: None,
+            backchannel_logout_uri: None,
+            backchannel_logout_session_required: false,
             updated_at: "2026-10-24T10:00:00Z".to_string(),
         }
     }
@@ -346,6 +399,7 @@ mod tests {
             keys(&value),
             [
                 "access_token_lifetime",
+                "backchannel_logout_session_required",
                 "client_id",
                 "client_type",
                 "consent_required",
@@ -354,6 +408,8 @@ mod tests {
                 "enabled",
                 "id",
                 "name",
+                "oauth_device_code_grant_enabled",
+                "post_logout_redirect_uris",
                 "protocol",
                 "public_client",
                 "redirect_uris",
@@ -362,12 +418,54 @@ mod tests {
                 "service_account_enabled",
                 "token_exchange_enabled",
                 "updated_at",
+                "web_origins",
             ]
         );
         assert_eq!(
             value["redirect_uris"],
-            json!(["https://app.example.com/callback"])
+            json!([{ "id": "r1", "value": "https://app.example.com/callback", "enabled": true }])
         );
+        assert_eq!(
+            value["post_logout_redirect_uris"],
+            json!([{ "id": "p1", "value": "https://app.example.com/bye", "enabled": false }])
+        );
+        assert_eq!(
+            value["web_origins"],
+            json!([{ "id": "w1", "value": "https://app.example.com" }])
+        );
+    }
+
+    #[test]
+    fn spec_iam_application_detail_4_set_lifetimes_and_logout_uri_are_present_when_set() {
+        let mut full = detail("1");
+        full.temporary_token_lifetime = Some(120);
+        full.backchannel_logout_uri = Some("https://app.example.com/logout".to_string());
+        full.backchannel_logout_session_required = true;
+
+        let value = serde_json::to_value(full).unwrap();
+
+        assert_eq!(value["temporary_token_lifetime"], json!(120));
+        assert_eq!(
+            value["backchannel_logout_uri"],
+            json!("https://app.example.com/logout")
+        );
+        assert_eq!(value["backchannel_logout_session_required"], json!(true));
+        assert_eq!(value["oauth_device_code_grant_enabled"], json!(false));
+    }
+
+    #[test]
+    fn spec_iam_application_detail_9_a_revealed_secret_is_sealed_and_never_printed() {
+        let result = IamResult::SecretRevealed(SecretRevealed {
+            client_secret: "client-secret-do-not-print".to_string(),
+        });
+
+        assert_eq!(
+            sealed(&result),
+            json!({ "client_secret": "client-secret-do-not-print" })
+        );
+        let shown = format!("{result:?} {:#?}", result.clone());
+        assert!(!shown.contains("client-secret-do-not-print"), "{shown}");
+        assert!(shown.contains("SecretRevealed"));
     }
 
     #[test]

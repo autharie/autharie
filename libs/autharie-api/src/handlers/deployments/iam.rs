@@ -5,7 +5,7 @@ use autharie_core::{
     iam::{
         Envelope, IamOperation,
         entities::{IamFetch, IamInput},
-        operation::ApplicationKind,
+        operation::{ApplicationKind, ApplicationUpdateInput, RedirectEntryInput},
         ports::IamService,
     },
     organisation::OrganisationId,
@@ -15,7 +15,7 @@ use axum::{
     extract::{State, rejection::JsonRejection},
 };
 use axum_extra::routing::TypedPath;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -56,6 +56,28 @@ impl From<ApplicationKindBody> for ApplicationKind {
             ApplicationKindBody::M2m => Self::M2m,
         }
     }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RedirectEntryBody {
+    #[schema(max_length = 2048, example = "https://portal.acme.test/callback")]
+    pub value: String,
+    #[serde(default = "enabled_by_default")]
+    #[schema(default = true)]
+    pub enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -133,13 +155,37 @@ pub enum IamOperationBody {
         #[schema(min_length = 1, max_length = 100)]
         name: Option<String>,
         enabled: Option<bool>,
+        consent_required: Option<bool>,
+        require_pkce: Option<bool>,
+        direct_access_grants_enabled: Option<bool>,
+        oauth_device_code_grant_enabled: Option<bool>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<i64>, minimum = 1, maximum = 2592000, nullable)]
+        access_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<i64>, minimum = 1, maximum = 2592000, nullable)]
+        refresh_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<i64>, minimum = 1, maximum = 2592000, nullable)]
+        id_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<i64>, minimum = 1, maximum = 2592000, nullable)]
+        temporary_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<String>, max_length = 2048, nullable)]
+        backchannel_logout_uri: Option<Option<String>>,
+        backchannel_logout_session_required: Option<bool>,
         #[schema(max_items = 10)]
-        redirect_uris: Option<Vec<String>>,
+        redirect_uris: Option<Vec<RedirectEntryBody>>,
+        #[schema(max_items = 10)]
+        post_logout_redirect_uris: Option<Vec<RedirectEntryBody>>,
         #[schema(max_items = 10)]
         web_origins: Option<Vec<String>>,
     },
     #[serde(rename = "applications.delete")]
     ApplicationsDelete { id: Uuid },
+    #[serde(rename = "applications.reveal_secret")]
+    ApplicationsRevealSecret { id: Uuid },
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -192,6 +238,18 @@ fn bad_request(error: autharie_core::iam::IamError) -> ApiError {
 
 fn strs(values: Option<&[String]>) -> Option<Vec<&str>> {
     values.map(|values| values.iter().map(String::as_str).collect())
+}
+
+fn entries(values: Option<&[RedirectEntryBody]>) -> Option<Vec<RedirectEntryInput<'_>>> {
+    values.map(|values| {
+        values
+            .iter()
+            .map(|entry| RedirectEntryInput {
+                value: entry.value.as_str(),
+                enabled: entry.enabled,
+            })
+            .collect()
+    })
 }
 
 fn new_client_id_suffix() -> String {
@@ -249,21 +307,51 @@ fn operation_from(body: IamOperationBody) -> Result<IamOperation, ApiError> {
             id,
             name,
             enabled,
+            consent_required,
+            require_pkce,
+            direct_access_grants_enabled,
+            oauth_device_code_grant_enabled,
+            access_token_lifetime,
+            refresh_token_lifetime,
+            id_token_lifetime,
+            temporary_token_lifetime,
+            backchannel_logout_uri,
+            backchannel_logout_session_required,
             redirect_uris,
+            post_logout_redirect_uris,
             web_origins,
         } => {
-            let redirect_uris = strs(redirect_uris.as_deref());
+            let redirect_uris = entries(redirect_uris.as_deref());
+            let post_logout_redirect_uris = entries(post_logout_redirect_uris.as_deref());
             let web_origins = strs(web_origins.as_deref());
             IamOperation::applications_update(
                 id,
-                name.as_deref(),
-                enabled,
-                redirect_uris.as_deref(),
-                web_origins.as_deref(),
+                ApplicationUpdateInput {
+                    name: name.as_deref(),
+                    enabled,
+                    consent_required,
+                    require_pkce,
+                    direct_access_grants_enabled,
+                    oauth_device_code_grant_enabled,
+                    access_token_lifetime,
+                    refresh_token_lifetime,
+                    id_token_lifetime,
+                    temporary_token_lifetime,
+                    backchannel_logout_uri: backchannel_logout_uri
+                        .as_ref()
+                        .map(|uri| uri.as_deref()),
+                    backchannel_logout_session_required,
+                    redirect_uris: redirect_uris.as_deref(),
+                    post_logout_redirect_uris: post_logout_redirect_uris.as_deref(),
+                    web_origins: web_origins.as_deref(),
+                },
             )
             .map_err(bad_request)
         }
         IamOperationBody::ApplicationsDelete { id } => Ok(IamOperation::ApplicationsDelete { id }),
+        IamOperationBody::ApplicationsRevealSecret { id } => {
+            Ok(IamOperation::ApplicationsRevealSecret { id })
+        }
         IamOperationBody::ApplicationsList {
             page,
             limit,
@@ -299,7 +387,7 @@ fn input_from(body: IamRequestBody) -> Result<IamInput, ApiError> {
     path = "/{organisation_id}/deployments/{deployment_id}/iam/requests",
     summary = "ask the data plane for one operation on one realm",
     tag = "iam",
-    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`, `users.list`, `users.get`, `users.create`, `users.set_enabled`, `users.reset_password`, `users.unlock`, `users.revoke_sessions`, `users.delete`, `applications.create`, `applications.update`, `applications.delete`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. The `users.*` operations work in any realm. `users.list` takes `page`, `limit` (1 to 50, default 25) and `search` like `applications.list` and answers `{ items, next_page? }`; `users.get` takes an `id` and answers the user with `required_actions` and `sessions`; `users.create` takes an `email` and optional `firstname` and `lastname` and answers `{ id, username, temporary_password }`; `users.set_enabled` takes an `id` and `enabled` and answers `{ id }`; `users.reset_password` takes an `id` and answers `{ id, temporary_password }`; `users.unlock` and `users.delete` take an `id` and answer `{ id }`; `users.revoke_sessions` takes an `id` and answers `{ id, revoked }`. The `applications.create`, `applications.update` and `applications.delete` operations work in any realm. `applications.create` takes a `name` (1 to 100 characters), a `kind` (`spa`, `native`, `web` or `m2m`), an optional `client_id` (`[a-z0-9][a-z0-9_-]{0,62}`; when absent it is derived from the name plus six random hex characters, so the operation always carries one), `redirect_uris` (at most 10, absolute, no fragment, `https` or `http` on localhost or loopback, a custom scheme for `native` only; optional for `spa`, `native` and `web`, an application with none cannot sign anyone in until some are added with `applications.update`; refused when non-empty for `m2m`) and `web_origins` (at most 10, `scheme://host[:port]`, refused for `m2m`), and answers `{ id, client_id, client_secret? }`, the secret only for `web` and `m2m` applications, shown once. `applications.update` takes an `id` and at least one of `name`, `enabled`, `redirect_uris` and `web_origins` (a list replaces the whole set; the kind and the client id never change) and answers `{ id }`. `applications.delete` takes an `id` and answers `{ id }`; an application managed by Autharie cannot be deleted. Reads (`applications.list`, `applications.get`, `users.list`, `users.get`) require VIEW_INSTANCES; the other operations require MANAGE_INSTANCES.",
+    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`, `users.list`, `users.get`, `users.create`, `users.set_enabled`, `users.reset_password`, `users.unlock`, `users.revoke_sessions`, `users.delete`, `applications.create`, `applications.update`, `applications.delete`, `applications.reveal_secret`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. The `users.*` operations work in any realm. `users.list` takes `page`, `limit` (1 to 50, default 25) and `search` like `applications.list` and answers `{ items, next_page? }`; `users.get` takes an `id` and answers the user with `required_actions` and `sessions`; `users.create` takes an `email` and optional `firstname` and `lastname` and answers `{ id, username, temporary_password }`; `users.set_enabled` takes an `id` and `enabled` and answers `{ id }`; `users.reset_password` takes an `id` and answers `{ id, temporary_password }`; `users.unlock` and `users.delete` take an `id` and answer `{ id }`; `users.revoke_sessions` takes an `id` and answers `{ id, revoked }`. The `applications.create`, `applications.update` and `applications.delete` operations work in any realm. `applications.create` takes a `name` (1 to 100 characters), a `kind` (`spa`, `native`, `web` or `m2m`), an optional `client_id` (`[a-z0-9][a-z0-9_-]{0,62}`; when absent it is derived from the name plus six random hex characters, so the operation always carries one), `redirect_uris` (at most 10, absolute, no fragment, `https` or `http` on localhost or loopback, a custom scheme for `native` only; optional for `spa`, `native` and `web`, an application with none cannot sign anyone in until some are added with `applications.update`; refused when non-empty for `m2m`) and `web_origins` (at most 10, `scheme://host[:port]`, refused for `m2m`), and answers `{ id, client_id, client_secret? }`, the secret only for `web` and `m2m` applications, shown once. `applications.update` takes an `id` and at least one of `name`, `enabled`, `consent_required`, `require_pkce`, `direct_access_grants_enabled`, `oauth_device_code_grant_enabled`, `access_token_lifetime`, `refresh_token_lifetime`, `id_token_lifetime`, `temporary_token_lifetime` (integer seconds from 1 to 2592000, or `null` to go back to the realm default), `backchannel_logout_uri` (an absolute `https` URI, or `http` on localhost or loopback, at most 2048 characters, or `null` to clear), `backchannel_logout_session_required`, `redirect_uris` and `post_logout_redirect_uris` (at most 10 `{ value, enabled? }` entries, `enabled` defaults to true) and `web_origins` (at most 10 strings); a list replaces the whole set; the kind and the client id never change; it answers `{ id }`. `applications.delete` takes an `id` and answers `{ id }`; an application managed by Autharie cannot be deleted. `applications.reveal_secret` takes an `id` and answers `{ client_secret }`, sealed; a public application has no secret and the request fails. Reads (`applications.list`, `applications.get`, `users.list`, `users.get`) require VIEW_INSTANCES; the other operations, `applications.reveal_secret` included, require MANAGE_INSTANCES.",
     params(IamRequestsRoute),
     request_body = IamRequestBody,
     responses(
@@ -736,7 +824,15 @@ mod tests {
             })))
             .expect("accepted")
             .operation,
-            IamOperation::applications_update(id, None, Some(false), Some(&[]), None).unwrap()
+            IamOperation::applications_update(
+                id,
+                ApplicationUpdateInput {
+                    enabled: Some(false),
+                    redirect_uris: Some(&[]),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
         );
         assert_eq!(
             read(body(json!({ "type": "applications.delete", "id": id })))
@@ -810,7 +906,7 @@ mod tests {
             json!({ "type": "applications.create", "name": "A", "kind": "web", "redirect_uris": (0..11).map(|i| format!("https://a{i}.test/cb")).collect::<Vec<_>>() }),
             json!({ "type": "applications.update", "id": id }),
             json!({ "type": "applications.update", "id": id, "name": "" }),
-            json!({ "type": "applications.update", "id": id, "redirect_uris": ["nope"] }),
+            json!({ "type": "applications.update", "id": id, "redirect_uris": [{ "value": "nope" }] }),
             json!({ "type": "applications.update", "id": id, "web_origins": ["https://p.test/x"] }),
         ] {
             assert_eq!(
@@ -835,5 +931,144 @@ mod tests {
             })))
             .is_ok()
         );
+    }
+    #[test]
+    fn spec_iam_application_detail_1_each_new_update_field_is_accepted() {
+        let id = Uuid::new_v4();
+
+        let read_update = |extra: Value| {
+            let mut operation = json!({ "type": "applications.update", "id": id });
+            for (key, value) in extra.as_object().unwrap() {
+                operation[key] = value.clone();
+            }
+            read(body(operation)).map(|input| input.operation)
+        };
+
+        assert_eq!(
+            read_update(json!({
+                "consent_required": true,
+                "require_pkce": false,
+                "direct_access_grants_enabled": true,
+                "oauth_device_code_grant_enabled": true,
+                "access_token_lifetime": 300,
+                "refresh_token_lifetime": null,
+                "id_token_lifetime": 1,
+                "temporary_token_lifetime": 2592000,
+                "backchannel_logout_uri": "https://p.test/logout",
+                "backchannel_logout_session_required": true,
+                "redirect_uris": [
+                    { "value": "https://p.test/cb" },
+                    { "value": "https://p.test/cb2", "enabled": false }
+                ],
+                "post_logout_redirect_uris": [{ "value": "https://p.test/bye", "enabled": true }],
+                "web_origins": ["https://p.test"]
+            }))
+            .expect("accepted"),
+            IamOperation::applications_update(
+                id,
+                ApplicationUpdateInput {
+                    consent_required: Some(true),
+                    require_pkce: Some(false),
+                    direct_access_grants_enabled: Some(true),
+                    oauth_device_code_grant_enabled: Some(true),
+                    access_token_lifetime: Some(Some(300)),
+                    refresh_token_lifetime: Some(None),
+                    id_token_lifetime: Some(Some(1)),
+                    temporary_token_lifetime: Some(Some(2_592_000)),
+                    backchannel_logout_uri: Some(Some("https://p.test/logout")),
+                    backchannel_logout_session_required: Some(true),
+                    redirect_uris: Some(&[
+                        RedirectEntryInput {
+                            value: "https://p.test/cb",
+                            enabled: true
+                        },
+                        RedirectEntryInput {
+                            value: "https://p.test/cb2",
+                            enabled: false
+                        },
+                    ]),
+                    post_logout_redirect_uris: Some(&[RedirectEntryInput {
+                        value: "https://p.test/bye",
+                        enabled: true
+                    }]),
+                    web_origins: Some(&["https://p.test"]),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            read_update(json!({ "backchannel_logout_uri": null })).expect("accepted"),
+            IamOperation::applications_update(
+                id,
+                ApplicationUpdateInput {
+                    backchannel_logout_uri: Some(None),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn spec_iam_application_detail_1_a_bad_update_is_a_400_and_an_unknown_field_is_not_read() {
+        let id = Uuid::new_v4();
+        let eleven: Vec<Value> = (0..11)
+            .map(|i| json!({ "value": format!("https://a{i}.test/cb") }))
+            .collect();
+        for operation in [
+            json!({ "type": "applications.update", "id": id }),
+            json!({ "type": "applications.update", "id": id, "access_token_lifetime": 0 }),
+            json!({ "type": "applications.update", "id": id, "id_token_lifetime": 2592001 }),
+            json!({ "type": "applications.update", "id": id, "refresh_token_lifetime": -5 }),
+            json!({ "type": "applications.update", "id": id, "backchannel_logout_uri": "http://p.test/x" }),
+            json!({ "type": "applications.update", "id": id, "backchannel_logout_uri": "/relative" }),
+            json!({ "type": "applications.update", "id": id, "redirect_uris": eleven }),
+            json!({ "type": "applications.update", "id": id, "post_logout_redirect_uris": eleven }),
+            json!({ "type": "applications.update", "id": id, "post_logout_redirect_uris": [{ "value": "nope" }] }),
+            json!({ "type": "applications.update", "id": id, "web_origins": (0..11).map(|i| format!("https://a{i}.test")).collect::<Vec<_>>() }),
+        ] {
+            assert_eq!(
+                status_of(read(body(operation.clone())).expect_err("refused")),
+                StatusCode::BAD_REQUEST,
+                "{operation}"
+            );
+        }
+        for operation in [
+            json!({ "type": "applications.update", "id": id, "scopes": [] }),
+            json!({ "type": "applications.update", "id": id, "access_token_lifetime": "300" }),
+            json!({ "type": "applications.update", "id": id, "redirect_uris": ["https://p.test/cb"] }),
+            json!({ "type": "applications.update", "id": id, "redirect_uris": [{ "value": "https://p.test/cb", "extra": 1 }] }),
+            json!({ "type": "applications.update", "id": id, "redirect_uris": [{ "enabled": true }] }),
+        ] {
+            assert!(
+                serde_json::from_value::<IamRequestBody>(body(operation.clone())).is_err(),
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_iam_application_detail_2_reveal_secret_takes_a_uuid_and_nothing_else() {
+        let id = Uuid::new_v4();
+
+        assert_eq!(
+            read(body(
+                json!({ "type": "applications.reveal_secret", "id": id })
+            ))
+            .expect("accepted")
+            .operation,
+            IamOperation::ApplicationsRevealSecret { id }
+        );
+        for operation in [
+            json!({ "type": "applications.reveal_secret" }),
+            json!({ "type": "applications.reveal_secret", "id": "not-a-uuid" }),
+            json!({ "type": "applications.reveal_secret", "id": id, "force": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<IamRequestBody>(body(operation.clone())).is_err(),
+                "{operation}"
+            );
+        }
     }
 }
