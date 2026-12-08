@@ -9,7 +9,7 @@ use crate::{
         member::Member,
         ports::{MemberPolicy, MemberService, OrganisationRepository},
     },
-    role::{RoleId, ports::RoleRepository},
+    role::{RoleId, granted_by, ports::RoleRepository},
     user::UserId,
 };
 
@@ -105,13 +105,13 @@ where
         roles: Vec<RoleId>,
     ) -> Result<Member, CoreError> {
         self.policy
-            .can_manage_members(identity, organisation_id)
+            .can_manage_members(identity.clone(), organisation_id)
             .await?;
 
         // Read first, so granting roles to somebody who is not in the
         // organisation fails as a missing member rather than as a write that
         // matched no rows.
-        self.read(organisation_id, user_id).await?;
+        let member = self.read(organisation_id, user_id).await?;
 
         // Every role has to be one of this organisation's. Granting one from
         // somewhere else would be the by-name matching this chantier removed,
@@ -130,6 +130,15 @@ where
                 });
             }
         }
+
+        let wanted = granted_by(known.iter().filter(|known| roles.contains(&known.id)));
+        self.policy
+            .can_grant(
+                identity,
+                organisation_id,
+                wanted.difference(granted_by(&member.roles)),
+            )
+            .await?;
 
         self.organisation_repository
             .set_member_roles(&organisation_id, &user_id, &roles)
@@ -180,6 +189,7 @@ mod tests {
         },
         role::Role,
     };
+    use autharie_permission::Permissions;
     use chrono::Utc;
     use uuid::Uuid;
 
@@ -210,6 +220,57 @@ mod tests {
         ) -> Result<(), CoreError> {
             Ok(())
         }
+        async fn can_grant(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+            _: Permissions,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+    }
+
+    struct Holding(Permissions);
+
+    impl MemberPolicy for Holding {
+        async fn can_view_members(&self, _: Identity, _: OrganisationId) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn can_manage_members(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn can_remove_members(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn can_grant(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+            granted: Permissions,
+        ) -> Result<(), CoreError> {
+            if self.0.can(granted) {
+                Ok(())
+            } else {
+                Err(CoreError::PermissionDenied {
+                    reason: "not held".to_string(),
+                })
+            }
+        }
+    }
+
+    fn granting(id: Uuid, permissions: Permissions) -> Role {
+        Role {
+            permissions: permissions.bits(),
+            ..role(id, ORGANISATION)
+        }
     }
 
     struct Refused;
@@ -233,6 +294,16 @@ mod tests {
             &self,
             _: Identity,
             _: OrganisationId,
+        ) -> Result<(), CoreError> {
+            Err(CoreError::PermissionDenied {
+                reason: "no".to_string(),
+            })
+        }
+        async fn can_grant(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+            _: Permissions,
         ) -> Result<(), CoreError> {
             Err(CoreError::PermissionDenied {
                 reason: "no".to_string(),
@@ -561,6 +632,59 @@ mod tests {
             .expect("granted");
 
         assert_eq!(organisations.granted(), vec![RoleId(MINE)]);
+    }
+
+    #[tokio::test]
+    async fn a_role_granting_more_than_the_caller_holds_cannot_be_granted() {
+        let organisations = StubOrganisations::holding(vec![member(MEMBER)]);
+        let service = MemberServiceImpl::new(
+            organisations.clone(),
+            StubRoles(vec![granting(MINE, Permissions::ADMINISTRATOR)]),
+            Holding(Permissions::MANAGE_MEMBERS),
+        );
+
+        let error = service
+            .set_member_roles(
+                caller(),
+                OrganisationId(ORGANISATION),
+                UserId(MEMBER),
+                vec![RoleId(MINE)],
+            )
+            .await
+            .expect_err("the caller is not an administrator");
+
+        assert!(matches!(error, CoreError::PermissionDenied { .. }));
+        assert!(organisations.granted().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_role_the_member_already_holds_can_be_kept_by_a_caller_holding_less() {
+        let already = granting(MINE, Permissions::ADMINISTRATOR);
+        let added = granting(SOMEBODY_ELSES, Permissions::VIEW_MEMBERS);
+        let organisations = StubOrganisations::holding(vec![Member {
+            roles: vec![already.clone()],
+            ..member(MEMBER)
+        }]);
+        let service = MemberServiceImpl::new(
+            organisations.clone(),
+            StubRoles(vec![already, added]),
+            Holding(Permissions::MANAGE_MEMBERS | Permissions::VIEW_MEMBERS),
+        );
+
+        service
+            .set_member_roles(
+                caller(),
+                OrganisationId(ORGANISATION),
+                UserId(MEMBER),
+                vec![RoleId(MINE), RoleId(SOMEBODY_ELSES)],
+            )
+            .await
+            .expect("only what the caller holds was added");
+
+        assert_eq!(
+            organisations.granted(),
+            vec![RoleId(MINE), RoleId(SOMEBODY_ELSES)]
+        );
     }
 
     /// Clearing the list is a state somebody chose: in the organisation,

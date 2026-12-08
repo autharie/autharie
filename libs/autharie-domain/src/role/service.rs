@@ -9,6 +9,7 @@ use crate::{
     role::{
         Role, RoleId,
         commands::{CreateRoleCommand, UpdateRoleCommand},
+        declared_permissions,
         ports::{RolePolicy, RoleRepository, RoleService},
     },
 };
@@ -51,9 +52,14 @@ where
         ))?;
         require_permission!(
             self.role_policy
-                .can_manage_roles(identity, organisation_id)
+                .can_manage_roles(identity.clone(), organisation_id)
                 .await
         );
+
+        let granted = declared_permissions(command.permissions)?;
+        self.role_policy
+            .can_grant(identity, organisation_id, granted)
+            .await?;
 
         let role = Role {
             id: RoleId(Uuid::new_v4()),
@@ -127,7 +133,7 @@ where
     ) -> Result<Role, CoreError> {
         require_permission!(
             self.role_policy
-                .can_manage_roles(identity, organisation_id)
+                .can_manage_roles(identity.clone(), organisation_id)
                 .await
         );
 
@@ -151,6 +157,11 @@ where
             role.name = name;
         }
         if let Some(permissions) = command.permissions {
+            let added = declared_permissions(permissions)?.difference(role.grants());
+            self.role_policy
+                .can_grant(identity, organisation_id, added)
+                .await?;
+
             role.permissions = permissions;
         }
         if let Some(organisation_id) = command.organisation_id {
@@ -169,6 +180,7 @@ where
 mod tests {
     use super::*;
     use crate::role::ports::{MockRolePolicy, MockRoleRepository};
+    use autharie_permission::Permissions;
 
     fn sample_role(role_id: RoleId, organisation_id: Option<OrganisationId>) -> Role {
         Role {
@@ -193,6 +205,108 @@ mod tests {
         })
     }
 
+    fn managing_roles_and_holding(held: Permissions) -> MockRolePolicy {
+        let mut policy = MockRolePolicy::new();
+        policy
+            .expect_can_manage_roles()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        policy.expect_can_grant().returning(move |_, _, granted| {
+            let allowed = held.can(granted);
+            Box::pin(async move {
+                if allowed {
+                    Ok(())
+                } else {
+                    Err(CoreError::PermissionDenied {
+                        reason: "not held".to_string(),
+                    })
+                }
+            })
+        });
+        policy
+    }
+
+    fn holding_role(role: Role) -> MockRoleRepository {
+        let mut repository = MockRoleRepository::new();
+        repository.expect_get_by_id().returning(move |_| {
+            let role = role.clone();
+            Box::pin(async move { Ok(Some(role)) })
+        });
+        repository
+    }
+
+    #[tokio::test]
+    async fn a_role_granting_more_than_its_author_holds_is_not_created() {
+        let service = RoleServiceImpl::new(
+            MockRoleRepository::new(),
+            managing_roles_and_holding(Permissions::MANAGE_ROLES),
+        );
+        let command =
+            CreateRoleCommand::new("everything".to_string(), Permissions::ADMINISTRATOR.bits())
+                .with_organisation_id(OrganisationId(Uuid::new_v4()));
+
+        let refused = service.create_role(identity(), command).await;
+
+        assert!(matches!(refused, Err(CoreError::PermissionDenied { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_role_naming_an_undeclared_bit_is_not_created() {
+        let service = RoleServiceImpl::new(
+            MockRoleRepository::new(),
+            managing_roles_and_holding(Permissions::ADMINISTRATOR),
+        );
+        let command = CreateRoleCommand::new("future".to_string(), 1 << 40)
+            .with_organisation_id(OrganisationId(Uuid::new_v4()));
+
+        let refused = service.create_role(identity(), command).await;
+
+        assert!(matches!(refused, Err(CoreError::UnknownPermissions { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_role_is_not_raised_above_what_its_editor_holds() {
+        let organisation_id = OrganisationId(Uuid::new_v4());
+        let role_id = RoleId(Uuid::new_v4());
+        let held = Permissions::MANAGE_ROLES | Permissions::VIEW_ROLES;
+        let mut existing = sample_role(role_id, Some(organisation_id));
+        existing.permissions = held.bits();
+        let service =
+            RoleServiceImpl::new(holding_role(existing), managing_roles_and_holding(held));
+        let command =
+            UpdateRoleCommand::new().with_permissions((held | Permissions::ADMINISTRATOR).bits());
+
+        let refused = service
+            .update_role(identity(), organisation_id, role_id, command)
+            .await;
+
+        assert!(matches!(refused, Err(CoreError::PermissionDenied { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_role_holding_more_than_its_editor_can_still_be_lowered() {
+        let organisation_id = OrganisationId(Uuid::new_v4());
+        let role_id = RoleId(Uuid::new_v4());
+        let mut existing = sample_role(role_id, Some(organisation_id));
+        existing.permissions = (Permissions::ADMINISTRATOR | Permissions::VIEW_ROLES).bits();
+        let mut repository = holding_role(existing);
+        repository
+            .expect_update()
+            .times(1)
+            .withf(|role| role.permissions == Permissions::VIEW_ROLES.bits())
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let service = RoleServiceImpl::new(
+            repository,
+            managing_roles_and_holding(Permissions::MANAGE_ROLES),
+        );
+        let command = UpdateRoleCommand::new().with_permissions(Permissions::VIEW_ROLES.bits());
+
+        let lowered = service
+            .update_role(identity(), organisation_id, role_id, command)
+            .await;
+
+        assert!(lowered.is_ok());
+    }
+
     #[tokio::test]
     async fn create_role_persists_role() {
         let mut mock_repo = MockRoleRepository::new();
@@ -203,6 +317,10 @@ mod tests {
             .expect_can_manage_roles()
             .times(1)
             .returning(|_, _| Box::pin(async { Ok(()) }));
+        mock_policy
+            .expect_can_grant()
+            .times(1)
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
 
         mock_repo
             .expect_insert()
@@ -252,6 +370,11 @@ mod tests {
             .expect_can_manage_roles()
             .times(1)
             .returning(|_, _| Box::pin(async { Ok(()) }));
+        mock_policy
+            .expect_can_grant()
+            .times(1)
+            .withf(|_, _, added| added.is_empty())
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
 
         mock_repo.expect_get_by_id().times(1).returning(move |_| {
             let role = existing_role.clone();

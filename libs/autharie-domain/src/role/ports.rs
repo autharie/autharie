@@ -88,6 +88,13 @@ pub trait RolePolicy: Send + Sync {
         identity: Identity,
         organisation_id: OrganisationId,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn can_grant(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        granted: Permissions,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]
