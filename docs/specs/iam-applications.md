@@ -35,7 +35,8 @@ Kind to FerrisKey client:
 
 | kind | `client_type` | `public_client` | `service_account_enabled` | `require_pkce` | `direct_access_grants_enabled` |
 |---|---|---|---|---|---|
-| `spa`, `native` | `public` | true | false | true | false |
+| `spa` | `public` | true | false | true | false |
+| `native` | `public` | false | false | true | false |
 | `web` | `confidential` | false | false | false | false |
 | `m2m` | `confidential` | false | true | false | false |
 

@@ -90,7 +90,7 @@ fn create_request(
             "name": name.as_str(),
             "client_id": client_id.as_str(),
             "client_type": if kind.is_public() { "public" } else { "confidential" },
-            "public_client": kind.is_public(),
+            "public_client": matches!(kind, ApplicationKind::Spa),
             "enabled": true,
             "service_account_enabled": kind.is_service_account(),
             "require_pkce": kind.is_public(),
@@ -430,14 +430,16 @@ fn check_sets(
     client: &Value,
     redirect_uris: Option<&[RedirectEntry]>,
     web_origins: Option<&[WebOrigin]>,
+    post_logout_redirect_uris: Option<&[RedirectEntry]>,
 ) -> Result<(), IamError> {
+    let post_logout = post_logout_redirect_uris.unwrap_or_default();
     let redirects = redirect_uris.unwrap_or_default();
     let origins = web_origins.unwrap_or_default();
 
     if flag(client, "service_account_enabled") {
-        if !redirects.is_empty() || !origins.is_empty() {
+        if !redirects.is_empty() || !origins.is_empty() || !post_logout.is_empty() {
             return Err(IamError::rejected(
-                "a machine application takes no redirect URI or web origin",
+                "a machine application takes no redirect URI, post logout redirect URI or web origin",
             ));
         }
         return Ok(());
@@ -518,9 +520,18 @@ async fn update<C: Caller>(
         || flags.iter().any(|(_, value)| value.is_some())
         || lifetimes.iter().any(|(_, value)| value.is_some());
 
-    if patches_client || redirect_uris.is_some() || web_origins.is_some() {
+    if patches_client
+        || redirect_uris.is_some()
+        || web_origins.is_some()
+        || post_logout_redirect_uris.is_some()
+    {
         let client = client_of(caller, realm, id).await?;
-        check_sets(&client, redirect_uris.as_deref(), web_origins.as_deref())?;
+        check_sets(
+            &client,
+            redirect_uris.as_deref(),
+            web_origins.as_deref(),
+            post_logout_redirect_uris.as_deref(),
+        )?;
 
         if patches_client {
             let mut patch = json!({});
@@ -1110,8 +1121,32 @@ mod tests {
             fake.calls(),
             calls(&[("POST", "/clients"), ("POST", "/clients/c1/redirects")])
         );
-        assert_eq!(fake.bodies()[0].as_ref().unwrap()["client_type"], "public");
+        let created = fake.bodies()[0].clone().unwrap();
+        assert_eq!(created["client_type"], "public");
+        assert_eq!(created["public_client"], false);
+        assert_eq!(created["service_account_enabled"], false);
+        assert_eq!(created["require_pkce"], true);
+        assert_eq!(created["direct_access_grants_enabled"], false);
         assert!(sealed(&result).get("client_secret").is_none());
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_4_spa_and_native_differ_on_public_client() {
+        let spa = Fake::new();
+        let native = Fake::new();
+
+        run(&spa, "acme", &create_op("spa", &[], &[]))
+            .await
+            .unwrap();
+        run(&native, "acme", &create_op("native", &[], &[]))
+            .await
+            .unwrap();
+
+        let spa = spa.bodies()[0].clone().unwrap();
+        let native = native.bodies()[0].clone().unwrap();
+        assert_eq!(spa["client_type"], native["client_type"]);
+        assert_eq!(spa["public_client"], true);
+        assert_eq!(native["public_client"], false);
     }
 
     #[tokio::test]
@@ -1442,6 +1477,10 @@ mod tests {
                 json!({ "web_origins": ["https://a.test"] }),
             ),
             (
+                fake_with_app("confidential", true),
+                json!({ "post_logout_redirect_uris": [redirect("https://a.test/bye")] }),
+            ),
+            (
                 fake_with_app("confidential", false),
                 json!({ "redirect_uris": [redirect("com.acme:/cb")] }),
             ),
@@ -1685,13 +1724,14 @@ mod tests {
         assert_eq!(
             fake.calls(),
             calls(&[
+                ("GET", &base),
                 ("GET", &format!("{base}/post-logout-redirects")),
                 ("POST", &format!("{base}/post-logout-redirects")),
                 ("DELETE", &format!("{base}/post-logout-redirects/l1")),
             ])
         );
         assert_eq!(
-            fake.bodies()[1],
+            fake.bodies()[2],
             Some(json!({ "value": "https://new.test/bye", "enabled": true }))
         );
         assert_eq!(fake.listed("redirects", ID), ["https://untouched.test/cb"]);
