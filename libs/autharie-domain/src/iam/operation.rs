@@ -346,10 +346,6 @@ impl ApplicationKind {
             )),
         }
     }
-
-    fn takes_redirects(&self) -> bool {
-        !matches!(self, Self::M2m)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -691,13 +687,7 @@ impl IamOperation {
         )?;
         let web_origins = web_origins(web_origins_in.unwrap_or_default())?;
 
-        if kind.takes_redirects() {
-            if redirect_uris.is_empty() {
-                return Err(IamError::invalid(
-                    "this kind of application needs at least one redirect URI",
-                ));
-            }
-        } else if !redirect_uris.is_empty() || !web_origins.is_empty() {
+        if kind == ApplicationKind::M2m && (!redirect_uris.is_empty() || !web_origins.is_empty()) {
             return Err(IamError::invalid(
                 "a machine-to-machine application takes no redirect URI or web origin",
             ));
@@ -1246,14 +1236,15 @@ mod tests {
     }
 
     #[test]
-    fn spec_iam_applications_1_redirect_uris_are_needed_by_spa_native_and_web_and_refused_by_m2m() {
+    fn spec_iam_applications_1_redirect_uris_are_optional_for_spa_native_and_web_and_refused_by_m2m()
+     {
         for kind in [
             ApplicationKind::Spa,
             ApplicationKind::Native,
             ApplicationKind::Web,
         ] {
-            assert!(create("A", kind, None, None, None).is_err());
-            assert!(create("A", kind, None, Some(&[]), None).is_err());
+            assert!(create("A", kind, None, None, None).is_ok());
+            assert!(create("A", kind, None, Some(&[]), None).is_ok());
             assert!(create("A", kind, None, Some(&["https://a.test/cb"]), None).is_ok());
         }
         assert!(create("A", ApplicationKind::M2m, None, None, None).is_ok());

@@ -464,17 +464,12 @@ fn create_application(
                 "a machine application takes no redirect URI or web origin",
             ));
         }
-    } else {
-        if redirect_uris.is_empty() {
-            return Err(IamError::rejected("the application needs a redirect URI"));
-        }
-        if kind != ApplicationKind::Native
-            && redirect_uris.iter().any(RedirectUri::is_custom_scheme)
-        {
-            return Err(IamError::rejected(
-                "only a native application takes a custom scheme redirect URI",
-            ));
-        }
+    } else if kind != ApplicationKind::Native
+        && redirect_uris.iter().any(RedirectUri::is_custom_scheme)
+    {
+        return Err(IamError::rejected(
+            "only a native application takes a custom scheme redirect URI",
+        ));
     }
 
     Ok(IamOperation::ApplicationsCreate {
@@ -1119,8 +1114,6 @@ mod tests {
         let many = vec!["https://a.test/cb"; MAX_URI_ENTRIES + 1];
 
         for refused in [
-            create("spa", json!({})),
-            create("spa", json!({ "redirect_uris": [] })),
             create("mcp", json!({ "redirect_uris": ["https://a.test/cb"] })),
             create("m2m", json!({ "redirect_uris": ["https://a.test/cb"] })),
             create("m2m", json!({ "web_origins": ["https://a.test"] })),
@@ -1173,6 +1166,13 @@ mod tests {
             );
         }
         assert!(create("m2m", json!({ "redirect_uris": [], "web_origins": [] })).is_ok());
+        for kind in ["spa", "native", "web"] {
+            assert!(create(kind, json!({})).is_ok(), "{kind}");
+            assert!(
+                create(kind, json!({ "redirect_uris": [] })).is_ok(),
+                "{kind}"
+            );
+        }
         assert!(
             create(
                 "web",

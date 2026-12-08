@@ -24,7 +24,8 @@ fields are refused at the API (`deny_unknown_fields`).
   one and a re-run finds the client it already created.
 - `redirect_uris`: at most 10, each at most 2048 characters, no fragment, no control character,
   an absolute URI (`https://`, `http://localhost` or loopback, or a custom scheme for `native`).
-  Required and non-empty for `spa`, `native` and `web`; refused for `m2m`.
+  Optional for `spa`, `native` and `web` (an application with none cannot sign anyone in until
+  some are added with `update`); refused when non-empty for `m2m`.
 - `web_origins`: at most 10, each `scheme://host[:port]` with nothing after, refused for `m2m`.
 - `update`: at least one of `name`, `enabled`, `redirect_uris`, `web_origins`. A list replaces
   the whole set. The `kind` and the `client_id` never change.
@@ -76,7 +77,7 @@ Paths are under `/realms/{realm}/clients`; the realm and every id go through `se
 
 1. `applications.create`, `.update` and `.delete` bodies are accepted by the API; an unknown
    field, a `kind` outside the four, a name over 100 characters, a malformed redirect URI or
-   web origin, redirect URIs on an `m2m`, no redirect URI on a `spa`, an empty `update` and an
+   web origin, redirect URIs on an `m2m`, an empty `update` and an
    `id` that is not a uuid are each refused with a 400.
 2. Each body round-trips API to `IamActionPayload` to Genesis to the operator `IamOperation`,
    the generated `client_id` included.

@@ -330,9 +330,6 @@ fn check_sets(
         }
         return Ok(());
     }
-    if redirect_uris.is_some_and(<[RedirectUri]>::is_empty) {
-        return Err(IamError::rejected("the application needs a redirect URI"));
-    }
     let confidential = text(client, "client_type") == Some("confidential");
     if confidential && redirects.iter().any(RedirectUri::is_custom_scheme) {
         return Err(IamError::rejected(
@@ -780,6 +777,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spec_iam_applications_4_a_spa_without_redirects_makes_no_redirects_call() {
+        let fake = Fake::new();
+
+        run(&fake, "acme", &create_op("spa", &[], &[]))
+            .await
+            .unwrap();
+
+        assert_eq!(fake.calls(), calls(&[("POST", "/clients")]));
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_6_an_empty_redirect_set_deletes_every_existing_one() {
+        let fake = fake_with_app("public", false)
+            .with_redirects(ID, &["https://a.test/cb", "https://b.test/cb"]);
+
+        run(&fake, "acme", &update_op(json!({ "redirect_uris": [] })))
+            .await
+            .unwrap();
+
+        assert!(fake.listed("redirects", ID).is_empty());
+        let deletes = fake
+            .calls()
+            .iter()
+            .filter(|(method, _)| method == "DELETE")
+            .count();
+        assert_eq!(deletes, 2);
+    }
+
+    #[tokio::test]
     async fn spec_iam_applications_4_a_native_takes_a_custom_scheme_and_is_public() {
         let fake = Fake::new();
 
@@ -1028,10 +1054,6 @@ mod tests {
     #[tokio::test]
     async fn spec_iam_applications_6_the_kind_rules_hold_against_the_real_client() {
         let cases = [
-            (
-                fake_with_app("public", false),
-                json!({ "redirect_uris": [] }),
-            ),
             (
                 fake_with_app("confidential", true),
                 json!({ "redirect_uris": ["https://a.test/cb"] }),
