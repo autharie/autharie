@@ -133,12 +133,10 @@ impl Operation {
                 check_client_id(client_id)?;
                 check_redirect_uris(redirect_uris)?;
                 check_web_origins(web_origins)?;
-                if *kind == ApplicationKind::M2m {
-                    if !redirect_uris.is_empty() || !web_origins.is_empty() {
-                        return Err(invalid("a machine application takes no redirect or origin"));
-                    }
-                } else if redirect_uris.is_empty() {
-                    return Err(invalid("the application needs a redirect URI"));
+                if *kind == ApplicationKind::M2m
+                    && (!redirect_uris.is_empty() || !web_origins.is_empty())
+                {
+                    return Err(invalid("a machine application takes no redirect or origin"));
                 }
                 Ok(())
             }
@@ -576,6 +574,9 @@ mod tests {
                 "type": "applications.create", "name": "App", "kind": "native",
                 "client_id": "app", "redirect_uris": ["com.acme.app:/cb"]
             }),
+            json!({ "type": "applications.create", "name": "Site", "kind": "spa", "client_id": "site" }),
+            json!({ "type": "applications.create", "name": "Mobile", "kind": "native", "client_id": "mobile" }),
+            json!({ "type": "applications.create", "name": "Back", "kind": "web", "client_id": "back" }),
             json!({ "type": "applications.update", "id": APP, "name": "New", "enabled": false }),
             json!({
                 "type": "applications.update", "id": APP, "redirect_uris": [], "web_origins": []
@@ -635,7 +636,6 @@ mod tests {
             create(json!({ "client_id": "App" })),
             create(json!({ "client_id": "-app" })),
             create(json!({ "client_id": "a".repeat(64) })),
-            create(json!({ "redirect_uris": [] })),
             create(json!({ "redirect_uris": uris(11) })),
             create(json!({ "redirect_uris": ["https://a.test/cb#frag"] })),
             create(json!({ "redirect_uris": ["not a uri"] })),
