@@ -217,7 +217,7 @@ async fn deleting_a_role_leaves_the_member_holding_fewer() {
             roles.insert(dropped.clone()).await?;
             grant(&tx, &fixture, &[kept.id, dropped.id]).await?;
 
-            roles.delete(dropped.id).await?;
+            roles.delete(fixture.organisation, dropped.id).await?;
 
             let member = organisations
                 .find_member(&fixture.organisation, &fixture.member)
@@ -232,6 +232,50 @@ async fn deleting_a_role_leaves_the_member_holding_fewer() {
     clean_up(&pool, &tag).await;
 
     assert_eq!(left.expect("the transaction"), 1);
+}
+
+#[tokio::test]
+async fn a_role_is_not_deleted_through_another_organisation() {
+    let tag = tag("a_role_is_not_deleted_through_another_organisation");
+    let Some(pool) = pool().await else {
+        eprintln!("skipped: DATABASE_URL is not set");
+        return;
+    };
+
+    let outcome: Result<(bool, usize), CoreError> = in_scratch_tx(
+        &pool,
+        |e| CoreError::DatabaseError {
+            message: e.to_string(),
+        },
+        async |tx| {
+            let organisations = PostgresOrganisationRepository::new(&tx);
+            let roles = PostgresRoleRepository::new(&tx);
+            let fixture = seed(&tx, &tag).await?;
+            let elsewhere = OrganisationId(Uuid::new_v4());
+
+            let held = role(fixture.organisation, "held", 4);
+            roles.insert(held.clone()).await?;
+            grant(&tx, &fixture, &[held.id]).await?;
+
+            let refused = matches!(
+                roles.delete(elsewhere, held.id).await,
+                Err(CoreError::RoleNotInOrganisation { organisation, role })
+                    if organisation == elsewhere.0 && role == held.id.0
+            );
+
+            let member = organisations
+                .find_member(&fixture.organisation, &fixture.member)
+                .await?
+                .expect("still a member");
+
+            Ok((refused, member.roles.len()))
+        },
+    )
+    .await;
+
+    clean_up(&pool, &tag).await;
+
+    assert_eq!(outcome.expect("the transaction"), (true, 1));
 }
 
 fn role(organisation: OrganisationId, name: &str, permissions: u64) -> Role {

@@ -678,7 +678,7 @@ mod tests {
         async fn update(&self, _: Role) -> Result<(), CoreError> {
             unreachable!()
         }
-        async fn delete(&self, _: RoleId) -> Result<(), CoreError> {
+        async fn delete(&self, _: OrganisationId, _: RoleId) -> Result<(), CoreError> {
             unreachable!()
         }
     }

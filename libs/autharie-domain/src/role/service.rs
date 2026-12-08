@@ -80,7 +80,7 @@ where
                 .await
         );
 
-        self.role_repository.delete(role_id).await
+        self.role_repository.delete(organisation_id, role_id).await
     }
 
     async fn get_role(
@@ -217,6 +217,33 @@ mod tests {
         let result = service.create_role(identity(), command).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap().name, "admin");
+    }
+
+    #[tokio::test]
+    async fn delete_role_names_the_organisation_of_the_path() {
+        let mut mock_repo = MockRoleRepository::new();
+        let mut mock_policy = MockRolePolicy::new();
+        let organisation_id = OrganisationId(Uuid::new_v4());
+        let role_id = RoleId(Uuid::new_v4());
+
+        mock_policy
+            .expect_can_manage_roles()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        mock_repo
+            .expect_delete()
+            .times(1)
+            .withf(move |organisation, role| *organisation == organisation_id && *role == role_id)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+
+        let service = RoleServiceImpl::new(mock_repo, mock_policy);
+
+        let result = service
+            .delete_role(identity(), organisation_id, role_id)
+            .await;
+
+        assert!(result.is_ok());
     }
 
     #[tokio::test]
