@@ -136,7 +136,7 @@ async fn seed(pool: &PgPool) -> Seeded {
             kind: DeploymentKind::Ferriskey,
             version: autharie_domain::version::Version::new(26, 0, 1),
             status: DeploymentStatus::Successful,
-            namespace: "creates-serialised".to_string(),
+            namespace: format!("creates-serialised-{}", Uuid::new_v4()),
             environment: autharie_domain::deployments::environment::Environment::Development,
             offer: Some(Offer::Free),
             restored_from: None,

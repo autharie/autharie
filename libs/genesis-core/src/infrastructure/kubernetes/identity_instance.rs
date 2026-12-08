@@ -31,6 +31,8 @@ use crate::domain::ports::{BoxFuture, IdentityInstancePort};
 /// fields instead of conflicting with a prior create.
 const FIELD_MANAGER: &str = "genesis";
 
+const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+
 /// The secret CloudNativePG reads the object store credentials from, in the
 /// instance's own namespace.
 ///
@@ -137,6 +139,15 @@ impl KubeIdentityInstancePort {
         let api: Api<Namespace> = Api::all(self.client.clone());
         let params = PatchParams::apply(FIELD_MANAGER).force();
 
+        let existing = api
+            .get_opt(namespace)
+            .await
+            .map_err(|error| GenesisError::Kubernetes {
+                message: format!("failed to read namespace {namespace}: {error}"),
+            })?;
+
+        admit(namespace, existing.as_ref())?;
+
         let resource = Namespace {
             metadata: ObjectMeta {
                 name: Some(namespace.to_string()),
@@ -144,7 +155,7 @@ impl KubeIdentityInstancePort {
                 // Autharie's, and a cleanup can find them without guessing at
                 // the naming convention.
                 labels: Some(BTreeMap::from([(
-                    "app.kubernetes.io/managed-by".to_string(),
+                    MANAGED_BY_LABEL.to_string(),
                     FIELD_MANAGER.to_string(),
                 )])),
                 ..Default::default()
@@ -412,6 +423,24 @@ fn secret_data_value(
         .map(|value| String::from_utf8_lossy(&value.0).to_string())
 }
 
+fn created_by_genesis(namespace: &Namespace) -> bool {
+    namespace
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get(MANAGED_BY_LABEL))
+        .is_some_and(|manager| manager == FIELD_MANAGER)
+}
+
+fn admit(name: &str, existing: Option<&Namespace>) -> Result<(), GenesisError> {
+    match existing {
+        Some(existing) if !created_by_genesis(existing) => Err(GenesisError::ForeignNamespace {
+            namespace: name.to_string(),
+        }),
+        _ => Ok(()),
+    }
+}
+
 fn is_not_found(error: &kube::Error) -> bool {
     matches!(error, kube::Error::Api(api_error) if api_error.code == 404)
 }
@@ -592,6 +621,62 @@ mod tests {
             stopped: false,
             archive: None,
         }
+    }
+
+    fn namespace_labelled(labels: &[(&str, &str)]) -> Namespace {
+        Namespace {
+            metadata: ObjectMeta {
+                name: Some("acme-prod".to_string()),
+                labels: Some(
+                    labels
+                        .iter()
+                        .map(|(key, value)| (key.to_string(), value.to_string()))
+                        .collect(),
+                ),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_namespace_that_is_not_there_yet_is_admitted() {
+        assert!(admit("acme-prod", None).is_ok());
+    }
+
+    #[test]
+    fn a_namespace_genesis_created_is_admitted_again() {
+        let existing = namespace_labelled(&[(MANAGED_BY_LABEL, FIELD_MANAGER)]);
+
+        assert!(admit("acme-prod", Some(&existing)).is_ok());
+    }
+
+    #[test]
+    fn a_namespace_nobody_labelled_is_refused() {
+        let existing = Namespace {
+            metadata: ObjectMeta {
+                name: Some("kube-system".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let error = admit("kube-system", Some(&existing)).expect_err("not genesis's");
+
+        assert!(
+            matches!(&error, GenesisError::ForeignNamespace { namespace } if namespace == "kube-system"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_namespace_another_tool_manages_is_refused() {
+        let existing = namespace_labelled(&[(MANAGED_BY_LABEL, "Helm")]);
+
+        assert!(matches!(
+            admit("acme-prod", Some(&existing)),
+            Err(GenesisError::ForeignNamespace { .. })
+        ));
     }
 
     #[test]

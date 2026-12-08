@@ -267,7 +267,7 @@ async fn what_a_recovery_came_back_from_survives_the_round_trip() {
             let recovery = Deployment {
                 id: DeploymentId(Uuid::new_v4()),
                 name: DeploymentName(format!("recovery-{}", Uuid::new_v4())),
-                namespace: "backups-test-recovery".to_string(),
+                namespace: format!("backups-test-recovery-{}", Uuid::new_v4()),
                 restored_from: Some(taken_from),
                 ..source
             };
@@ -550,7 +550,7 @@ async fn seed(tx: &autharie_persistence::SharedTx<'_>) -> Result<Deployment, Cor
         kind: DeploymentKind::Keycloak,
         version: Version::parse("26.0.0").unwrap(),
         status: DeploymentStatus::Successful,
-        namespace: "backups-test".to_string(),
+        namespace: format!("backups-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,
