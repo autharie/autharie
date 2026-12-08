@@ -190,12 +190,13 @@ async fn read_application<C: Caller>(
     .ok_or_else(malformed)
 }
 
-pub fn page_of(body: &Value) -> Result<ApplicationPage, IamError> {
+pub fn page_of(realm: &str, body: &Value) -> Result<ApplicationPage, IamError> {
     let items = body["data"].as_array().ok_or_else(malformed)?;
 
     Ok(ApplicationPage {
         items: items
             .iter()
+            .filter(|item| !ferriskey_application::is_built_in(realm, item))
             .map(|item| summary_of(item).ok_or_else(malformed))
             .collect::<Result<_, _>>()?,
         next_page: next_page(body),
@@ -215,7 +216,7 @@ async fn run<C: Caller>(
         } => {
             let request = list_request(realm, *page, *limit, search.as_ref())?;
             let body = send(caller, request).await.map_err(into_error)?;
-            page_of(&body).map(IamResult::Applications)
+            page_of(realm, &body).map(IamResult::Applications)
         }
         IamOperation::ApplicationsGet { id } => read_application(caller, realm, *id)
             .await
@@ -617,6 +618,65 @@ mod tests {
         assert_eq!(page.next_page, Some(2));
         assert_eq!(caller.calls().len(), 1);
         assert!(!serde_json::to_string(&page).unwrap().contains(SECRET));
+    }
+
+    fn named(client_id: &str, client_type: &str) -> Value {
+        let mut value = client(client_id);
+        value["client_id"] = json!(client_id);
+        value["client_type"] = json!(client_type);
+        value
+    }
+
+    async fn listed(realm: &str, data: Vec<Value>) -> Vec<String> {
+        let caller = Recorded::answering(move |_| {
+            Ok(json!({ "data": data, "metadata": { "page": 1, "next_page": 2 } }))
+        });
+        let IamResult::Applications(page) = run(&caller, realm, &page_operation(1, 25, None))
+            .await
+            .unwrap()
+        else {
+            panic!("a page");
+        };
+        assert_eq!(page.next_page, Some(2));
+        page.items.into_iter().map(|item| item.client_id).collect()
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_14_a_master_realm_list_drops_the_built_in_clients() {
+        let seen = listed(
+            "master",
+            vec![
+                named("admin-cli", "public"),
+                named("master-realm", "system"),
+                named("security-admin-console", "public"),
+                named("billing", "confidential"),
+            ],
+        )
+        .await;
+
+        assert_eq!(seen, ["billing"]);
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_14_a_system_client_is_dropped_whatever_its_name() {
+        let seen = listed(
+            "acme",
+            vec![named("odd", "system"), named("billing", "confidential")],
+        )
+        .await;
+
+        assert_eq!(seen, ["billing"]);
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_14_the_realm_client_of_another_realm_is_kept() {
+        let data = vec![
+            named("master-realm", "confidential"),
+            named("acme-realm", "confidential"),
+        ];
+
+        assert_eq!(listed("acme", data.clone()).await, ["master-realm"]);
+        assert_eq!(listed("master", data).await, ["acme-realm"]);
     }
 
     #[tokio::test]

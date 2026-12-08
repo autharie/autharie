@@ -20,7 +20,15 @@ const SEARCH_PAGES: u32 = 10;
 const REUSE_WINDOW_MINUTES: i64 = 10;
 const TAKEN_MESSAGE: &str = "this client ID is already used by another application";
 const SYSTEM_CLIENT: &str = "system";
-const SYSTEM_MESSAGE: &str = "this application is managed by Autharie and cannot be deleted";
+const BUILT_IN_CLIENT_IDS: [&str; 4] = [
+    "admin-cli",
+    "ferriskey-account",
+    "security-admin-console",
+    "ferriskey-admin",
+];
+const DELETE_MESSAGE: &str = "this application is managed by Autharie and cannot be deleted";
+const EDIT_MESSAGE: &str = "this application is managed by Autharie and cannot be edited";
+const REVEAL_MESSAGE: &str = "this application is managed by Autharie and cannot reveal its secret";
 
 const NO_SECRET: &str = "this application has no secret";
 
@@ -411,6 +419,15 @@ async fn create<C: Caller>(
     })
 }
 
+pub(super) fn is_built_in(realm: &str, client: &Value) -> bool {
+    if text(client, "client_type") == Some(SYSTEM_CLIENT) {
+        return true;
+    }
+    text(client, "client_id").is_some_and(|client_id| {
+        BUILT_IN_CLIENT_IDS.contains(&client_id) || client_id.strip_suffix("-realm") == Some(realm)
+    })
+}
+
 fn flag(value: &Value, key: &str) -> bool {
     value[key].as_bool().unwrap_or(false)
 }
@@ -520,43 +537,40 @@ async fn update<C: Caller>(
         || flags.iter().any(|(_, value)| value.is_some())
         || lifetimes.iter().any(|(_, value)| value.is_some());
 
-    if patches_client
-        || redirect_uris.is_some()
-        || web_origins.is_some()
-        || post_logout_redirect_uris.is_some()
-    {
-        let client = client_of(caller, realm, id).await?;
-        check_sets(
-            &client,
-            redirect_uris.as_deref(),
-            web_origins.as_deref(),
-            post_logout_redirect_uris.as_deref(),
-        )?;
+    let client = client_of(caller, realm, id).await?;
+    if is_built_in(realm, &client) {
+        return Err(IamError::rejected(EDIT_MESSAGE));
+    }
+    check_sets(
+        &client,
+        redirect_uris.as_deref(),
+        web_origins.as_deref(),
+        post_logout_redirect_uris.as_deref(),
+    )?;
 
-        if patches_client {
-            let mut patch = json!({});
-            if let Some(name) = name {
-                patch["name"] = json!(name.as_str());
-            }
-            for (key, value) in flags {
-                if let Some(value) = value {
-                    patch[key] = json!(value);
-                }
-            }
-            for (key, change) in lifetimes {
-                patch[key] = lifetime_field(change.as_ref(), &client, key);
-            }
-            match backchannel_logout_uri {
-                Some(Setting::Set(uri)) => patch["backchannel_logout_uri"] = json!(uri.as_str()),
-                Some(Setting::Clear) => patch["backchannel_logout_uri"] = Value::Null,
-                None => {}
-            }
-            send(
-                caller,
-                ApiRequest::new(Method::PATCH, one_path(realm, &text_id)?).body(patch),
-            )
-            .await?;
+    if patches_client {
+        let mut patch = json!({});
+        if let Some(name) = name {
+            patch["name"] = json!(name.as_str());
         }
+        for (key, value) in flags {
+            if let Some(value) = value {
+                patch[key] = json!(value);
+            }
+        }
+        for (key, change) in lifetimes {
+            patch[key] = lifetime_field(change.as_ref(), &client, key);
+        }
+        match backchannel_logout_uri {
+            Some(Setting::Set(uri)) => patch["backchannel_logout_uri"] = json!(uri.as_str()),
+            Some(Setting::Clear) => patch["backchannel_logout_uri"] = Value::Null,
+            None => {}
+        }
+        send(
+            caller,
+            ApiRequest::new(Method::PATCH, one_path(realm, &text_id)?).body(patch),
+        )
+        .await?;
     }
 
     if let Some(entries) = redirect_uris {
@@ -598,6 +612,9 @@ async fn reveal_secret<C: Caller>(
     id: Uuid,
 ) -> Result<SecretRevealed, IamError> {
     let client = client_of(caller, realm, id).await?;
+    if is_built_in(realm, &client) {
+        return Err(IamError::rejected(REVEAL_MESSAGE));
+    }
     if flag(&client, "public_client") || text(&client, "client_type") == Some("public") {
         return Err(IamError::rejected(NO_SECRET));
     }
@@ -609,10 +626,11 @@ async fn reveal_secret<C: Caller>(
 
 async fn delete<C: Caller>(caller: &C, realm: &str, id: Uuid) -> Result<(), IamError> {
     let client = client_of(caller, realm, id).await?;
-    match text(&client, "client_type") {
-        Some(SYSTEM_CLIENT) => return Err(IamError::rejected(SYSTEM_MESSAGE)),
-        Some(_) => {}
-        None => return Err(malformed()),
+    if text(&client, "client_type").is_none() {
+        return Err(malformed());
+    }
+    if is_built_in(realm, &client) {
+        return Err(IamError::rejected(DELETE_MESSAGE));
     }
     send(
         caller,
@@ -818,7 +836,9 @@ mod tests {
                 .map(|(method, path, _, _)| {
                     (
                         method.to_string(),
-                        path.trim_start_matches("/realms/acme").to_string(),
+                        path.trim_start_matches("/realms/acme")
+                            .trim_start_matches("/realms/master")
+                            .to_string(),
                     )
                 })
                 .collect()
@@ -1530,6 +1550,139 @@ mod tests {
         );
         assert_eq!(fake.calls(), calls(&[("GET", &format!("/clients/{ID}"))]));
         assert_eq!(fake.client_count(), 1);
+    }
+
+    fn named(client_id: &str, client_type: &str) -> Value {
+        json!({ "id": ID, "client_id": client_id, "client_type": client_type })
+    }
+
+    #[test]
+    fn spec_iam_applications_10_the_built_in_clients_are_the_system_ones_and_the_named_ones() {
+        for client_id in [
+            "admin-cli",
+            "ferriskey-account",
+            "security-admin-console",
+            "ferriskey-admin",
+            "master-realm",
+        ] {
+            assert!(
+                is_built_in("master", &named(client_id, "public")),
+                "{client_id}"
+            );
+        }
+        assert!(is_built_in("master", &named("anything", "system")));
+        assert!(!is_built_in("master", &named("billing", "public")));
+        assert!(!is_built_in(
+            "master",
+            &named("billing-realm", "confidential")
+        ));
+        assert!(!is_built_in("master", &json!({ "id": ID })));
+    }
+
+    #[test]
+    fn spec_iam_applications_10_the_realm_client_is_built_in_only_in_its_own_realm() {
+        assert!(is_built_in("acme", &named("acme-realm", "confidential")));
+        assert!(!is_built_in("acme", &named("master-realm", "confidential")));
+        assert!(!is_built_in("master", &named("acme-realm", "confidential")));
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_11_a_built_in_client_is_never_deleted() {
+        for client_id in ["admin-cli", "master-realm"] {
+            let fake = Fake::new().with_client(named(client_id, "public"));
+
+            let refused = run(
+                &fake,
+                "master",
+                &operation(json!({ "type": "applications.delete", "id": ID })),
+            )
+            .await
+            .unwrap_err();
+
+            assert_eq!(
+                refused,
+                IamError::rejected("this application is managed by Autharie and cannot be deleted")
+            );
+            assert_eq!(fake.calls(), calls(&[("GET", &format!("/clients/{ID}"))]));
+            assert_eq!(fake.client_count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_11_a_client_named_like_another_realm_is_deleted() {
+        let fake = Fake::new().with_client(named("master-realm", "public"));
+
+        run(
+            &fake,
+            "acme",
+            &operation(json!({ "type": "applications.delete", "id": ID })),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(fake.client_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_12_a_built_in_client_is_never_edited() {
+        for client in [
+            named("security-admin-console", "public"),
+            named("master-realm", "system"),
+            named("master-realm", "confidential"),
+        ] {
+            let fake = Fake::new().with_client(client);
+
+            let refused = run(
+                &fake,
+                "master",
+                &update_op(json!({ "name": "Renamed", "enabled": false })),
+            )
+            .await
+            .unwrap_err();
+
+            assert_eq!(
+                refused,
+                IamError::rejected("this application is managed by Autharie and cannot be edited")
+            );
+            assert_eq!(fake.calls(), calls(&[("GET", &format!("/clients/{ID}"))]));
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_12_a_list_only_update_of_a_built_in_client_is_refused() {
+        let fake = Fake::new().with_client(named("admin-cli", "public"));
+
+        let refused = run(
+            &fake,
+            "master",
+            &update_op(json!({ "redirect_uris": [{ "value": "https://a.example.com/cb" }] })),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(refused, IamError::Rejected { .. }));
+        assert_eq!(fake.calls(), calls(&[("GET", &format!("/clients/{ID}"))]));
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_13_a_built_in_client_never_reveals_its_secret() {
+        for client in [
+            named("master-realm", "confidential"),
+            named("whatever", "system"),
+            named("admin-cli", "public"),
+        ] {
+            let fake = Fake::new().with_client(client);
+
+            let refused = run(&fake, "master", &reveal_op()).await.unwrap_err();
+
+            assert_eq!(
+                refused,
+                IamError::rejected(
+                    "this application is managed by Autharie and cannot reveal its secret"
+                )
+            );
+            assert_eq!(fake.calls(), calls(&[("GET", &format!("/clients/{ID}"))]));
+        }
     }
 
     #[tokio::test]

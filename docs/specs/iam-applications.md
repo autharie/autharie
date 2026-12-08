@@ -69,6 +69,33 @@ Paths are under `/realms/{realm}/clients`; the realm and every id go through `se
 - A FerrisKey 404 is `IamError::rejected("the realm or the application was not found")`.
   5xx, 408, 429 and connection failures are `Retry`, like every other operation.
 
+## Business applications
+
+FerrisKey creates clients itself when it bootstraps a realm. They are not business applications
+and the console must not list or change them. FerrisKey has no reliable flag (`master-realm` is
+`system`, `admin-cli` and `security-admin-console` are plain public clients, and every
+`registration_source` is `admin`), so the operator applies one explicit rule, `is_built_in(realm,
+client)`. A client is built-in when:
+
+- its `client_type` is `system`, or
+- its `client_id` is `admin-cli`, `ferriskey-account`, `security-admin-console` or
+  `ferriskey-admin`, or
+- its `client_id` is `<realm>-realm` for the realm of the operation (`master-realm` is built-in in
+  `master` and an ordinary client in `acme`).
+
+Effects:
+
+- `applications.list` drops built-in clients from each FerrisKey page before mapping. Search is
+  unchanged. A page can therefore hold fewer than `limit` items, even none while `next_page` is
+  set: `next_page` is FerrisKey's, kept as is, and the caller keeps paging.
+- `applications.delete` refuses a built-in client ("this application is managed by Autharie and
+  cannot be deleted").
+- `applications.update` refuses a built-in client ("this application is managed by Autharie and
+  cannot be edited") and `applications.reveal_secret` too ("this application is managed by
+  Autharie and cannot reveal its secret"). The console never offers either; this is a safety net.
+  Both read the client first, as they already did.
+- `applications.get` of a built-in client stays allowed, for direct links.
+
 ## Out of scope
 
 - Rotating a client secret: FerrisKey has no endpoint for it (only `GET /client-secret`).
@@ -93,3 +120,10 @@ Paths are under `/realms/{realm}/clients`; the realm and every id go through `se
 7. `delete` of a `system` client is refused.
 8. No result `Debug` or log line contains a client secret.
 9. The console creates, edits and deletes an application and shows the client secret once.
+10. `is_built_in` holds for `system` clients, the four named clients and `<realm>-realm` of the
+    operation's own realm only: `master-realm` is built-in in `master`, not in `acme`.
+11. `delete` of a built-in client is refused after the read, with no `DELETE`.
+12. `update` of a built-in client is refused after the read, with no write.
+13. `reveal_secret` of a built-in client is refused, with no `client-secret` call.
+14. `list` of a master realm holding `admin-cli`, `master-realm`, `security-admin-console` and one
+    business application answers only the business application, with FerrisKey's `next_page`.
