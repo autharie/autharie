@@ -5,6 +5,7 @@ use autharie_core::{
     iam::{
         Envelope, IamOperation,
         entities::{IamFetch, IamInput},
+        operation::ApplicationKind,
         ports::IamService,
     },
     organisation::OrganisationId,
@@ -35,6 +36,26 @@ pub struct IamRequestRoute {
     pub organisation_id: Uuid,
     pub deployment_id: Uuid,
     pub request_id: Uuid,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ApplicationKindBody {
+    Spa,
+    Native,
+    Web,
+    M2m,
+}
+
+impl From<ApplicationKindBody> for ApplicationKind {
+    fn from(kind: ApplicationKindBody) -> Self {
+        match kind {
+            ApplicationKindBody::Spa => Self::Spa,
+            ApplicationKindBody::Native => Self::Native,
+            ApplicationKindBody::Web => Self::Web,
+            ApplicationKindBody::M2m => Self::M2m,
+        }
+    }
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -90,6 +111,35 @@ pub enum IamOperationBody {
     UsersRevokeSessions { id: Uuid },
     #[serde(rename = "users.delete")]
     UsersDelete { id: Uuid },
+    #[serde(rename = "applications.create")]
+    ApplicationsCreate {
+        #[schema(min_length = 1, max_length = 100, example = "Customer portal")]
+        name: String,
+        kind: ApplicationKindBody,
+        #[schema(
+            max_length = 63,
+            pattern = "^[a-z0-9][a-z0-9_-]{0,62}$",
+            example = "customer-portal"
+        )]
+        client_id: Option<String>,
+        #[schema(max_items = 10, example = json!(["https://portal.acme.test/callback"]))]
+        redirect_uris: Option<Vec<String>>,
+        #[schema(max_items = 10, example = json!(["https://portal.acme.test"]))]
+        web_origins: Option<Vec<String>>,
+    },
+    #[serde(rename = "applications.update")]
+    ApplicationsUpdate {
+        id: Uuid,
+        #[schema(min_length = 1, max_length = 100)]
+        name: Option<String>,
+        enabled: Option<bool>,
+        #[schema(max_items = 10)]
+        redirect_uris: Option<Vec<String>>,
+        #[schema(max_items = 10)]
+        web_origins: Option<Vec<String>>,
+    },
+    #[serde(rename = "applications.delete")]
+    ApplicationsDelete { id: Uuid },
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -140,6 +190,19 @@ fn bad_request(error: autharie_core::iam::IamError) -> ApiError {
     }
 }
 
+fn strs(values: Option<&[String]>) -> Option<Vec<&str>> {
+    values.map(|values| values.iter().map(String::as_str).collect())
+}
+
+fn new_client_id_suffix() -> String {
+    Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(6)
+        .collect()
+}
+
 fn operation_from(body: IamOperationBody) -> Result<IamOperation, ApiError> {
     match body {
         IamOperationBody::UsersList {
@@ -163,6 +226,44 @@ fn operation_from(body: IamOperationBody) -> Result<IamOperation, ApiError> {
             Ok(IamOperation::UsersRevokeSessions { id })
         }
         IamOperationBody::UsersDelete { id } => Ok(IamOperation::UsersDelete { id }),
+        IamOperationBody::ApplicationsCreate {
+            name,
+            kind,
+            client_id,
+            redirect_uris,
+            web_origins,
+        } => {
+            let redirect_uris = strs(redirect_uris.as_deref());
+            let web_origins = strs(web_origins.as_deref());
+            IamOperation::applications_create(
+                &name,
+                kind.into(),
+                client_id.as_deref(),
+                redirect_uris.as_deref(),
+                web_origins.as_deref(),
+                new_client_id_suffix,
+            )
+            .map_err(bad_request)
+        }
+        IamOperationBody::ApplicationsUpdate {
+            id,
+            name,
+            enabled,
+            redirect_uris,
+            web_origins,
+        } => {
+            let redirect_uris = strs(redirect_uris.as_deref());
+            let web_origins = strs(web_origins.as_deref());
+            IamOperation::applications_update(
+                id,
+                name.as_deref(),
+                enabled,
+                redirect_uris.as_deref(),
+                web_origins.as_deref(),
+            )
+            .map_err(bad_request)
+        }
+        IamOperationBody::ApplicationsDelete { id } => Ok(IamOperation::ApplicationsDelete { id }),
         IamOperationBody::ApplicationsList {
             page,
             limit,
@@ -198,7 +299,7 @@ fn input_from(body: IamRequestBody) -> Result<IamInput, ApiError> {
     path = "/{organisation_id}/deployments/{deployment_id}/iam/requests",
     summary = "ask the data plane for one operation on one realm",
     tag = "iam",
-    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`, `users.list`, `users.get`, `users.create`, `users.set_enabled`, `users.reset_password`, `users.unlock`, `users.revoke_sessions`, `users.delete`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. The `users.*` operations work in any realm. `users.list` takes `page`, `limit` (1 to 50, default 25) and `search` like `applications.list` and answers `{ items, next_page? }`; `users.get` takes an `id` and answers the user with `required_actions` and `sessions`; `users.create` takes an `email` and optional `firstname` and `lastname` and answers `{ id, username, temporary_password }`; `users.set_enabled` takes an `id` and `enabled` and answers `{ id }`; `users.reset_password` takes an `id` and answers `{ id, temporary_password }`; `users.unlock` and `users.delete` take an `id` and answer `{ id }`; `users.revoke_sessions` takes an `id` and answers `{ id, revoked }`. Reads (`applications.*`, `users.list`, `users.get`) require VIEW_INSTANCES; the other operations require MANAGE_INSTANCES.",
+    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`, `users.list`, `users.get`, `users.create`, `users.set_enabled`, `users.reset_password`, `users.unlock`, `users.revoke_sessions`, `users.delete`, `applications.create`, `applications.update`, `applications.delete`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. The `users.*` operations work in any realm. `users.list` takes `page`, `limit` (1 to 50, default 25) and `search` like `applications.list` and answers `{ items, next_page? }`; `users.get` takes an `id` and answers the user with `required_actions` and `sessions`; `users.create` takes an `email` and optional `firstname` and `lastname` and answers `{ id, username, temporary_password }`; `users.set_enabled` takes an `id` and `enabled` and answers `{ id }`; `users.reset_password` takes an `id` and answers `{ id, temporary_password }`; `users.unlock` and `users.delete` take an `id` and answer `{ id }`; `users.revoke_sessions` takes an `id` and answers `{ id, revoked }`. The `applications.create`, `applications.update` and `applications.delete` operations work in any realm. `applications.create` takes a `name` (1 to 100 characters), a `kind` (`spa`, `native`, `web` or `m2m`), an optional `client_id` (`[a-z0-9][a-z0-9_-]{0,62}`; when absent it is derived from the name plus six random hex characters, so the operation always carries one), `redirect_uris` (at most 10, absolute, no fragment, `https` or `http` on localhost or loopback, a custom scheme for `native` only; required for `spa`, `native` and `web`, refused for `m2m`) and `web_origins` (at most 10, `scheme://host[:port]`, refused for `m2m`), and answers `{ id, client_id, client_secret? }`, the secret only for `web` and `m2m` applications, shown once. `applications.update` takes an `id` and at least one of `name`, `enabled`, `redirect_uris` and `web_origins` (a list replaces the whole set; the kind and the client id never change) and answers `{ id }`. `applications.delete` takes an `id` and answers `{ id }`; an application managed by Autharie cannot be deleted. Reads (`applications.list`, `applications.get`, `users.list`, `users.get`) require VIEW_INSTANCES; the other operations require MANAGE_INSTANCES.",
     params(IamRequestsRoute),
     request_body = IamRequestBody,
     responses(
@@ -424,7 +525,7 @@ mod tests {
     #[test]
     fn spec_iam_5_an_operation_that_does_not_exist_is_not_read() {
         for operation in [
-            json!({ "type": "applications.delete", "id": Uuid::new_v4() }),
+            json!({ "type": "applications.remove", "id": Uuid::new_v4() }),
             json!({ "type": "GET /realms/master/clients" }),
             json!({ "type": "applications.get" }),
             json!({ "type": "applications.get", "id": "not-a-uuid" }),
@@ -585,5 +686,147 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
         }
+    }
+
+    fn app_ids(operation: &IamOperation) -> (String, Vec<String>) {
+        match operation {
+            IamOperation::ApplicationsCreate {
+                client_id,
+                redirect_uris,
+                ..
+            } => (
+                client_id.as_str().to_string(),
+                redirect_uris
+                    .iter()
+                    .map(|u| u.as_str().to_string())
+                    .collect(),
+            ),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn spec_iam_applications_1_each_application_body_is_accepted() {
+        let id = Uuid::new_v4();
+
+        let created = read(body(json!({
+            "type": "applications.create", "name": " Portal ", "kind": "spa",
+            "client_id": "portal", "redirect_uris": ["https://p.test/cb"],
+            "web_origins": ["https://p.test"]
+        })))
+        .expect("accepted")
+        .operation;
+        assert_eq!(
+            created,
+            IamOperation::applications_create(
+                "Portal",
+                ApplicationKind::Spa,
+                Some("portal"),
+                Some(&["https://p.test/cb"]),
+                Some(&["https://p.test"]),
+                || unreachable!(),
+            )
+            .unwrap()
+        );
+
+        assert_eq!(
+            read(body(json!({
+                "type": "applications.update", "id": id, "enabled": false,
+                "redirect_uris": []
+            })))
+            .expect("accepted")
+            .operation,
+            IamOperation::applications_update(id, None, Some(false), Some(&[]), None).unwrap()
+        );
+        assert_eq!(
+            read(body(json!({ "type": "applications.delete", "id": id })))
+                .expect("accepted")
+                .operation,
+            IamOperation::ApplicationsDelete { id }
+        );
+    }
+
+    #[test]
+    fn spec_iam_applications_2_a_missing_client_id_is_derived_once_per_request() {
+        let ask = || {
+            let input = read(body(json!({
+                "type": "applications.create", "name": "My App", "kind": "m2m"
+            })))
+            .expect("accepted");
+            app_ids(&input.operation).0
+        };
+        let (first, second) = (ask(), ask());
+
+        for client_id in [&first, &second] {
+            let suffix = client_id.strip_prefix("my-app-").expect("slug");
+            assert_eq!(suffix.len(), 6);
+            assert!(
+                suffix
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            );
+        }
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn spec_iam_applications_1_unknown_fields_kinds_and_ids_are_not_read() {
+        let id = Uuid::new_v4();
+        for operation in [
+            json!({ "type": "applications.create", "name": "A", "kind": "spa", "scopes": [] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "mcp" }),
+            json!({ "type": "applications.create", "name": "A", "kind": "SPA" }),
+            json!({ "type": "applications.create", "name": "A" }),
+            json!({ "type": "applications.create", "kind": "m2m" }),
+            json!({ "type": "applications.update", "id": "not-a-uuid", "enabled": true }),
+            json!({ "type": "applications.update", "id": id, "kind": "web" }),
+            json!({ "type": "applications.update", "id": id, "client_id": "x" }),
+            json!({ "type": "applications.delete", "id": "not-a-uuid" }),
+            json!({ "type": "applications.delete", "id": id, "force": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<IamRequestBody>(body(operation.clone())).is_err(),
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_iam_applications_1_invalid_application_input_is_a_400() {
+        let id = Uuid::new_v4();
+        let redirect = json!(["https://p.test/cb"]);
+        for operation in [
+            json!({ "type": "applications.create", "name": "a".repeat(101), "kind": "m2m" }),
+            json!({ "type": "applications.create", "name": " ", "kind": "m2m" }),
+            json!({ "type": "applications.create", "name": "a\nb", "kind": "m2m" }),
+            json!({ "type": "applications.create", "name": "A", "kind": "m2m", "client_id": "Bad Id" }),
+            json!({ "type": "applications.create", "name": "A", "kind": "spa" }),
+            json!({ "type": "applications.create", "name": "A", "kind": "spa", "redirect_uris": [] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "spa", "redirect_uris": ["not a uri"] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "spa", "redirect_uris": ["https://p.test/cb#x"] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "spa", "redirect_uris": ["http://p.test/cb"] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "web", "redirect_uris": ["myapp://cb"] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "m2m", "redirect_uris": redirect }),
+            json!({ "type": "applications.create", "name": "A", "kind": "m2m", "web_origins": ["https://p.test"] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "spa", "redirect_uris": redirect, "web_origins": ["https://p.test/"] }),
+            json!({ "type": "applications.create", "name": "A", "kind": "web", "redirect_uris": (0..11).map(|i| format!("https://a{i}.test/cb")).collect::<Vec<_>>() }),
+            json!({ "type": "applications.update", "id": id }),
+            json!({ "type": "applications.update", "id": id, "name": "" }),
+            json!({ "type": "applications.update", "id": id, "redirect_uris": ["nope"] }),
+            json!({ "type": "applications.update", "id": id, "web_origins": ["https://p.test/x"] }),
+        ] {
+            assert_eq!(
+                status_of(read(body(operation.clone())).expect_err("refused")),
+                StatusCode::BAD_REQUEST,
+                "{operation}"
+            );
+        }
+        assert!(
+            read(body(json!({
+                "type": "applications.create", "name": "A", "kind": "native",
+                "redirect_uris": ["myapp://cb"]
+            })))
+            .is_ok()
+        );
     }
 }

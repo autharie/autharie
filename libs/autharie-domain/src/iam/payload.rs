@@ -4,7 +4,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::IamError;
-use super::operation::IamOperation;
+use super::operation::{ApplicationName, IamOperation, RedirectUri, WebOrigin};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type")]
@@ -55,6 +55,30 @@ enum OperationPayload<'a> {
     UsersRevokeSessions { id: Uuid },
     #[serde(rename = "users.delete")]
     UsersDelete { id: Uuid },
+    #[serde(rename = "applications.create")]
+    ApplicationsCreate {
+        name: &'a str,
+        kind: &'static str,
+        client_id: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        redirect_uris: Vec<&'a str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        web_origins: Vec<&'a str>,
+    },
+    #[serde(rename = "applications.update")]
+    ApplicationsUpdate {
+        id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        redirect_uris: Option<Vec<&'a str>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        web_origins: Option<Vec<&'a str>>,
+    },
+    #[serde(rename = "applications.delete")]
+    ApplicationsDelete { id: Uuid },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +141,37 @@ impl<'a> OperationPayload<'a> {
             IamOperation::UsersUnlock { id } => Self::UsersUnlock { id: *id },
             IamOperation::UsersRevokeSessions { id } => Self::UsersRevokeSessions { id: *id },
             IamOperation::UsersDelete { id } => Self::UsersDelete { id: *id },
+            IamOperation::ApplicationsCreate {
+                name,
+                kind,
+                client_id,
+                redirect_uris,
+                web_origins,
+            } => Self::ApplicationsCreate {
+                name: name.as_str(),
+                kind: kind.as_str(),
+                client_id: client_id.as_str(),
+                redirect_uris: redirect_uris.iter().map(RedirectUri::as_str).collect(),
+                web_origins: web_origins.iter().map(WebOrigin::as_str).collect(),
+            },
+            IamOperation::ApplicationsUpdate {
+                id,
+                name,
+                enabled,
+                redirect_uris,
+                web_origins,
+            } => Self::ApplicationsUpdate {
+                id: *id,
+                name: name.as_ref().map(ApplicationName::as_str),
+                enabled: *enabled,
+                redirect_uris: redirect_uris
+                    .as_ref()
+                    .map(|uris| uris.iter().map(RedirectUri::as_str).collect()),
+                web_origins: web_origins
+                    .as_ref()
+                    .map(|origins| origins.iter().map(WebOrigin::as_str).collect()),
+            },
+            IamOperation::ApplicationsDelete { id } => Self::ApplicationsDelete { id: *id },
         })
     }
 }
@@ -332,6 +387,73 @@ mod tests {
                 payload_for(&operation, Some("alice@acme.test"))["operation"],
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn spec_iam_applications_2_each_operation_serializes_as_its_contract_body() {
+        use crate::iam::operation::ApplicationKind;
+
+        let id = Uuid::from_u128(5);
+        let cases = [
+            (
+                IamOperation::applications_create(
+                    " My App ",
+                    ApplicationKind::Spa,
+                    None,
+                    Some(&["https://a.test/cb"]),
+                    Some(&["https://a.test"]),
+                    || "a1b2c3".to_string(),
+                )
+                .unwrap(),
+                json!({
+                    "type": "applications.create",
+                    "name": "My App",
+                    "kind": "spa",
+                    "client_id": "my-app-a1b2c3",
+                    "redirect_uris": ["https://a.test/cb"],
+                    "web_origins": ["https://a.test"]
+                }),
+            ),
+            (
+                IamOperation::applications_create(
+                    "Job",
+                    ApplicationKind::M2m,
+                    Some("job"),
+                    None,
+                    None,
+                    || unreachable!(),
+                )
+                .unwrap(),
+                json!({
+                    "type": "applications.create",
+                    "name": "Job",
+                    "kind": "m2m",
+                    "client_id": "job"
+                }),
+            ),
+            (
+                IamOperation::applications_update(id, Some("New"), Some(false), None, None)
+                    .unwrap(),
+                json!({
+                    "type": "applications.update", "id": id, "name": "New", "enabled": false
+                }),
+            ),
+            (
+                IamOperation::applications_update(id, None, None, Some(&[]), Some(&[])).unwrap(),
+                json!({
+                    "type": "applications.update", "id": id,
+                    "redirect_uris": [], "web_origins": []
+                }),
+            ),
+            (
+                IamOperation::ApplicationsDelete { id },
+                json!({ "type": "applications.delete", "id": id }),
+            ),
+        ];
+
+        for (operation, expected) in cases {
+            assert_eq!(payload(&operation)["operation"], expected);
         }
     }
 }
