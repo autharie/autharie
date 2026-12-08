@@ -193,6 +193,33 @@ pub struct UserRef {
     pub id: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ApplicationCreated {
+    pub id: String,
+    pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+}
+
+impl fmt::Debug for ApplicationCreated {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ApplicationCreated")
+            .field("id", &self.id)
+            .field("client_id", &"<redacted>")
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApplicationRef {
+    pub id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionsRevoked {
     pub id: String,
@@ -213,6 +240,8 @@ pub enum IamResult {
     PasswordReset(PasswordReset),
     UserRef(UserRef),
     SessionsRevoked(SessionsRevoked),
+    ApplicationCreated(ApplicationCreated),
+    ApplicationRef(ApplicationRef),
 }
 
 impl IamResult {
@@ -484,6 +513,46 @@ mod tests {
             })),
             json!({ "id": "u1", "revoked": 3 })
         );
+    }
+
+    #[test]
+    fn spec_iam_applications_4_the_sealed_application_answers_have_the_exact_shapes() {
+        assert_eq!(
+            sealed(&IamResult::ApplicationCreated(ApplicationCreated {
+                id: "a1".to_string(),
+                client_id: "billing".to_string(),
+                client_secret: Some("sec".to_string()),
+            })),
+            json!({ "id": "a1", "client_id": "billing", "client_secret": "sec" })
+        );
+        assert_eq!(
+            sealed(&IamResult::ApplicationCreated(ApplicationCreated {
+                id: "a1".to_string(),
+                client_id: "billing".to_string(),
+                client_secret: None,
+            })),
+            json!({ "id": "a1", "client_id": "billing" })
+        );
+        assert_eq!(
+            sealed(&IamResult::ApplicationRef(ApplicationRef {
+                id: "a1".to_string()
+            })),
+            json!({ "id": "a1" })
+        );
+    }
+
+    #[test]
+    fn spec_iam_applications_8_a_created_application_never_prints_its_secret() {
+        let created = IamResult::ApplicationCreated(ApplicationCreated {
+            id: "a1".to_string(),
+            client_id: "billing".to_string(),
+            client_secret: Some("client-secret-do-not-print".to_string()),
+        });
+
+        let shown = format!("{created:?} {:#?}", created.clone());
+
+        assert!(!shown.contains("client-secret-do-not-print"), "{shown}");
+        assert!(!shown.contains("billing"), "{shown}");
     }
 
     #[test]

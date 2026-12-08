@@ -15,7 +15,9 @@ use crate::domain::iam::{IamError, IamOperation, PageNumber, PageSize, SearchTer
 
 use super::ferriskey_admin_access;
 use super::ferriskey_admin_user;
+
 use super::ferriskey_agents::{Caller, KubeFerriskeyAgents, segment, send, text};
+use super::ferriskey_application;
 use super::ferriskey_clients::next_page;
 use super::ferriskey_realm;
 use super::ferriskey_user;
@@ -179,6 +181,11 @@ async fn run<C: Caller>(
         | IamOperation::UsersUnlock { .. }
         | IamOperation::UsersRevokeSessions { .. }
         | IamOperation::UsersDelete { .. } => ferriskey_user::run(caller, realm, operation).await,
+        IamOperation::ApplicationsCreate { .. }
+        | IamOperation::ApplicationsUpdate { .. }
+        | IamOperation::ApplicationsDelete { .. } => {
+            ferriskey_application::run(caller, realm, operation).await
+        }
     }
 }
 
