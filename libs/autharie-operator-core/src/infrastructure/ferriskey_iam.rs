@@ -248,7 +248,7 @@ async fn run<C: Caller>(
         | IamOperation::ApplicationsUpdate { .. }
         | IamOperation::ApplicationsDelete { .. }
         | IamOperation::ApplicationsRevealSecret { .. } => {
-            ferriskey_application::run(caller, realm, operation).await
+            ferriskey_application::run(caller, realm, operation, chrono::Utc::now()).await
         }
     }
 }

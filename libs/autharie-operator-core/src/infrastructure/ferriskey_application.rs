@@ -1,3 +1,4 @@
+use chrono::{DateTime, Duration, Utc};
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -16,6 +17,8 @@ use crate::infrastructure::ferriskey_clients::next_page;
 use crate::infrastructure::ferriskey_webhooks::{ApiFailure, ApiRequest, PAGE_LIMIT};
 
 const SEARCH_PAGES: u32 = 10;
+const REUSE_WINDOW_MINUTES: i64 = 10;
+const TAKEN_MESSAGE: &str = "this client ID is already used by another application";
 const SYSTEM_CLIENT: &str = "system";
 const SYSTEM_MESSAGE: &str = "this application is managed by Autharie and cannot be deleted";
 
@@ -140,12 +143,24 @@ async fn find_existing<C: Caller>(
     Ok(None)
 }
 
+fn is_rerun(existing: &Value, name: &ApplicationName, now: DateTime<Utc>) -> bool {
+    let same_name = text(existing, "name") == Some(name.as_str());
+    let recent = text(existing, "created_at")
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .is_some_and(|created| {
+            now.signed_duration_since(created) <= Duration::minutes(REUSE_WINDOW_MINUTES)
+        });
+
+    same_name && recent
+}
+
 async fn create_client<C: Caller>(
     caller: &C,
     realm: &str,
     name: &ApplicationName,
     kind: ApplicationKind,
     client_id: &ClientId,
+    now: DateTime<Utc>,
 ) -> Result<Created, IamError> {
     match caller
         .call(&create_request(realm, name, client_id, kind)?)
@@ -159,7 +174,8 @@ async fn create_client<C: Caller>(
         Err(ApiFailure::Rejected { status: 409, .. }) => {
             let existing = find_existing(caller, realm, client_id)
                 .await?
-                .ok_or_else(|| IamError::rejected("this client id is already taken"))?;
+                .filter(|existing| is_rerun(existing, name, now))
+                .ok_or_else(|| IamError::rejected(TAKEN_MESSAGE))?;
             Ok(Created {
                 id: text(&existing, "id").ok_or_else(malformed)?.to_string(),
                 confidential: text(&existing, "client_type")
@@ -344,16 +360,28 @@ async fn secret_of<C: Caller>(caller: &C, realm: &str, id: &str) -> Result<Strin
         })
 }
 
+struct NewApplication<'a> {
+    name: &'a ApplicationName,
+    kind: ApplicationKind,
+    client_id: &'a ClientId,
+    redirect_uris: &'a [RedirectUri],
+    web_origins: &'a [WebOrigin],
+}
+
 async fn create<C: Caller>(
     caller: &C,
     realm: &str,
-    name: &ApplicationName,
-    kind: ApplicationKind,
-    client_id: &ClientId,
-    redirect_uris: &[RedirectUri],
-    web_origins: &[WebOrigin],
+    wanted: &NewApplication<'_>,
+    now: DateTime<Utc>,
 ) -> Result<ApplicationCreated, IamError> {
-    let created = create_client(caller, realm, name, kind, client_id).await?;
+    let NewApplication {
+        name,
+        kind,
+        client_id,
+        redirect_uris,
+        web_origins,
+    } = *wanted;
+    let created = create_client(caller, realm, name, kind, client_id, now).await?;
     let redirects = distinct(redirect_uris.iter().map(RedirectUri::as_str));
     let origins = distinct(web_origins.iter().map(WebOrigin::as_str));
 
@@ -596,6 +624,7 @@ pub(super) async fn run<C: Caller>(
     caller: &C,
     realm: &str,
     operation: &IamOperation,
+    now: DateTime<Utc>,
 ) -> Result<IamResult, IamError> {
     match operation {
         IamOperation::ApplicationsCreate {
@@ -607,11 +636,14 @@ pub(super) async fn run<C: Caller>(
         } => create(
             caller,
             realm,
-            name,
-            *kind,
-            client_id,
-            redirect_uris,
-            web_origins,
+            &NewApplication {
+                name,
+                kind: *kind,
+                client_id,
+                redirect_uris,
+                web_origins,
+            },
+            now,
         )
         .await
         .map(IamResult::ApplicationCreated),
@@ -637,7 +669,26 @@ mod tests {
     use super::*;
 
     const ID: &str = "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a44";
+    const CREATED_AT: &str = "2026-12-08T10:00:00Z";
     const SECRET: &str = "client-secret-do-not-print";
+
+    fn at(value: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn after(minutes: i64) -> DateTime<Utc> {
+        at(CREATED_AT) + Duration::minutes(minutes)
+    }
+
+    async fn run<C: Caller>(
+        caller: &C,
+        realm: &str,
+        operation: &IamOperation,
+    ) -> Result<IamResult, IamError> {
+        super::run(caller, realm, operation, after(1)).await
+    }
 
     type Logged = (Method, String, Vec<(&'static str, String)>, Option<Value>);
 
@@ -842,6 +893,7 @@ mod tests {
                     state.counter += 1;
                     let mut client = body.clone();
                     client["id"] = json!(format!("c{}", state.counter));
+                    client["created_at"] = json!(CREATED_AT);
                     state.clients.push(client.clone());
                     Ok(client)
                 }
@@ -1147,7 +1199,8 @@ mod tests {
     async fn spec_iam_applications_5_a_reused_client_gets_only_the_missing_entries() {
         let fake = Fake::new()
             .with_client(json!({
-                "id": "c9", "client_id": "billing-1a2b3c", "client_type": "public"
+                "id": "c9", "client_id": "billing-1a2b3c", "client_type": "public",
+                "name": "Billing", "created_at": CREATED_AT
             }))
             .with_redirects("c9", &["https://app.acme.test/cb"]);
 
@@ -1169,6 +1222,77 @@ mod tests {
             sealed(&result),
             json!({ "id": "c9", "client_id": "billing-1a2b3c" })
         );
+    }
+
+    fn taken(name: &str, created_at: Value) -> Fake {
+        Fake::new().with_client(json!({
+            "id": "c9", "client_id": "billing-1a2b3c", "client_type": "public",
+            "name": name, "created_at": created_at
+        }))
+    }
+
+    async fn create_at(fake: &Fake, now: DateTime<Utc>) -> Result<IamResult, IamError> {
+        super::run(
+            fake,
+            "acme",
+            &create_op("spa", &["https://a.test/cb"], &[]),
+            now,
+        )
+        .await
+    }
+
+    fn already_used(result: Result<IamResult, IamError>) -> bool {
+        matches!(
+            result,
+            Err(IamError::Rejected { ref message })
+                if message == "this client ID is already used by another application"
+        )
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_5_a_taken_client_id_is_reused_within_ten_minutes_with_the_same_name()
+     {
+        let fake = taken("Billing", json!(CREATED_AT));
+
+        let result = create_at(&fake, after(10)).await.unwrap();
+
+        assert_eq!(fake.client_count(), 1);
+        assert_eq!(
+            sealed(&result),
+            json!({ "id": "c9", "client_id": "billing-1a2b3c" })
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_5_a_taken_client_id_with_another_name_is_refused() {
+        let fake = taken("Other", json!(CREATED_AT));
+
+        let result = create_at(&fake, after(1)).await;
+
+        assert!(already_used(result));
+        assert!(
+            fake.calls()
+                .iter()
+                .all(|(method, path)| !(method == "POST" && path != "/clients"))
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_5_a_taken_client_id_older_than_ten_minutes_is_refused() {
+        let fake = taken("Billing", json!(CREATED_AT));
+
+        let result = create_at(&fake, after(11)).await;
+
+        assert!(already_used(result));
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_5_a_taken_client_id_with_no_readable_creation_time_is_refused() {
+        for created_at in [Value::Null, json!("yesterday")] {
+            let fake = taken("Billing", created_at);
+
+            assert!(already_used(create_at(&fake, after(1)).await));
+        }
     }
 
     #[tokio::test]

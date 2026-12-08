@@ -13,15 +13,15 @@ fields are refused at the API (`deny_unknown_fields`).
 
 | `type` | parameters | access | answer (sealed JSON) |
 |---|---|---|---|
-| `applications.create` | `name`, `kind`, `client_id?`, `redirect_uris?`, `web_origins?` | write | `{ id, client_id, client_secret? }` |
+| `applications.create` | `name`, `kind`, `client_id`, `redirect_uris?`, `web_origins?` | write | `{ id, client_id, client_secret? }` |
 | `applications.update` | `id`, `name?`, `enabled?`, `redirect_uris?`, `web_origins?` | write | `{ id }` |
 | `applications.delete` | `id` | write | `{ id }` |
 
 - `name`: required on create, 1 to 100 characters after trim, no control characters.
 - `kind`: `spa`, `native`, `web` or `m2m`.
-- `client_id`: optional, `[a-z0-9][a-z0-9_-]{0,62}`. When absent the API derives it from the
-  name plus six random hex characters, so the operation the operator receives always carries
-  one and a re-run finds the client it already created.
+- `client_id`: required, chosen by the caller, `[a-z0-9][a-z0-9_-]{0,62}`. The API never derives
+  one: an absent or invalid `client_id` is a 400 at the API and refused by the domain, so the
+  operation the operator receives always carries one.
 - `redirect_uris`: at most 10, each at most 2048 characters, no fragment, no control character,
   an absolute URI (`https://`, `http://localhost` or loopback, or a custom scheme for `native`).
   Optional for `spa`, `native` and `web` (an application with none cannot sign anyone in until
@@ -52,8 +52,11 @@ Paths are under `/realms/{realm}/clients`; the realm and every id go through `se
 
 - create: `POST /clients` `{ name, client_id, client_type, public_client, enabled: true,
   service_account_enabled, require_pkce, direct_access_grants_enabled }` (the client).
-  A 409 (client_id taken) is read back with `GET /clients?search=<client_id>`; a client whose
-  `client_id` matches exactly is reused (a re-run), otherwise the request is `Rejected`.
+  A 409 (client_id taken) is read back with `GET /clients?search=<client_id>`; the client whose
+  `client_id` matches exactly is reused (a re-run) only if its `name` equals the requested name
+  and its `created_at` is within the last 10 minutes of the operator's clock (injected, so tests
+  are deterministic). Otherwise the request is `Rejected` with "this client ID is already used by
+  another application". With no exact match it is `Rejected` too.
   Then `POST /clients/{id}/redirects` `{ value, enabled: true }` and
   `POST /clients/{id}/web-origins` for each missing entry. Then, for a confidential client only,
   `GET /clients/{id}/client-secret` for `client_secret`.
@@ -80,10 +83,11 @@ Paths are under `/realms/{realm}/clients`; the realm and every id go through `se
    web origin, redirect URIs on an `m2m`, an empty `update` and an
    `id` that is not a uuid are each refused with a 400.
 2. Each body round-trips API to `IamActionPayload` to Genesis to the operator `IamOperation`,
-   the generated `client_id` included.
+   the `client_id` included.
 3. `create` and `update` and `delete` are writes; list and get stay reads.
 4. The operator makes exactly the FerrisKey calls above and answers the exact shapes above.
-5. Running `create` twice for the same `client_id` leaves one client and one set of redirects.
+5. Running `create` twice for the same `client_id` and name within 10 minutes leaves one client and
+   one set of redirects; a taken `client_id` with another name, or older than 10 minutes, is refused.
 6. `update` with `redirect_uris` posts the missing ones and deletes the extra ones only.
 7. `delete` of a `system` client is refused.
 8. No result `Debug` or log line contains a client secret.

@@ -377,24 +377,6 @@ impl ClientId {
         Ok(Self(value.to_string()))
     }
 
-    pub fn derive(name: &ApplicationName, suffix: &str) -> Result<Self, IamError> {
-        let mut slug = String::new();
-        for c in name.as_str().chars() {
-            if c.is_ascii_alphanumeric() {
-                slug.push(c.to_ascii_lowercase());
-            } else if !slug.ends_with('-') {
-                slug.push('-');
-            }
-        }
-        let slug = slug.trim_matches('-');
-        let room = MAX_CLIENT_ID_CHARS.saturating_sub(suffix.len() + 1);
-        let slug = slug.get(..room.min(slug.len())).unwrap_or(slug);
-        let slug = slug.trim_matches('-');
-        let slug = if slug.is_empty() { "app" } else { slug };
-
-        Self::parse(&format!("{slug}-{suffix}"))
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -802,16 +784,12 @@ impl IamOperation {
     pub fn applications_create(
         name: &str,
         kind: ApplicationKind,
-        client_id: Option<&str>,
+        client_id: &str,
         redirect_uris_in: Option<&[&str]>,
         web_origins_in: Option<&[&str]>,
-        random_suffix: impl FnOnce() -> String,
     ) -> Result<Self, IamError> {
         let name = ApplicationName::parse(name)?;
-        let client_id = match client_id {
-            Some(value) => ClientId::parse(value)?,
-            None => ClientId::derive(&name, &random_suffix())?,
-        };
+        let client_id = ClientId::parse(client_id)?;
         let redirect_uris = redirect_uris(
             redirect_uris_in.unwrap_or_default(),
             kind == ApplicationKind::Native,
@@ -1224,18 +1202,14 @@ mod tests {
         assert!(IamOperation::users_create("a@b.test", None, Some("a\tb")).is_err());
     }
 
-    fn suffix() -> String {
-        "a1b2c3".to_string()
-    }
-
     fn create(
         name: &str,
         kind: ApplicationKind,
-        client_id: Option<&str>,
+        client_id: &str,
         redirects: Option<&[&str]>,
         origins: Option<&[&str]>,
     ) -> Result<IamOperation, IamError> {
-        IamOperation::applications_create(name, kind, client_id, redirects, origins, suffix)
+        IamOperation::applications_create(name, kind, client_id, redirects, origins)
     }
 
     #[test]
@@ -1245,7 +1219,7 @@ mod tests {
             create(
                 "App",
                 ApplicationKind::Spa,
-                None,
+                "app",
                 Some(&["https://a.test/cb"]),
                 None,
             )
@@ -1287,38 +1261,30 @@ mod tests {
     }
 
     #[test]
-    fn spec_iam_applications_2_a_missing_client_id_is_derived_from_the_name_and_the_suffix() {
-        let derived = |name: &str| match create(name, ApplicationKind::M2m, None, None, None)
-            .unwrap()
-        {
-            IamOperation::ApplicationsCreate { client_id, .. } => client_id.as_str().to_string(),
-            _ => unreachable!(),
-        };
-
-        assert_eq!(derived("My Cool App!"), "my-cool-app-a1b2c3");
-        assert_eq!(derived("  --  "), "app-a1b2c3");
-        assert_eq!(derived("Été"), "t-a1b2c3");
-        assert_eq!(derived("ééé"), "app-a1b2c3");
-        assert_eq!(derived(&"a".repeat(100)).len(), 63);
-        assert!(ClientId::parse(&derived(&"a-".repeat(50))).is_ok());
-    }
-
-    #[test]
-    fn spec_iam_applications_2_a_given_client_id_is_kept_and_the_suffix_is_not_drawn() {
-        let operation = IamOperation::applications_create(
-            "App",
-            ApplicationKind::M2m,
-            Some("my_app-1"),
-            None,
-            None,
-            || unreachable!(),
-        )
-        .unwrap();
+    fn spec_iam_applications_2_the_given_client_id_is_kept_as_is() {
+        let operation = create("App", ApplicationKind::M2m, "my_app-1", None, None).unwrap();
 
         assert!(matches!(
             operation,
             IamOperation::ApplicationsCreate { ref client_id, .. } if client_id.as_str() == "my_app-1"
         ));
+    }
+
+    #[test]
+    fn spec_iam_applications_1_a_missing_client_id_is_refused() {
+        for blank in ["", "   "] {
+            assert!(create("App", ApplicationKind::M2m, blank, None, None).is_err());
+        }
+    }
+
+    #[test]
+    fn spec_iam_applications_1_an_invalid_client_id_is_refused() {
+        for bad in ["-a", "_a", "A", "a b", "a/b", "é", &"a".repeat(64)] {
+            assert!(
+                create("App", ApplicationKind::M2m, bad, None, None).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -1421,17 +1387,17 @@ mod tests {
             ApplicationKind::Native,
             ApplicationKind::Web,
         ] {
-            assert!(create("A", kind, None, None, None).is_ok());
-            assert!(create("A", kind, None, Some(&[]), None).is_ok());
-            assert!(create("A", kind, None, Some(&["https://a.test/cb"]), None).is_ok());
+            assert!(create("A", kind, "app", None, None).is_ok());
+            assert!(create("A", kind, "app", Some(&[]), None).is_ok());
+            assert!(create("A", kind, "app", Some(&["https://a.test/cb"]), None).is_ok());
         }
-        assert!(create("A", ApplicationKind::M2m, None, None, None).is_ok());
-        assert!(create("A", ApplicationKind::M2m, None, Some(&[]), None).is_ok());
+        assert!(create("A", ApplicationKind::M2m, "app", None, None).is_ok());
+        assert!(create("A", ApplicationKind::M2m, "app", Some(&[]), None).is_ok());
         assert!(
             create(
                 "A",
                 ApplicationKind::M2m,
-                None,
+                "app",
                 Some(&["https://a.test/cb"]),
                 None
             )
@@ -1441,7 +1407,7 @@ mod tests {
             create(
                 "A",
                 ApplicationKind::M2m,
-                None,
+                "app",
                 None,
                 Some(&["https://a.test"])
             )
@@ -1455,14 +1421,32 @@ mod tests {
             create(
                 "A",
                 ApplicationKind::Native,
-                None,
+                "app",
                 Some(&["myapp://cb"]),
                 None
             )
             .is_ok()
         );
-        assert!(create("A", ApplicationKind::Spa, None, Some(&["myapp://cb"]), None).is_err());
-        assert!(create("A", ApplicationKind::Web, None, Some(&["myapp://cb"]), None).is_err());
+        assert!(
+            create(
+                "A",
+                ApplicationKind::Spa,
+                "app",
+                Some(&["myapp://cb"]),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            create(
+                "A",
+                ApplicationKind::Web,
+                "app",
+                Some(&["myapp://cb"]),
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1471,13 +1455,13 @@ mod tests {
         let eleven: Vec<&str> = eleven.iter().map(String::as_str).collect();
         let ten = &eleven[..10];
 
-        assert!(create("A", ApplicationKind::Web, None, Some(ten), None).is_ok());
-        assert!(create("A", ApplicationKind::Web, None, Some(&eleven), None).is_err());
+        assert!(create("A", ApplicationKind::Web, "app", Some(ten), None).is_ok());
+        assert!(create("A", ApplicationKind::Web, "app", Some(&eleven), None).is_err());
         assert!(
             create(
                 "A",
                 ApplicationKind::Web,
-                None,
+                "app",
                 Some(&["https://a.test/cb"]),
                 Some(&["https://a.test"; 11])
             )
@@ -1486,7 +1470,7 @@ mod tests {
         match create(
             "A",
             ApplicationKind::Web,
-            None,
+            "app",
             Some(&["https://a.test/cb", "https://a.test/cb"]),
             None,
         )

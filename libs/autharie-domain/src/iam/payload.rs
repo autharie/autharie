@@ -481,10 +481,9 @@ mod tests {
                 IamOperation::applications_create(
                     " My App ",
                     ApplicationKind::Spa,
-                    None,
+                    "my-app-a1b2c3",
                     Some(&["https://a.test/cb"]),
                     Some(&["https://a.test"]),
-                    || "a1b2c3".to_string(),
                 )
                 .unwrap(),
                 json!({
@@ -497,15 +496,8 @@ mod tests {
                 }),
             ),
             (
-                IamOperation::applications_create(
-                    "Job",
-                    ApplicationKind::M2m,
-                    Some("job"),
-                    None,
-                    None,
-                    || unreachable!(),
-                )
-                .unwrap(),
+                IamOperation::applications_create("Job", ApplicationKind::M2m, "job", None, None)
+                    .unwrap(),
                 json!({
                     "type": "applications.create",
                     "name": "Job",
