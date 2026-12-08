@@ -1,3 +1,4 @@
+use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
 use uuid::Uuid;
@@ -10,6 +11,11 @@ pub const MAX_SEARCH_CHARS: usize = 100;
 pub const MAX_DISPLAY_NAME_CHARS: usize = 100;
 pub const MAX_EMAIL_CHARS: usize = 254;
 pub const MAX_PERSON_NAME_CHARS: usize = 100;
+pub const MAX_APPLICATION_NAME_CHARS: usize = 100;
+pub const MAX_CLIENT_ID_CHARS: usize = 63;
+pub const MAX_REDIRECT_URIS: usize = 10;
+pub const MAX_REDIRECT_URI_CHARS: usize = 2048;
+pub const MAX_WEB_ORIGINS: usize = 10;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,10 +39,13 @@ pub enum IamOperationKind {
     UsersUnlock,
     UsersRevokeSessions,
     UsersDelete,
+    ApplicationsCreate,
+    ApplicationsUpdate,
+    ApplicationsDelete,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -50,6 +59,9 @@ impl IamOperationKind {
         Self::UsersUnlock,
         Self::UsersRevokeSessions,
         Self::UsersDelete,
+        Self::ApplicationsCreate,
+        Self::ApplicationsUpdate,
+        Self::ApplicationsDelete,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -67,6 +79,9 @@ impl IamOperationKind {
             Self::UsersUnlock => "users.unlock",
             Self::UsersRevokeSessions => "users.revoke_sessions",
             Self::UsersDelete => "users.delete",
+            Self::ApplicationsCreate => "applications.create",
+            Self::ApplicationsUpdate => "applications.update",
+            Self::ApplicationsDelete => "applications.delete",
         }
     }
 
@@ -85,6 +100,9 @@ impl IamOperationKind {
             "users.unlock" => Some(Self::UsersUnlock),
             "users.revoke_sessions" => Some(Self::UsersRevokeSessions),
             "users.delete" => Some(Self::UsersDelete),
+            "applications.create" => Some(Self::ApplicationsCreate),
+            "applications.update" => Some(Self::ApplicationsUpdate),
+            "applications.delete" => Some(Self::ApplicationsDelete),
             _ => None,
         }
     }
@@ -102,7 +120,10 @@ impl IamOperationKind {
             | Self::UsersResetPassword
             | Self::UsersUnlock
             | Self::UsersRevokeSessions
-            | Self::UsersDelete => IamAccess::Write,
+            | Self::UsersDelete
+            | Self::ApplicationsCreate
+            | Self::ApplicationsUpdate
+            | Self::ApplicationsDelete => IamAccess::Write,
         }
     }
 }
@@ -268,6 +289,289 @@ impl PersonName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationName(String);
+
+impl ApplicationName {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("an application name is required"));
+        }
+        if value.chars().count() > MAX_APPLICATION_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "an application name is at most {MAX_APPLICATION_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "an application name may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplicationKind {
+    Spa,
+    Native,
+    Web,
+    M2m,
+}
+
+impl ApplicationKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Spa => "spa",
+            Self::Native => "native",
+            Self::Web => "web",
+            Self::M2m => "m2m",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        match value {
+            "spa" => Ok(Self::Spa),
+            "native" => Ok(Self::Native),
+            "web" => Ok(Self::Web),
+            "m2m" => Ok(Self::M2m),
+            _ => Err(IamError::invalid(
+                "an application kind is spa, native, web or m2m",
+            )),
+        }
+    }
+
+    fn takes_redirects(&self) -> bool {
+        !matches!(self, Self::M2m)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientId(String);
+
+impl ClientId {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+        let mut chars = value.chars();
+        let first_ok = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        let rest_ok =
+            chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+
+        if !first_ok || !rest_ok || value.len() > MAX_CLIENT_ID_CHARS {
+            return Err(IamError::invalid(format!(
+                "a client id is 1 to {MAX_CLIENT_ID_CHARS} lowercase letters, digits, '-' or '_', starting with a letter or a digit"
+            )));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn derive(name: &ApplicationName, suffix: &str) -> Result<Self, IamError> {
+        let mut slug = String::new();
+        for c in name.as_str().chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c.to_ascii_lowercase());
+            } else if !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        let slug = slug.trim_matches('-');
+        let room = MAX_CLIENT_ID_CHARS.saturating_sub(suffix.len() + 1);
+        let slug = slug.get(..room.min(slug.len())).unwrap_or(slug);
+        let slug = slug.trim_matches('-');
+        let slug = if slug.is_empty() { "app" } else { slug };
+
+        Self::parse(&format!("{slug}-{suffix}"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+struct Authority<'a> {
+    host: &'a str,
+}
+
+impl<'a> Authority<'a> {
+    fn parse(value: &'a str) -> Option<Self> {
+        let (host, port) = if value.starts_with('[') {
+            let end = value.find(']')?;
+            let inner = &value[1..end];
+            if inner.is_empty()
+                || !inner
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+            {
+                return None;
+            }
+            let tail = &value[end + 1..];
+            let port = if tail.is_empty() {
+                None
+            } else {
+                Some(tail.strip_prefix(':')?)
+            };
+            (&value[..=end], port)
+        } else {
+            match value.rsplit_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (value, None),
+            }
+        };
+
+        if let Some(port) = port
+            && (port.is_empty()
+                || port.len() > 5
+                || !port.chars().all(|c| c.is_ascii_digit())
+                || port.parse::<u16>().is_err())
+        {
+            return None;
+        }
+        if !host.starts_with('[')
+            && (host.is_empty()
+                || !host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+        {
+            return None;
+        }
+
+        Some(Self { host })
+    }
+
+    fn is_loopback(&self) -> bool {
+        self.host.eq_ignore_ascii_case("localhost")
+            || self.host == "[::1]"
+            || self
+                .host
+                .parse::<Ipv4Addr>()
+                .is_ok_and(|address| address.is_loopback())
+    }
+}
+
+fn split_scheme(value: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = value.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+
+    valid.then_some((scheme, rest))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedirectUri(String);
+
+impl RedirectUri {
+    pub fn parse(value: &str, allow_custom_scheme: bool) -> Result<Self, IamError> {
+        let invalid = || IamError::invalid("a redirect URI is not valid");
+
+        if value.is_empty() || value.chars().count() > MAX_REDIRECT_URI_CHARS {
+            return Err(IamError::invalid(format!(
+                "a redirect URI is 1 to {MAX_REDIRECT_URI_CHARS} characters"
+            )));
+        }
+        if value.chars().any(|c| c.is_control() || c.is_whitespace()) || value.contains('#') {
+            return Err(invalid());
+        }
+
+        let (scheme, rest) = split_scheme(value).ok_or_else(invalid)?;
+        let scheme = scheme.to_ascii_lowercase();
+
+        match scheme.as_str() {
+            "https" | "http" => {
+                let rest = rest.strip_prefix("//").ok_or_else(invalid)?;
+                let end = rest.find(['/', '?']).unwrap_or(rest.len());
+                let authority = Authority::parse(&rest[..end]).ok_or_else(invalid)?;
+                if scheme == "http" && !authority.is_loopback() {
+                    return Err(IamError::invalid(
+                        "a redirect URI is https, or http on localhost",
+                    ));
+                }
+            }
+            "javascript" | "data" | "vbscript" | "file" | "about" | "blob" => {
+                return Err(invalid());
+            }
+            _ => {
+                if !allow_custom_scheme || rest.is_empty() {
+                    return Err(IamError::invalid(
+                        "a custom scheme redirect URI is for native applications only",
+                    ));
+                }
+            }
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebOrigin(String);
+
+impl WebOrigin {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let invalid = || IamError::invalid("a web origin is scheme://host[:port] and nothing else");
+
+        if value.is_empty() || value.chars().count() > MAX_REDIRECT_URI_CHARS {
+            return Err(invalid());
+        }
+        let (scheme, rest) = split_scheme(value).ok_or_else(invalid)?;
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "https" | "http") {
+            return Err(invalid());
+        }
+        let authority = rest.strip_prefix("//").ok_or_else(invalid)?;
+        Authority::parse(authority).ok_or_else(invalid)?;
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn parse_list<T: PartialEq>(
+    values: &[&str],
+    max: usize,
+    label: &str,
+    parse: impl Fn(&str) -> Result<T, IamError>,
+) -> Result<Vec<T>, IamError> {
+    if values.len() > max {
+        return Err(IamError::invalid(format!("at most {max} {label}")));
+    }
+    let mut parsed: Vec<T> = Vec::with_capacity(values.len());
+    for value in values {
+        let item = parse(value)?;
+        if !parsed.contains(&item) {
+            parsed.push(item);
+        }
+    }
+
+    Ok(parsed)
+}
+
+fn redirect_uris(values: &[&str], allow_custom_scheme: bool) -> Result<Vec<RedirectUri>, IamError> {
+    parse_list(values, MAX_REDIRECT_URIS, "redirect URIs", |value| {
+        RedirectUri::parse(value, allow_custom_scheme)
+    })
+}
+
+fn web_origins(values: &[&str]) -> Result<Vec<WebOrigin>, IamError> {
+    parse_list(values, MAX_WEB_ORIGINS, "web origins", WebOrigin::parse)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
         page: Page,
@@ -312,6 +616,23 @@ pub enum IamOperation {
     UsersDelete {
         id: Uuid,
     },
+    ApplicationsCreate {
+        name: ApplicationName,
+        kind: ApplicationKind,
+        client_id: ClientId,
+        redirect_uris: Vec<RedirectUri>,
+        web_origins: Vec<WebOrigin>,
+    },
+    ApplicationsUpdate {
+        id: Uuid,
+        name: Option<ApplicationName>,
+        enabled: Option<bool>,
+        redirect_uris: Option<Vec<RedirectUri>>,
+        web_origins: Option<Vec<WebOrigin>>,
+    },
+    ApplicationsDelete {
+        id: Uuid,
+    },
 }
 
 impl IamOperation {
@@ -351,6 +672,74 @@ impl IamOperation {
         })
     }
 
+    pub fn applications_create(
+        name: &str,
+        kind: ApplicationKind,
+        client_id: Option<&str>,
+        redirect_uris_in: Option<&[&str]>,
+        web_origins_in: Option<&[&str]>,
+        random_suffix: impl FnOnce() -> String,
+    ) -> Result<Self, IamError> {
+        let name = ApplicationName::parse(name)?;
+        let client_id = match client_id {
+            Some(value) => ClientId::parse(value)?,
+            None => ClientId::derive(&name, &random_suffix())?,
+        };
+        let redirect_uris = redirect_uris(
+            redirect_uris_in.unwrap_or_default(),
+            kind == ApplicationKind::Native,
+        )?;
+        let web_origins = web_origins(web_origins_in.unwrap_or_default())?;
+
+        if kind.takes_redirects() {
+            if redirect_uris.is_empty() {
+                return Err(IamError::invalid(
+                    "this kind of application needs at least one redirect URI",
+                ));
+            }
+        } else if !redirect_uris.is_empty() || !web_origins.is_empty() {
+            return Err(IamError::invalid(
+                "a machine-to-machine application takes no redirect URI or web origin",
+            ));
+        }
+
+        Ok(Self::ApplicationsCreate {
+            name,
+            kind,
+            client_id,
+            redirect_uris,
+            web_origins,
+        })
+    }
+
+    pub fn applications_update(
+        id: Uuid,
+        name: Option<&str>,
+        enabled: Option<bool>,
+        redirect_uris_in: Option<&[&str]>,
+        web_origins_in: Option<&[&str]>,
+    ) -> Result<Self, IamError> {
+        if name.is_none()
+            && enabled.is_none()
+            && redirect_uris_in.is_none()
+            && web_origins_in.is_none()
+        {
+            return Err(IamError::invalid(
+                "an update changes at least one of name, enabled, redirect_uris or web_origins",
+            ));
+        }
+
+        Ok(Self::ApplicationsUpdate {
+            id,
+            name: name.map(ApplicationName::parse).transpose()?,
+            enabled,
+            redirect_uris: redirect_uris_in
+                .map(|values| redirect_uris(values, true))
+                .transpose()?,
+            web_origins: web_origins_in.map(web_origins).transpose()?,
+        })
+    }
+
     pub fn realms_create(name: &str, display_name: Option<&str>) -> Result<Self, IamError> {
         Ok(Self::RealmsCreate {
             name: IamRealm::parse(name).map_err(|error| IamError::invalid(error.to_string()))?,
@@ -373,6 +762,9 @@ impl IamOperation {
             Self::UsersUnlock { .. } => IamOperationKind::UsersUnlock,
             Self::UsersRevokeSessions { .. } => IamOperationKind::UsersRevokeSessions,
             Self::UsersDelete { .. } => IamOperationKind::UsersDelete,
+            Self::ApplicationsCreate { .. } => IamOperationKind::ApplicationsCreate,
+            Self::ApplicationsUpdate { .. } => IamOperationKind::ApplicationsUpdate,
+            Self::ApplicationsDelete { .. } => IamOperationKind::ApplicationsDelete,
         }
     }
 
@@ -499,7 +891,10 @@ mod tests {
                 | IamOperationKind::UsersResetPassword
                 | IamOperationKind::UsersUnlock
                 | IamOperationKind::UsersRevokeSessions
-                | IamOperationKind::UsersDelete => kind,
+                | IamOperationKind::UsersDelete
+                | IamOperationKind::ApplicationsCreate
+                | IamOperationKind::ApplicationsUpdate
+                | IamOperationKind::ApplicationsDelete => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -600,7 +995,7 @@ mod tests {
         ] {
             assert_eq!(IamOperationKind::parse(kind.as_str()), Some(kind));
         }
-        assert_eq!(IamOperationKind::parse("applications.delete"), None);
+        assert_eq!(IamOperationKind::parse("applications.remove"), None);
         assert_eq!(IamOperationKind::parse("/realms/master/clients"), None);
     }
 
@@ -666,5 +1061,293 @@ mod tests {
         assert!(IamOperation::users_create(&"a".repeat(255), None, None).is_err());
         assert!(IamOperation::users_create("a@b.test", Some(&"a".repeat(101)), None).is_err());
         assert!(IamOperation::users_create("a@b.test", None, Some("a\tb")).is_err());
+    }
+
+    fn suffix() -> String {
+        "a1b2c3".to_string()
+    }
+
+    fn create(
+        name: &str,
+        kind: ApplicationKind,
+        client_id: Option<&str>,
+        redirects: Option<&[&str]>,
+        origins: Option<&[&str]>,
+    ) -> Result<IamOperation, IamError> {
+        IamOperation::applications_create(name, kind, client_id, redirects, origins, suffix)
+    }
+
+    #[test]
+    fn spec_iam_applications_3_create_update_and_delete_write_and_list_and_get_read() {
+        let id = Uuid::nil();
+        let operations = [
+            create(
+                "App",
+                ApplicationKind::Spa,
+                None,
+                Some(&["https://a.test/cb"]),
+                None,
+            )
+            .unwrap(),
+            IamOperation::applications_update(id, Some("B"), None, None, None).unwrap(),
+            IamOperation::ApplicationsDelete { id },
+        ];
+        let names: Vec<_> = operations
+            .iter()
+            .map(|operation| operation.kind().as_str())
+            .collect();
+
+        assert_eq!(
+            names,
+            [
+                "applications.create",
+                "applications.update",
+                "applications.delete"
+            ]
+        );
+        for operation in &operations {
+            assert_eq!(operation.access(), IamAccess::Write);
+            assert_eq!(operation.kind().access(), IamAccess::Write);
+            assert!(operation.check_realm("customers").is_ok());
+            assert_eq!(
+                IamOperationKind::parse(operation.kind().as_str()),
+                Some(operation.kind())
+            );
+        }
+        assert_eq!(IamOperationKind::ApplicationsList.access(), IamAccess::Read);
+        assert_eq!(IamOperationKind::ApplicationsGet.access(), IamAccess::Read);
+    }
+
+    #[test]
+    fn spec_iam_applications_2_a_missing_client_id_is_derived_from_the_name_and_the_suffix() {
+        let derived = |name: &str| match create(name, ApplicationKind::M2m, None, None, None)
+            .unwrap()
+        {
+            IamOperation::ApplicationsCreate { client_id, .. } => client_id.as_str().to_string(),
+            _ => unreachable!(),
+        };
+
+        assert_eq!(derived("My Cool App!"), "my-cool-app-a1b2c3");
+        assert_eq!(derived("  --  "), "app-a1b2c3");
+        assert_eq!(derived("Été"), "t-a1b2c3");
+        assert_eq!(derived("ééé"), "app-a1b2c3");
+        assert_eq!(derived(&"a".repeat(100)).len(), 63);
+        assert!(ClientId::parse(&derived(&"a-".repeat(50))).is_ok());
+    }
+
+    #[test]
+    fn spec_iam_applications_2_a_given_client_id_is_kept_and_the_suffix_is_not_drawn() {
+        let operation = IamOperation::applications_create(
+            "App",
+            ApplicationKind::M2m,
+            Some("my_app-1"),
+            None,
+            None,
+            || unreachable!(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            operation,
+            IamOperation::ApplicationsCreate { ref client_id, .. } if client_id.as_str() == "my_app-1"
+        ));
+    }
+
+    #[test]
+    fn spec_iam_applications_1_a_client_id_follows_its_pattern() {
+        assert!(ClientId::parse("a").is_ok());
+        assert!(ClientId::parse("0-a_b").is_ok());
+        assert!(ClientId::parse(&"a".repeat(63)).is_ok());
+        assert!(ClientId::parse(&"a".repeat(64)).is_err());
+        for bad in ["", "-a", "_a", "A", "a b", "a/b", "é"] {
+            assert!(ClientId::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_applications_1_a_name_is_trimmed_bounded_and_holds_no_control_character() {
+        assert_eq!(ApplicationName::parse(" App ").unwrap().as_str(), "App");
+        assert!(ApplicationName::parse(&"é".repeat(100)).is_ok());
+        assert!(ApplicationName::parse(&"a".repeat(101)).is_err());
+        assert!(ApplicationName::parse("  ").is_err());
+        assert!(ApplicationName::parse("a\nb").is_err());
+    }
+
+    #[test]
+    fn spec_iam_applications_1_a_kind_is_one_of_four() {
+        for kind in ["spa", "native", "web", "m2m"] {
+            assert_eq!(ApplicationKind::parse(kind).unwrap().as_str(), kind);
+        }
+        assert!(ApplicationKind::parse("mcp").is_err());
+        assert!(ApplicationKind::parse("SPA").is_err());
+    }
+
+    #[test]
+    fn spec_iam_applications_1_redirect_uris_are_absolute_without_fragment() {
+        for good in [
+            "https://app.test/cb",
+            "https://app.test:8443/cb?x=1",
+            "http://localhost/cb",
+            "http://localhost:3000/cb",
+            "http://127.0.0.1:8080/cb",
+            "http://[::1]:8080/cb",
+        ] {
+            assert!(RedirectUri::parse(good, false).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "app.test/cb",
+            "/cb",
+            "https://app.test/cb#frag",
+            "http://app.test/cb",
+            "https://",
+            "https:///cb",
+            "https://a@b.test/cb",
+            "https://app.test:99999/cb",
+            "https://app.test/c\nb",
+            "https://app test/cb",
+            "javascript:alert(1)",
+            "myapp://cb",
+        ] {
+            assert!(RedirectUri::parse(bad, false).is_err(), "{bad}");
+        }
+        assert!(RedirectUri::parse("myapp://cb", true).is_ok());
+        assert!(RedirectUri::parse("com.acme.app:/cb", true).is_ok());
+        assert!(RedirectUri::parse("javascript:alert(1)", true).is_err());
+        assert!(RedirectUri::parse("myapp:", true).is_err());
+        assert!(
+            RedirectUri::parse(&format!("https://a.test/{}", "a".repeat(2048)), false).is_err()
+        );
+    }
+
+    #[test]
+    fn spec_iam_applications_1_a_web_origin_is_scheme_host_and_port_only() {
+        for good in [
+            "https://app.test",
+            "http://localhost:3000",
+            "https://a.b.test:8443",
+        ] {
+            assert!(WebOrigin::parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "app.test",
+            "https://app.test/",
+            "https://app.test/cb",
+            "https://app.test?x=1",
+            "https://app.test#x",
+            "myapp://app.test",
+            "https://",
+            "https://app.test:",
+            "https://a@app.test",
+        ] {
+            assert!(WebOrigin::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_applications_1_redirect_uris_are_needed_by_spa_native_and_web_and_refused_by_m2m() {
+        for kind in [
+            ApplicationKind::Spa,
+            ApplicationKind::Native,
+            ApplicationKind::Web,
+        ] {
+            assert!(create("A", kind, None, None, None).is_err());
+            assert!(create("A", kind, None, Some(&[]), None).is_err());
+            assert!(create("A", kind, None, Some(&["https://a.test/cb"]), None).is_ok());
+        }
+        assert!(create("A", ApplicationKind::M2m, None, None, None).is_ok());
+        assert!(create("A", ApplicationKind::M2m, None, Some(&[]), None).is_ok());
+        assert!(
+            create(
+                "A",
+                ApplicationKind::M2m,
+                None,
+                Some(&["https://a.test/cb"]),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            create(
+                "A",
+                ApplicationKind::M2m,
+                None,
+                None,
+                Some(&["https://a.test"])
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn spec_iam_applications_1_a_custom_scheme_is_for_native_only() {
+        assert!(
+            create(
+                "A",
+                ApplicationKind::Native,
+                None,
+                Some(&["myapp://cb"]),
+                None
+            )
+            .is_ok()
+        );
+        assert!(create("A", ApplicationKind::Spa, None, Some(&["myapp://cb"]), None).is_err());
+        assert!(create("A", ApplicationKind::Web, None, Some(&["myapp://cb"]), None).is_err());
+    }
+
+    #[test]
+    fn spec_iam_applications_1_lists_hold_at_most_ten_and_repeats_collapse() {
+        let eleven: Vec<String> = (0..11).map(|i| format!("https://a{i}.test/cb")).collect();
+        let eleven: Vec<&str> = eleven.iter().map(String::as_str).collect();
+        let ten = &eleven[..10];
+
+        assert!(create("A", ApplicationKind::Web, None, Some(ten), None).is_ok());
+        assert!(create("A", ApplicationKind::Web, None, Some(&eleven), None).is_err());
+        assert!(
+            create(
+                "A",
+                ApplicationKind::Web,
+                None,
+                Some(&["https://a.test/cb"]),
+                Some(&["https://a.test"; 11])
+            )
+            .is_err()
+        );
+        match create(
+            "A",
+            ApplicationKind::Web,
+            None,
+            Some(&["https://a.test/cb", "https://a.test/cb"]),
+            None,
+        )
+        .unwrap()
+        {
+            IamOperation::ApplicationsCreate { redirect_uris, .. } => {
+                assert_eq!(redirect_uris.len(), 1)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn spec_iam_applications_1_an_update_needs_a_field_and_a_list_replaces_the_set() {
+        let id = Uuid::nil();
+
+        assert!(IamOperation::applications_update(id, None, None, None, None).is_err());
+        assert!(IamOperation::applications_update(id, None, Some(false), None, None).is_ok());
+        assert!(IamOperation::applications_update(id, Some(" "), None, None, None).is_err());
+        assert!(IamOperation::applications_update(id, None, None, Some(&["nope"]), None).is_err());
+        assert!(IamOperation::applications_update(id, None, None, None, Some(&["x"])).is_err());
+        assert_eq!(
+            IamOperation::applications_update(id, None, None, Some(&[]), None).unwrap(),
+            IamOperation::ApplicationsUpdate {
+                id,
+                name: None,
+                enabled: None,
+                redirect_uris: Some(Vec::new()),
+                web_origins: None,
+            }
+        );
     }
 }
