@@ -332,7 +332,9 @@ impl From<CoreError> for ApiError {
 
             // The caller sent a role id; which one was wrong is the only
             // thing they need, and it is in the message.
-            CoreError::RoleNotInOrganisation { .. } | CoreError::NotAnEmail { .. } => {
+            CoreError::RoleNotInOrganisation { .. }
+            | CoreError::UnknownPermissions { .. }
+            | CoreError::NotAnEmail { .. } => {
                 ApiError::BadRequest {
                     reason: value.to_string(),
                 }
