@@ -14,6 +14,7 @@ autharie-postgres = { path = "../autharie-postgres" }
 autharie-transit = { path = "../autharie-transit" }
 autharie-scaleway = { path = "../autharie-scaleway" }
 autharie-s3 = { path = "../autharie-s3" }
+autharie-dns-lookup = { path = "../autharie-dns-lookup" }
 aes-gcm = "0.10.3"
 zeroize = "1.8"
 chrono = { version = "0.4.42", features = ["serde"] }

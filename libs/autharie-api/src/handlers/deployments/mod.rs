@@ -42,6 +42,11 @@ use crate::{
         create_deployment::{__path_create_deployment_handler, create_deployment_handler},
         cutover::{__path_cutover_handler, cutover_handler},
         delete_deployment::{__path_delete_deployment_handler, delete_deployment_handler},
+        domains::{
+            __path_add_domain_handler, __path_delete_domain_handler, __path_list_domains_handler,
+            __path_verify_domain_handler, add_domain_handler, delete_domain_handler,
+            list_domains_handler, verify_domain_handler,
+        },
         features::{__path_get_deployment_features_handler, get_deployment_features_handler},
         get_deployment::{__path_get_deployment_handler, get_deployment_handler},
         iam::{
@@ -109,6 +114,7 @@ pub mod create_deployment;
 pub mod cutover;
 pub mod delete_deployment;
 pub mod deployment_view;
+pub mod domains;
 pub mod features;
 pub mod get_deployment;
 pub mod iam;
@@ -193,6 +199,10 @@ pub mod webhooks;
         put_smtp_handler,
         delete_smtp_handler,
         list_branding_realms_handler,
+        list_domains_handler,
+        add_domain_handler,
+        verify_domain_handler,
+        delete_domain_handler,
         create_iam_request_handler,
         get_iam_request_handler,
         list_themes_handler,
@@ -270,6 +280,10 @@ pub fn deployment_routes(app_state: AppState) -> Router<AppState> {
         .typed_put(put_smtp_handler)
         .typed_delete(delete_smtp_handler)
         .typed_get(list_branding_realms_handler)
+        .typed_get(list_domains_handler)
+        .typed_post(add_domain_handler)
+        .typed_post(verify_domain_handler)
+        .typed_delete(delete_domain_handler)
         .typed_post(create_iam_request_handler)
         .typed_get(get_iam_request_handler)
         .typed_get(list_themes_handler)

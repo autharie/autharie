@@ -6,6 +6,7 @@ use autharie_domain::{ArchiveConfig, DataPlaneConfig};
 
 use std::sync::Arc;
 
+use autharie_dns_lookup::HickoryDomainResolver;
 use autharie_transit::TransitKeyProvider;
 
 use crate::{
@@ -29,6 +30,7 @@ mod backup;
 mod billing;
 mod catalog;
 pub mod cloud_credentials;
+mod custom_domains;
 pub mod customer_clusters;
 mod dataplane;
 pub mod dataplane_upgrade;
@@ -103,6 +105,8 @@ pub struct AutharieService {
     platform_labels: Vec<String>,
 
     announcement_images: AnnouncementImages,
+
+    domain_resolver: HickoryDomainResolver,
 }
 
 /// How long a data plane may go without reporting before placement stops
@@ -149,6 +153,7 @@ impl AutharieService {
             credential_keys: None,
             platform_labels: Vec::new(),
             announcement_images: AnnouncementImages::default(),
+            domain_resolver: HickoryDomainResolver::new(),
         }
     }
 
@@ -184,6 +189,10 @@ impl AutharieService {
 
     pub(crate) fn announcement_images(&self) -> &AnnouncementImages {
         &self.announcement_images
+    }
+
+    pub(crate) fn domain_resolver(&self) -> &HickoryDomainResolver {
+        &self.domain_resolver
     }
 
     pub fn with_cloud_providers(mut self, cloud: CloudProviders) -> Self {
