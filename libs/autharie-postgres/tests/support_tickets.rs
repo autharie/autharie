@@ -1,6 +1,13 @@
+use std::cell::Cell;
+
 use autharie_auth::Identity;
 use autharie_domain::{
     CoreError,
+    dataplane::{
+        entities::DataPlane,
+        ports::DataPlaneRepository,
+        value_objects::{Capacity, DataPlaneAllocation, DataPlaneStatus, Region},
+    },
     deployments::DeploymentId,
     organisation::OrganisationId,
     support::{
@@ -13,7 +20,10 @@ use autharie_domain::{
     },
 };
 use autharie_persistence::{SharedTx, in_scratch_tx, with_tx};
-use autharie_postgres::{support::PostgresSupportRepository, user::PostgresUserRepository};
+use autharie_postgres::{
+    dataplane::PostgresDataPlaneRepository, support::PostgresSupportRepository,
+    user::PostgresUserRepository,
+};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
@@ -88,6 +98,7 @@ fn identity(sub: &str) -> Identity {
 
 struct Member {
     organisation: OrganisationId,
+    user: Uuid,
     identity: Identity,
 }
 
@@ -118,8 +129,48 @@ async fn a_member(tx: &SharedTx<'_>) -> Result<Member, CoreError> {
 
     Ok(Member {
         organisation,
+        user,
         identity: identity(&user.to_string()),
     })
+}
+
+async fn a_deployment(
+    tx: &SharedTx<'_>,
+    member: &Member,
+    deleted: bool,
+) -> Result<DeploymentId, CoreError> {
+    let mut plane = DataPlane::new(
+        DataPlaneAllocation::Shared,
+        Region::new(format!("support-plane-{}", Uuid::new_v4())),
+        Capacity::new(64_000, 131_072, 2_000).expect("non-zero capacity"),
+    );
+    plane.status = DataPlaneStatus::Active;
+    PostgresDataPlaneRepository::new(tx).save(&plane).await?;
+
+    let id = Uuid::new_v4();
+    let name = format!("s{}", &id.simple().to_string()[..12]);
+    let mut guard = tx.lock().await;
+    sqlx::query(
+        "INSERT INTO deployments \
+         (id, organisation_id, dataplane_id, name, kind, status, namespace, environment, \
+          version, cpu_millis, memory_mib, storage_gib, created_by, created_at, updated_at, \
+          deleted_at, auto_upgrade, hostname_slug, distribution) \
+         VALUES ($1, $2, $3, $4, 'ferriskey', 'successful', $5, 'development', '26.0.1', \
+                 500, 1024, 1, $6, now(), now(), CASE WHEN $7 THEN now() END, 'manual', $4, \
+                 'shared')",
+    )
+    .bind(id)
+    .bind(member.organisation.0)
+    .bind(plane.id.0)
+    .bind(&name)
+    .bind(format!("support-{name}"))
+    .bind(member.user)
+    .bind(deleted)
+    .execute(&mut ***guard)
+    .await
+    .map_err(map_err)?;
+
+    Ok(DeploymentId(id))
 }
 
 fn command() -> CreateTicketCommand {
@@ -232,6 +283,14 @@ impl SupportRepository for FailingMessages<'_> {
         self.0.next_reference().await
     }
 
+    async fn owns_deployment(
+        &self,
+        organisation_id: OrganisationId,
+        deployment: DeploymentId,
+    ) -> Result<bool, CoreError> {
+        self.0.owns_deployment(organisation_id, deployment).await
+    }
+
     async fn insert_ticket(&self, ticket: &Ticket) -> Result<(), CoreError> {
         self.0.insert_ticket(ticket).await
     }
@@ -330,12 +389,14 @@ async fn nothing_remains_when_the_message_cannot_be_stored() {
 #[tokio::test]
 async fn a_ticket_round_trips_with_its_scope_context_and_hints() {
     let (pool, _serial) = pool_or_skip!();
-    let deployment = DeploymentId(Uuid::new_v4());
+    let deployment = Cell::new(None);
 
     let thread = in_scratch_tx(&pool, map_err, async |tx| {
         let member = a_member(&tx).await?;
+        let owned = a_deployment(&tx, &member, false).await?;
+        deployment.set(Some(owned));
         let mut asked = command();
-        asked.scope = Scope::Deployment(deployment);
+        asked.scope = Scope::Deployment(owned);
         asked.application = Some(Application::try_from("billing-ui").unwrap());
         asked.context = BoundedJson::try_from(json!({"health": {"ok": false}})).unwrap();
         asked.hints = BoundedJson::try_from(json!(["restart"])).unwrap();
@@ -351,7 +412,10 @@ async fn a_ticket_round_trips_with_its_scope_context_and_hints() {
     .await
     .expect("the transaction");
 
-    assert_eq!(thread.ticket.scope, Scope::Deployment(deployment));
+    assert_eq!(
+        thread.ticket.scope,
+        Scope::Deployment(deployment.get().unwrap())
+    );
     assert_eq!(thread.ticket.application.unwrap().as_str(), "billing-ui");
     assert_eq!(
         thread.ticket.context.as_value(),
@@ -395,6 +459,43 @@ async fn a_reply_and_a_resolution_add_events_in_order() {
         kinds,
         ["ticket.created", "message.created", "ticket.status_changed"]
     );
+}
+
+#[tokio::test]
+async fn a_deployment_of_another_organisation_or_a_deleted_one_is_not_found() {
+    let (pool, _serial) = pool_or_skip!();
+
+    let refusals = in_scratch_tx(&pool, map_err, async |tx| {
+        let ours = a_member(&tx).await?;
+        let theirs = a_member(&tx).await?;
+        let foreign = a_deployment(&tx, &theirs, false).await?;
+        let deleted = a_deployment(&tx, &ours, true).await?;
+        let service = service(&tx);
+        let mut results = Vec::new();
+
+        for deployment in [foreign, deleted] {
+            let mut asked = command();
+            asked.scope = Scope::Deployment(deployment);
+            results.push(
+                service
+                    .create_ticket(ours.identity.clone(), ours.organisation, asked)
+                    .await
+                    .map(|_| ()),
+            );
+        }
+
+        Ok::<_, CoreError>(results)
+    })
+    .await
+    .expect("the transaction");
+
+    assert_eq!(refusals.len(), 2);
+    for refused in refusals {
+        assert!(matches!(
+            refused.unwrap_err(),
+            CoreError::DeploymentNotFound { .. }
+        ));
+    }
 }
 
 #[tokio::test]

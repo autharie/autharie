@@ -152,6 +152,29 @@ impl SupportRepository for PostgresSupportRepository<'_> {
         Ok(TicketReference::try_from(row.reference)?)
     }
 
+    async fn owns_deployment(
+        &self,
+        organisation_id: OrganisationId,
+        deployment: DeploymentId,
+    ) -> Result<bool, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let row = sqlx::query!(
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM deployments
+                WHERE id = $1 AND organisation_id = $2 AND deleted_at IS NULL
+            ) AS "owned!"
+            "#,
+            deployment.0,
+            organisation_id.0,
+        )
+        .fetch_one(&mut ***tx)
+        .await
+        .map_err(database_error("look the deployment up"))?;
+
+        Ok(row.owned)
+    }
+
     async fn insert_ticket(&self, ticket: &Ticket) -> Result<(), CoreError> {
         let mut tx = self.tx.lock().await;
         sqlx::query!(

@@ -5,7 +5,7 @@ use crate::{
     CoreError, generate_uuid_v7,
     organisation::OrganisationId,
     support::{
-        AuthorKind, EventKind, MessageBody, MessageId, OutboxId, Requester, SupportError,
+        AuthorKind, EventKind, MessageBody, MessageId, OutboxId, Requester, Scope, SupportError,
         SupportEvent, Ticket, TicketId, TicketMessage, TicketPage, TicketStatus, TicketThread,
         commands::{CreateTicketCommand, ListTicketsCommand},
         ports::{SupportPolicy, SupportRepository, SupportService},
@@ -94,6 +94,16 @@ where
         command: CreateTicketCommand,
     ) -> Result<TicketThread, CoreError> {
         self.authorised(&identity, organisation_id).await?;
+
+        if let Scope::Deployment(deployment) = command.scope
+            && !self
+                .tickets
+                .owns_deployment(organisation_id, deployment)
+                .await?
+        {
+            return Err(CoreError::DeploymentNotFound { id: deployment.0 });
+        }
+
         let user = self.caller(&identity).await?;
         let at = Utc::now();
         let id = TicketId(generate_uuid_v7());
@@ -254,6 +264,7 @@ mod tests {
         messages: Vec<TicketMessage>,
         outbox: Vec<(TicketId, EventKind, Value)>,
         issued: u32,
+        unowned: Vec<DeploymentId>,
     }
 
     #[derive(Clone, Default)]
@@ -280,6 +291,14 @@ mod tests {
             let mut world = self.0.lock().unwrap();
             world.issued += 1;
             Ok(TicketReference::try_from(format!("AUT-{:06}", world.issued)).unwrap())
+        }
+
+        async fn owns_deployment(
+            &self,
+            _organisation_id: OrganisationId,
+            deployment: DeploymentId,
+        ) -> Result<bool, CoreError> {
+            Ok(!self.0.lock().unwrap().unowned.contains(&deployment))
         }
 
         async fn insert_ticket(&self, ticket: &Ticket) -> Result<(), CoreError> {
@@ -481,6 +500,25 @@ mod tests {
         assert_eq!(thread.messages[0].author_name, "Ada");
         assert_eq!(thread.messages[0].body.as_str(), "Since noon");
         assert_eq!(world.outbox_kinds(), [EventKind::TicketCreated]);
+    }
+
+    #[tokio::test]
+    async fn a_deployment_the_organisation_does_not_own_is_not_found() {
+        let (service, world) = service(true);
+        world
+            .0
+            .lock()
+            .unwrap()
+            .unowned
+            .push(DeploymentId(Uuid::from_u128(5)));
+
+        let created = service
+            .create_ticket(identity("ada"), organisation(1), command())
+            .await;
+
+        assert!(matches!(created, Err(CoreError::DeploymentNotFound { .. })));
+        assert_eq!(world.stored(), 0);
+        assert!(world.outbox_kinds().is_empty());
     }
 
     #[tokio::test]

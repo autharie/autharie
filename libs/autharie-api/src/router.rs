@@ -24,7 +24,8 @@ use crate::{
         deployments::deployment_routes, invitations::invitation_routes, logs::logs_routes,
         members::member_routes, metrics::metrics_routes, organisations::organisation_routes,
         permissions::permissions_routes, platform::platform_routes, regions::regions_routes,
-        releases::releases_routes, roles::role_routes, traces::traces_routes, users::user_routes,
+        releases::releases_routes, roles::role_routes, support::support_routes,
+        traces::traces_routes, users::user_routes,
     },
     openapi::ApiDoc,
     state::AppState,
@@ -108,6 +109,7 @@ pub fn router(state: AppState) -> Result<Router, ApiError> {
         .merge(member_routes(state.clone()))
         .merge(permissions_routes(state.clone()))
         .merge(invitation_routes(state.clone()))
+        .merge(support_routes(state.clone()))
         .merge(deployment_routes(state.clone()))
         .merge(cloud_credential_routes(state.clone()))
         .merge(cloud_providers_routes(state.clone()))
