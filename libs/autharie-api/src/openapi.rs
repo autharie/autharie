@@ -178,6 +178,8 @@ fn served_paths() -> Vec<&'static str> {
 
     vec![
         <organisations::create_organisation::CreateOrganisationRoute as TypedPath>::PATH,
+        <organisations::api_tokens::ApiTokensRoute as TypedPath>::PATH,
+        <organisations::api_tokens::ApiTokenRoute as TypedPath>::PATH,
         <organisations::list_offers::OffersRoute as TypedPath>::PATH,
         <organisations::enabled_features::FeatureFlagsRoute as TypedPath>::PATH,
         <organisations::exit_surveys::ExitSurveysRoute as TypedPath>::PATH,

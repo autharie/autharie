@@ -72,6 +72,8 @@ where
         email: InvitedEmail,
         roles: Vec<RoleId>,
     ) -> Result<IssuedInvitation, CoreError> {
+        crate::api_tokens::service::refuse_api_token(&identity)?;
+
         self.policy
             .can_invite_members(identity.clone(), organisation_id)
             .await?;

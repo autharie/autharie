@@ -38,6 +38,9 @@ pub async fn audit_actor(
         Identity::Client(client) => Ok(AuditActor::Api {
             client_id: client.client_id.clone(),
         }),
+        Identity::ApiToken(token) => Ok(AuditActor::Api {
+            client_id: token.subject().to_string(),
+        }),
         Identity::User(_) => users
             .find_by_sub(identity.id())
             .await?

@@ -1,9 +1,9 @@
 use autharie_core::{
-    CoreError, agents::AgentError, announcements::AnnouncementError, auth_pages::AuthPageError,
-    backups::keys::KeyError, billing::BillingError, custom_domains::CustomDomainError,
-    dataplane::credential::CredentialError, exit_surveys::ExitSurveyError, iam::IamError,
-    revenue::RevenueError, smtp::SmtpError, support::SupportError, themes::ThemeError,
-    webhooks::WebhookError,
+    CoreError, agents::AgentError, announcements::AnnouncementError, api_tokens::ApiTokenError,
+    auth_pages::AuthPageError, backups::keys::KeyError, billing::BillingError,
+    custom_domains::CustomDomainError, dataplane::credential::CredentialError,
+    exit_surveys::ExitSurveyError, iam::IamError, revenue::RevenueError, smtp::SmtpError,
+    support::SupportError, themes::ThemeError, webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -566,6 +566,17 @@ impl From<CoreError> for ApiError {
                 reason: value.to_string(),
             },
             CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::ApiToken(ApiTokenError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::ApiToken(ApiTokenError::NameTaken { .. } | ApiTokenError::TokenLimit) => {
+                ApiError::Conflict {
+                    reason: value.to_string(),
+                }
+            }
+            CoreError::ApiToken(ApiTokenError::NotFound { .. }) => ApiError::NotFound {
                 reason: value.to_string(),
             },
             CoreError::AuthPage(AuthPageError::Invalid { .. }) => ApiError::BadRequest {

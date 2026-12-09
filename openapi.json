@@ -2221,6 +2221,250 @@
         ]
       }
     },
+    "/organisations/{organisation_id}/api-tokens": {
+      "get": {
+        "tags": [
+          "api-tokens"
+        ],
+        "summary": "list the API tokens of an organisation",
+        "description": "Active tokens, newest first. A revoked token is not listed, and no secret ever is. Needs the permission to view members. An API token cannot call this.",
+        "operationId": "list_api_tokens_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The active tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListApiTokensResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not see the members of this organisation, or is an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "api-tokens"
+        ],
+        "summary": "create an API token",
+        "description": "The token acts in this organisation with the permissions of the role, capped by what its creator holds at the time of each request. The secret is in this answer and nowhere else, ever again. Needs the permission to manage members, and every permission of the role. An API token cannot call this.",
+        "operationId": "create_api_token_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The token and its secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateApiTokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid, or the role is not one of this organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not manage members, does not hold every permission of the role, or is an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken by an active token, or the organisation holds 25 active tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/organisations/{organisation_id}/api-tokens/{token_id}": {
+      "delete": {
+        "tags": [
+          "api-tokens"
+        ],
+        "summary": "revoke an API token",
+        "description": "The token stops working on its next request. Needs the permission to manage members. An API token cannot call this.",
+        "operationId": "revoke_api_token_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "token_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The token is revoked"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not manage members, or is an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such token in this organisation, or it is already revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/organisations/{organisation_id}/audit-log": {
       "get": {
         "tags": [
@@ -19890,6 +20134,72 @@
           }
         ]
       },
+      "ApiTokenCreator": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ApiTokenId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "ApiTokenView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "role_id",
+          "role_name",
+          "created_by",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/ApiTokenCreator"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ApiTokenId"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role_id": {
+            "$ref": "#/components/schemas/RoleId"
+          },
+          "role_name": {
+            "type": "string"
+          }
+        }
+      },
       "ApplicationKindBody": {
         "type": "string",
         "enum": [
@@ -21123,6 +21433,43 @@
         },
         "additionalProperties": false
       },
+      "CreateApiTokenRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "role_id"
+        ],
+        "properties": {
+          "expires_in_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "30, 90 or 365, or `null` for a token that never expires. Required: a\nrequest that leaves it out is refused rather than read as \"never\"."
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters after trimming, no control character, unique among\nthe organisation's active tokens."
+          },
+          "role_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A role of this organisation whose every permission the caller holds."
+          }
+        }
+      },
+      "CreateApiTokenResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CreatedApiTokenView"
+          }
+        }
+      },
       "CreateAutonomousRequest": {
         "type": "object",
         "required": [
@@ -21506,6 +21853,25 @@
             "type": "string"
           }
         }
+      },
+      "CreatedApiTokenView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApiTokenView"
+          },
+          {
+            "type": "object",
+            "required": [
+              "secret"
+            ],
+            "properties": {
+              "secret": {
+                "type": "string",
+                "description": "Shown once, here. Only its SHA-256 is kept."
+              }
+            }
+          }
+        ]
       },
       "CreatedExitSurvey": {
         "type": "object",
@@ -25018,6 +25384,20 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ListApiTokensResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiTokenView"
+            }
           }
         }
       },
@@ -30963,6 +31343,10 @@
     {
       "name": "organisation",
       "description": "Organisation management endpoints."
+    },
+    {
+      "name": "api-tokens",
+      "description": "Tokens that act in one organisation with the permissions of one role."
     },
     {
       "name": "roles",

@@ -11,7 +11,6 @@ use autharie_core::{
     dataplane::value_objects::Region,
     deployments::{Deployment, DeploymentId, DeploymentName},
     organisation::OrganisationId,
-    user::UserId,
 };
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
@@ -314,13 +313,7 @@ pub async fn ask_for_backup_handler(
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
 ) -> Result<Response<()>, ApiError> {
-    let requested_by =
-        identity
-            .id()
-            .parse::<UserId>()
-            .map_err(|e| ApiError::InternalServerError {
-                reason: e.to_string(),
-            })?;
+    let requested_by = crate::acting::acting_user(&identity)?;
 
     state
         .service
@@ -374,13 +367,7 @@ pub async fn restore_backup_handler(
     Extension(identity): Extension<Identity>,
     Json(request): Json<RestoreBackupRequest>,
 ) -> Result<Response<RestoreBackupResponse>, ApiError> {
-    let requested_by =
-        identity
-            .id()
-            .parse::<UserId>()
-            .map_err(|e| ApiError::InternalServerError {
-                reason: e.to_string(),
-            })?;
+    let requested_by = crate::acting::acting_user(&identity)?;
 
     let name = request.name.trim();
     if name.is_empty() {

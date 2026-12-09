@@ -656,6 +656,9 @@ async fn asker<U: UserRepository>(
         Identity::Client(client) => Ok(ActionSource::Api {
             client_id: client.id.clone(),
         }),
+        Identity::ApiToken(token) => Ok(ActionSource::Api {
+            client_id: token.subject().to_string(),
+        }),
     }
 }
 

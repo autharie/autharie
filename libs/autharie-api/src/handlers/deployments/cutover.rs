@@ -3,7 +3,6 @@ use autharie_core::{
     backups::ports::BackupService,
     deployments::{Deployment, DeploymentId, cutover::CutoverCommand},
     organisation::OrganisationId,
-    user::UserId,
 };
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
@@ -69,13 +68,7 @@ pub async fn cutover_handler(
     Extension(identity): Extension<Identity>,
     Json(request): Json<CutoverRequest>,
 ) -> Result<Response<CutoverResponse>, ApiError> {
-    let requested_by =
-        identity
-            .id()
-            .parse::<UserId>()
-            .map_err(|e| ApiError::InternalServerError {
-                reason: e.to_string(),
-            })?;
+    let requested_by = crate::acting::acting_user(&identity)?;
 
     let (promoted, demoted) = state
         .service

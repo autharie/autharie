@@ -12,7 +12,6 @@ use autharie_core::{
         ports::DeploymentService,
     },
     offers::Offer,
-    user::UserId,
     version::Version,
 };
 use axum::{Extension, Json, extract::State};
@@ -222,13 +221,7 @@ pub async fn create_deployment_handler(
     Json(request): Json<CreateDeploymentRequest>,
 ) -> Result<Response<CreateDeploymentResponse>, ApiError> {
     let organisation_id = organisation_id.into();
-    let created_by =
-        identity
-            .id()
-            .parse::<UserId>()
-            .map_err(|e| ApiError::InternalServerError {
-                reason: e.to_string(),
-            })?;
+    let created_by = crate::acting::acting_user(&identity)?;
     let parsed =
         ParsedCreateDeploymentRequest::parse(request, &state.args.dataplane.default_region)?;
 

@@ -128,6 +128,12 @@ pub async fn speaking_for<R: crate::dataplane::ports::DataPlaneRepository>(
 ) -> Result<HeraldSpeaking, crate::CoreError> {
     let subject = identity.id();
 
+    if identity.is_api_token() {
+        return Err(crate::CoreError::PermissionDenied {
+            reason: "only a data plane this installation knows may do this".to_string(),
+        });
+    }
+
     dataplanes
         .find_by_herald_subject(subject)
         .await?

@@ -4,6 +4,11 @@ use utoipa::OpenApi;
 
 use crate::{
     handlers::organisations::{
+        api_tokens::{
+            __path_create_api_token_handler, __path_list_api_tokens_handler,
+            __path_revoke_api_token_handler, create_api_token_handler, list_api_tokens_handler,
+            revoke_api_token_handler,
+        },
         create_organisation::{__path_create_organisation_handler, create_organisation_handler},
         enabled_features::{__path_list_enabled_features_handler, list_enabled_features_handler},
         exit_surveys::{__path_create_exit_survey_handler, create_exit_survey_handler},
@@ -17,6 +22,7 @@ use crate::{
     state::AppState,
 };
 
+pub mod api_tokens;
 pub mod create_organisation;
 pub mod enabled_features;
 pub mod exit_surveys;
@@ -31,10 +37,14 @@ pub mod organisation_settings;
         list_offers_handler,
         list_enabled_features_handler,
         get_organisation_handler,
-        update_organisation_handler
+        update_organisation_handler,
+        list_api_tokens_handler,
+        create_api_token_handler,
+        revoke_api_token_handler
     ),
     tags(
-        (name = "organisation", description = "Organisation management endpoints.")
+        (name = "organisation", description = "Organisation management endpoints."),
+        (name = "api-tokens", description = "Tokens that act in one organisation with the permissions of one role.")
     )
 )]
 pub struct OrganisationApiDoc;
@@ -53,6 +63,9 @@ fn routes() -> Router<AppState> {
         .typed_get(list_enabled_features_handler)
         .typed_get(get_organisation_handler)
         .typed_patch(update_organisation_handler)
+        .typed_get(list_api_tokens_handler)
+        .typed_post(create_api_token_handler)
+        .typed_delete(revoke_api_token_handler)
 }
 
 pub fn organisation_routes(app_state: AppState) -> Router<AppState> {

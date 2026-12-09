@@ -22,6 +22,9 @@ pub fn fleet_actor(identity: &Identity) -> FleetActor {
         Identity::Client(client) => FleetActor::Api {
             client_id: client.client_id.clone(),
         },
+        Identity::ApiToken(token) => FleetActor::Api {
+            client_id: token.subject().to_string(),
+        },
         Identity::User(_) => FleetActor::Operator {
             subject: identity.id().to_string(),
         },

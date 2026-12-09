@@ -15,6 +15,9 @@ pub mod agents;
 pub mod announcements;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod api_tokens;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod audit;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -123,6 +126,7 @@ pub mod registry {
         pub struct Action;
         pub struct Agent;
         pub struct Announcement;
+        pub struct ApiToken;
         pub struct Audit;
         pub struct AuthPage;
         pub struct Backup;
@@ -203,6 +207,7 @@ mod registry_completeness {
         assert_registered::<domain::Action>();
         assert_registered::<domain::Agent>();
         assert_registered::<domain::Announcement>();
+        assert_registered::<domain::ApiToken>();
         assert_registered::<domain::Audit>();
         assert_registered::<domain::Backup>();
         assert_registered::<domain::BackupSchedule>();
