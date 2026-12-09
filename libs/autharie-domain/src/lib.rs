@@ -27,6 +27,7 @@ pub mod quotas;
 pub mod role;
 pub mod signals;
 pub mod smtp;
+pub mod support;
 pub mod themes;
 pub mod traces;
 pub mod upgrades;
@@ -293,6 +294,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     Announcement(#[from] crate::announcements::AnnouncementError),
+
+    #[error(transparent)]
+    Support(#[from] crate::support::SupportError),
 
     #[error(transparent)]
     Profile(#[from] crate::dataplane::cluster_profile::ProfileError),
