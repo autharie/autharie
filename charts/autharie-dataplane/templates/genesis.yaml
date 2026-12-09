@@ -38,6 +38,10 @@ spec:
                   key: url
             - name: IGGY_CONSUMER
               value: {{ .Values.genesis.consumer | quote }}
+            {{- if .Values.tenantIsolation.enabled }}
+            - name: TENANT_INGRESS_NAMESPACES
+              value: {{ prepend .Values.tenantIsolation.allowedNamespaces .Release.Namespace | join "," | quote }}
+            {{- end }}
             {{- with .Values.genesis.tenantZone }}
             # The zone pooled tenants are served under. Unset, every realm
             # action is refused rather than trusting the hostname a payload

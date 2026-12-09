@@ -187,15 +187,20 @@ impl RoleRepository for PostgresRoleRepository<'_> {
         Ok(())
     }
 
-    async fn delete(&self, role_id: RoleId) -> Result<(), CoreError> {
-        {
+    async fn delete(
+        &self,
+        organisation_id: OrganisationId,
+        role_id: RoleId,
+    ) -> Result<(), CoreError> {
+        let deleted = {
             let mut tx = self.tx.lock().await;
             sqlx::query!(
                 r#"
             DELETE FROM roles
-            WHERE id = $1
+            WHERE id = $1 AND organisation_id = $2
             "#,
-                role_id.0
+                role_id.0,
+                organisation_id.0
             )
             .execute(&mut ***tx)
             .await
@@ -203,6 +208,13 @@ impl RoleRepository for PostgresRoleRepository<'_> {
         .map_err(|e| CoreError::DatabaseError {
             message: format!("Failed to delete role: {}", e),
         })?;
+
+        if deleted.rows_affected() == 0 {
+            return Err(CoreError::RoleNotInOrganisation {
+                organisation: organisation_id.0,
+                role: role_id.0,
+            });
+        }
 
         Ok(())
     }

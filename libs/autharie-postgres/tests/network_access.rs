@@ -286,7 +286,7 @@ async fn seed(tx: &autharie_persistence::SharedTx<'_>) -> Result<Deployment, Cor
         kind: DeploymentKind::Ferriskey,
         version: Version::new(0, 5, 0),
         status: DeploymentStatus::Successful,
-        namespace: "network-test".to_string(),
+        namespace: format!("network-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,

@@ -20,14 +20,15 @@ pub struct ListAnnouncementsRoute;
 #[utoipa::path(
     get,
     path = "",
-    summary = "list the published announcements",
+    summary = "list the announcements meant for the caller",
     tag = "announcements",
-    description = "What was added to Autharie, newest publication first. Only published \
-                   announcements are returned, to any signed-in user. Paginated with a keyset \
-                   cursor; `limit` is between 1 and 50 and defaults to 20.",
+    description = "What was added to Autharie, newest publication first. Only announcements \
+                   that are live and whose audience includes the caller are returned: never a \
+                   draft, a scheduled or an expired one. Paginated with a keyset cursor; \
+                   `limit` is between 1 and 50 and defaults to 20.",
     params(ListAnnouncementsQuery),
     responses(
-        (status = 200, description = "Published announcements, newest first", body = ListAnnouncementsResponse),
+        (status = 200, description = "Live announcements, newest first", body = ListAnnouncementsResponse),
         (status = 400, description = "The cursor is not one this API issued", body = ApiError),
         (status = 401, description = "Unauthorized", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)

@@ -21,7 +21,9 @@ use genesis_core::domain::ports::{
 use genesis_core::infrastructure::kubernetes::agents::KubeAgentsPort;
 use genesis_core::infrastructure::kubernetes::dataplane_upgrade::KubeDataplaneUpgradePort;
 use genesis_core::infrastructure::kubernetes::iam::KubeIamPort;
-use genesis_core::infrastructure::kubernetes::identity_instance::KubeIdentityInstancePort;
+use genesis_core::infrastructure::kubernetes::identity_instance::{
+    KubeIdentityInstancePort, TenantIsolation,
+};
 use genesis_core::infrastructure::kubernetes::identity_instance_upgrade::KubeIdentityInstanceUpgradePort;
 use genesis_core::infrastructure::kubernetes::portal_theme::KubePortalThemePort;
 use genesis_core::infrastructure::kubernetes::smtp::KubeSmtpPort;
@@ -71,9 +73,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Not the URL: it carries the broker password.
     info!(consumer = %consumer_name, "starting genesis");
 
+    let isolation = TenantIsolation::admitting(&args.tenants.ingress_namespaces);
+    info!(isolation = ?isolation, "tenant network isolation");
+
     let kube = Client::try_default().await?;
     let identity_instances: Arc<dyn IdentityInstancePort> =
-        Arc::new(KubeIdentityInstancePort::new(kube.clone()));
+        Arc::new(KubeIdentityInstancePort::new(kube.clone(), isolation));
     let upgrades: Arc<dyn IdentityInstanceUpgradePort> =
         Arc::new(KubeIdentityInstanceUpgradePort::new(kube.clone()));
     let dataplane_upgrades: Arc<dyn DataplaneUpgradePort> =

@@ -3,6 +3,11 @@ use autharie_permission::Permissions;
 
 use crate::{
     CoreError,
+    dataplane::{
+        herald_identity::{hosting, speaking_for},
+        ports::DataPlaneRepository,
+    },
+    deployments::ports::DeploymentRepository,
     metrics::{
         MetricKind, MetricPoint, MetricSeries, TimeRange, active_users,
         commands::{ActiveUsersQuery, DeploymentUsageQuery, RecordMetricBucketCommand},
@@ -12,24 +17,37 @@ use crate::{
     role::ports::PermissionProvider,
 };
 
-pub struct MetricsServiceImpl<R, P>
+pub struct MetricsServiceImpl<R, P, DP, D>
 where
     R: MetricsWriteRepository + MetricsReadRepository,
     P: PermissionProvider,
+    DP: DataPlaneRepository,
+    D: DeploymentRepository,
 {
     metrics_repository: R,
     permission_provider: P,
+    dataplanes: DP,
+    deployments: D,
 }
 
-impl<R, P> MetricsServiceImpl<R, P>
+impl<R, P, DP, D> MetricsServiceImpl<R, P, DP, D>
 where
     R: MetricsWriteRepository + MetricsReadRepository,
     P: PermissionProvider,
+    DP: DataPlaneRepository,
+    D: DeploymentRepository,
 {
-    pub fn new(metrics_repository: R, permission_provider: P) -> Self {
+    pub fn new(
+        metrics_repository: R,
+        permission_provider: P,
+        dataplanes: DP,
+        deployments: D,
+    ) -> Self {
         Self {
             metrics_repository,
             permission_provider,
+            dataplanes,
+            deployments,
         }
     }
 
@@ -53,12 +71,21 @@ where
     }
 }
 
-impl<R, P> MetricsService for MetricsServiceImpl<R, P>
+impl<R, P, DP, D> MetricsService for MetricsServiceImpl<R, P, DP, D>
 where
     R: MetricsWriteRepository + MetricsReadRepository,
     P: PermissionProvider,
+    DP: DataPlaneRepository,
+    D: DeploymentRepository,
 {
-    async fn record_bucket(&self, command: RecordMetricBucketCommand) -> Result<(), CoreError> {
+    async fn record_bucket(
+        &self,
+        identity: Identity,
+        command: RecordMetricBucketCommand,
+    ) -> Result<(), CoreError> {
+        let speaking = speaking_for(&self.dataplanes, &identity).await?;
+        hosting(&self.deployments, &speaking, command.deployment_id).await?;
+
         let point = MetricPoint {
             deployment_id: command.deployment_id,
             metric: command.metric,
@@ -114,11 +141,23 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deployments::DeploymentId;
+    use crate::dataplane::entities::DataPlane;
+    use crate::dataplane::ports::MockDataPlaneRepository;
+    use crate::dataplane::value_objects::{
+        Capacity, DataPlaneAllocation, DataPlaneId, DeploymentResources, Region,
+    };
+    use crate::deployments::environment::Environment;
+    use crate::deployments::network::NetworkAccess;
+    use crate::deployments::ports::MockDeploymentRepository;
+    use crate::deployments::{
+        Deployment, DeploymentId, DeploymentKind, DeploymentName, DeploymentStatus,
+    };
     use crate::metrics::ports::{MockMetricsReadRepository, MockMetricsWriteRepository};
     use crate::metrics::{MetricBucket, ReportedBucket};
     use crate::role::ports::MockPermissionProvider;
-    use autharie_auth::User;
+    use crate::user::UserId;
+    use crate::version::Version;
+    use autharie_auth::{Client, User};
     use chrono::{DateTime, Duration, Utc};
     use uuid::Uuid;
 
@@ -180,34 +219,152 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    #[tokio::test]
-    async fn recording_a_bucket_reaches_the_repository_without_a_permission_check() {
+    const HOST: u128 = 9;
+
+    type Service = MetricsServiceImpl<
+        TestRepository,
+        MockPermissionProvider,
+        MockDataPlaneRepository,
+        MockDeploymentRepository,
+    >;
+
+    fn service(repository: TestRepository, permissions: MockPermissionProvider) -> Service {
+        MetricsServiceImpl::new(
+            repository,
+            permissions,
+            MockDataPlaneRepository::new(),
+            MockDeploymentRepository::new(),
+        )
+    }
+
+    fn herald() -> Identity {
+        Identity::Client(Client {
+            id: "herald-subject".to_string(),
+            client_id: "herald".to_string(),
+            roles: vec![],
+            scopes: vec![],
+            act: None,
+        })
+    }
+
+    fn speaking_for_dataplane(dataplane: Option<u128>) -> MockDataPlaneRepository {
+        let mut dataplanes = MockDataPlaneRepository::new();
+        dataplanes
+            .expect_find_by_herald_subject()
+            .returning(move |_| {
+                let found = dataplane.map(|id| {
+                    let mut found = DataPlane::new(
+                        DataPlaneAllocation::Shared,
+                        Region::new("somewhere"),
+                        Capacity::new(1000, 1024, 10).unwrap(),
+                    );
+                    found.id = DataPlaneId(Uuid::from_u128(id));
+                    found
+                });
+                Box::pin(async move { Ok(found) })
+            });
+        dataplanes
+    }
+
+    fn hosted_on(dataplane: u128) -> MockDeploymentRepository {
+        let mut deployments = MockDeploymentRepository::new();
+        deployments.expect_get_by_id().returning(move |id| {
+            let at = Utc::now();
+            let found = Deployment {
+                topology: Default::default(),
+                id,
+                organisation_id: OrganisationId(Uuid::from_u128(1)),
+                dataplane_id: DataPlaneId(Uuid::from_u128(dataplane)),
+                name: DeploymentName("auth".to_string()),
+                kind: DeploymentKind::Ferriskey,
+                version: Version::new(26, 0, 0),
+                status: DeploymentStatus::Successful,
+                namespace: "tenant-a".to_string(),
+                environment: Environment::Development,
+                offer: None,
+                restored_from: None,
+                resources: DeploymentResources::DEFAULT,
+                created_by: UserId(Uuid::from_u128(2)),
+                created_at: at,
+                updated_at: at,
+                deployed_at: None,
+                deleted_at: None,
+                auto_upgrade: Default::default(),
+                maintenance_window: None,
+                network_access: NetworkAccess::Open,
+                last_verified_restore_at: None,
+                last_restore_drill_seconds: None,
+                log_shipping_enabled: false,
+                failure_reason: None,
+                iam_settings: Default::default(),
+                distribution: Default::default(),
+            };
+            Box::pin(async move { Ok(Some(found)) })
+        });
+        deployments
+    }
+
+    fn recording(times: usize) -> TestRepository {
         let mut write = MockMetricsWriteRepository::new();
         write
             .expect_record_bucket()
-            .times(1)
+            .times(times)
             .returning(|_| Box::pin(async { Ok(()) }));
 
-        let repository = TestRepository {
+        TestRepository {
             write,
             read: MockMetricsReadRepository::new(),
-        };
-        let service = MetricsServiceImpl::new(repository, allow(Permissions::empty()));
+        }
+    }
 
-        let command = RecordMetricBucketCommand::new(
-            DeploymentId(Uuid::new_v4()),
-            MetricKind::Requests,
-            at(),
-            42,
+    fn a_bucket() -> RecordMetricBucketCommand {
+        RecordMetricBucketCommand::new(DeploymentId(Uuid::new_v4()), MetricKind::Requests, at(), 42)
+    }
+
+    #[tokio::test]
+    async fn the_data_plane_hosting_a_deployment_records_its_buckets() {
+        let service = MetricsServiceImpl::new(
+            recording(1),
+            allow(Permissions::empty()),
+            speaking_for_dataplane(Some(HOST)),
+            hosted_on(HOST),
         );
 
-        assert!(service.record_bucket(command).await.is_ok());
+        assert!(service.record_bucket(herald(), a_bucket()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_is_not_a_data_plane_records_nothing() {
+        let service = MetricsServiceImpl::new(
+            recording(0),
+            allow(Permissions::ADMINISTRATOR),
+            speaking_for_dataplane(None),
+            hosted_on(HOST),
+        );
+
+        let refused = service.record_bucket(identity(), a_bucket()).await;
+
+        assert!(matches!(refused, Err(CoreError::PermissionDenied { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_data_plane_records_nothing_for_a_deployment_hosted_elsewhere() {
+        let service = MetricsServiceImpl::new(
+            recording(0),
+            allow(Permissions::empty()),
+            speaking_for_dataplane(Some(HOST + 1)),
+            hosted_on(HOST),
+        );
+
+        let refused = service.record_bucket(herald(), a_bucket()).await;
+
+        assert!(matches!(refused, Err(CoreError::PermissionDenied { .. })));
     }
 
     #[tokio::test]
     async fn reading_usage_without_view_instances_is_refused() {
         let repository = TestRepository::default();
-        let service = MetricsServiceImpl::new(repository, allow(Permissions::empty()));
+        let service = service(repository, allow(Permissions::empty()));
 
         let query = DeploymentUsageQuery::new(
             OrganisationId(Uuid::new_v4()),
@@ -246,7 +403,7 @@ mod tests {
             write: MockMetricsWriteRepository::new(),
             read: read_repository_returning_an_empty_series(),
         };
-        let service = MetricsServiceImpl::new(repository, allow(Permissions::VIEW_INSTANCES));
+        let service = service(repository, allow(Permissions::VIEW_INSTANCES));
 
         let query = DeploymentUsageQuery::new(
             OrganisationId(Uuid::new_v4()),
@@ -266,7 +423,7 @@ mod tests {
             write: MockMetricsWriteRepository::new(),
             read: read_repository_returning_an_empty_series(),
         };
-        let service = MetricsServiceImpl::new(repository, allow(Permissions::ADMINISTRATOR));
+        let service = service(repository, allow(Permissions::ADMINISTRATOR));
 
         let query = DeploymentUsageQuery::new(
             OrganisationId(Uuid::new_v4()),
@@ -283,7 +440,7 @@ mod tests {
     #[tokio::test]
     async fn active_users_without_view_instances_is_refused() {
         let repository = TestRepository::default();
-        let service = MetricsServiceImpl::new(repository, allow(Permissions::empty()));
+        let service = service(repository, allow(Permissions::empty()));
 
         let query = ActiveUsersQuery::new(
             OrganisationId(Uuid::new_v4()),
@@ -329,7 +486,7 @@ mod tests {
             write: MockMetricsWriteRepository::new(),
             read,
         };
-        let service = MetricsServiceImpl::new(repository, allow(Permissions::VIEW_INSTANCES));
+        let service = service(repository, allow(Permissions::VIEW_INSTANCES));
 
         let query = ActiveUsersQuery::new(
             OrganisationId(Uuid::new_v4()),

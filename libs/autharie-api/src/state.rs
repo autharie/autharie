@@ -13,6 +13,7 @@ use crate::{
     certificate::KubeCertificateSource,
     dataplane_releases::DataplaneReleases,
     errors::ApiError,
+    objectstore::announcement_images,
     quickwit::{QuickwitLogSearchIndex, QuickwitTraceSearchIndex},
     support::SupportRuntime,
 };
@@ -161,7 +162,8 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
     let resizers = customer_cluster_resizers(&args, &service, keys.as_ref());
     let service = service
         .with_cloud_providers(cloud)
-        .with_cluster_resizers(resizers);
+        .with_cluster_resizers(resizers)
+        .with_announcement_images(announcement_images(&args));
 
     // Best-effort, like every other optional integration here: a cluster
     // this pod cannot reach, or a Secret that never turns up, means no

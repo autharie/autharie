@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT count(*) AS \"count!\"\n            FROM announcements a\n            JOIN users u ON u.id = $1\n            WHERE announcement_reaches(a, u.id, $2)\n              AND a.published_at > u.created_at\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM announcement_reads r\n                  WHERE r.announcement_id = a.id AND r.user_id = u.id\n              )\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "188cc2f3952fb02bd9fdc2ff8f2e828d659736f8d21cba0ff12b64f1387de6d7"
+}

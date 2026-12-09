@@ -16,9 +16,13 @@ use std::{sync::Arc, time::Duration};
 
 use autharie_api::{
     args::{Args, ObjectStoreArgs},
-    objectstore::{ensure_archive_bucket, ensure_archive_bucket_within},
+    objectstore::{
+        announcement_images, ensure_announcement_image_bucket, ensure_archive_bucket,
+        ensure_archive_bucket_within,
+    },
 };
 use autharie_core::{
+    announcements::{ImageBytes, ImageKey, ports::AnnouncementImageStore},
     backups::{ArchivePrefix, ports::BackupStore},
     deployments::DeploymentId,
     organisation::OrganisationId,
@@ -102,6 +106,30 @@ async fn starting_up_gives_archives_somewhere_to_go() {
         .expect("the bucket the control plane ensured does not accept writes");
 
     assert_eq!(store.get(&at).await.unwrap(), Some(b"{}".to_vec()));
+}
+
+#[tokio::test]
+async fn starting_up_gives_announcement_images_a_bucket_of_their_own() {
+    let object_store = ObjectStoreArgs {
+        announcement_image_bucket: format!("autharie-test-{}", Uuid::new_v4().simple()),
+        ..args_or_skip!()
+    };
+    let args = args_for(object_store);
+    let images = announcement_images(&args);
+    let key = ImageKey::generate();
+    let image = ImageBytes::try_from(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+
+    ensure_announcement_image_bucket(args.clone()).await;
+    ensure_announcement_image_bucket(args).await;
+
+    images
+        .put(&key, &image)
+        .await
+        .expect("the bucket the control plane ensured does not accept an image");
+    assert_eq!(
+        images.get(&key).await.unwrap().as_deref(),
+        Some(image.as_slice())
+    );
 }
 
 #[tokio::test]

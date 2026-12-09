@@ -53,6 +53,7 @@ postgresql:
 
 objectStore:
   bucket: autharie-backups
+  announcementImageBucket: autharie-announcements
   encryption: managed
   # Created directly on the cluster: access-key, secret-key, sse-master-key.
   existingSecret: autharie-rustfs

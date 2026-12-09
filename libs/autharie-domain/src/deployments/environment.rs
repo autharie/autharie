@@ -11,7 +11,7 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::CoreError;
+use crate::{CoreError, deployments::DeploymentId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -66,20 +66,28 @@ const MAX_NAMESPACE: usize = 63;
 /// policies, quotas, the object store credentials the operator copies in --
 /// stopped separating them.
 ///
-/// An organisation's slug is unique by construction, and a live deployment's
-/// name is unique within its own organisation (the same partial index that
-/// backs hostname uniqueness), so `{organisation_slug}-{name}` cannot collide
-/// with another live deployment's namespace without a UUID discriminator
-/// standing in for it.
-pub fn namespace_for(organisation_slug: &str, name: &str) -> String {
-    let readable = slug(&format!("{organisation_slug}-{name}"));
+/// The organisation and the name are there for whoever reads the namespaces
+/// of a cluster. They do not make one unique: slugs contain hyphens, so `acme`
+/// with `corp-prod` and `acme-corp` with `prod` read the same, and a long pair
+/// is cut. The deployment's id is unique, so it ends every namespace, and no
+/// namespace a platform owns ends with one.
+pub fn namespace_for(organisation_slug: &str, name: &str, id: DeploymentId) -> String {
+    let discriminator = id.0.simple().to_string();
+    let room = MAX_NAMESPACE - discriminator.len() - 1;
 
-    readable
+    let readable = slug(&format!("{organisation_slug}-{name}"));
+    let readable = readable
         .chars()
-        .take(MAX_NAMESPACE)
+        .take(room)
         .collect::<String>()
         .trim_end_matches('-')
-        .to_string()
+        .to_string();
+
+    if readable.is_empty() {
+        return discriminator;
+    }
+
+    format!("{readable}-{discriminator}")
 }
 
 /// A DNS-1123 label: lowercase alphanumerics and hyphens, no run of hyphens,
@@ -105,24 +113,55 @@ pub(crate) fn slug(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
+
+    fn deployment(value: u128) -> DeploymentId {
+        DeploymentId(Uuid::from_u128(value))
+    }
 
     #[test]
     fn a_namespace_reads_as_the_organisation_and_the_deployment_it_holds() {
-        let namespace = namespace_for("acme", "acme api");
+        let namespace = namespace_for("acme", "acme api", deployment(1));
 
-        assert_eq!(namespace, "acme-acme-api");
+        assert_eq!(namespace, "acme-acme-api-00000000000000000000000000000001");
     }
 
-    /// The isolation bug this function exists for. Two organisations naming a
-    /// deployment the same thing used to share a namespace on a shared data
-    /// plane, and everything scoped to a namespace stopped separating them.
-    /// Their slugs differ, so the namespace they are given differs too.
     #[test]
     fn two_organisations_naming_a_deployment_alike_never_share_a_namespace() {
-        let one = namespace_for("acme", "demo");
-        let other = namespace_for("globex", "demo");
+        let one = namespace_for("acme", "demo", deployment(1));
+        let other = namespace_for("globex", "demo", deployment(2));
 
         assert_ne!(one, other);
+    }
+
+    #[test]
+    fn a_hyphen_in_an_organisation_slug_does_not_merge_two_namespaces() {
+        let one = namespace_for("acme", "corp-prod", deployment(1));
+        let other = namespace_for("acme-corp", "prod", deployment(2));
+
+        assert_ne!(one, other);
+    }
+
+    #[test]
+    fn two_long_names_cut_alike_do_not_share_a_namespace() {
+        let long = "a".repeat(200);
+
+        let one = namespace_for("acme", &long, deployment(1));
+        let other = namespace_for("acme", &format!("{long}b"), deployment(2));
+
+        assert_ne!(one, other);
+    }
+
+    #[test]
+    fn no_pair_of_names_gives_a_namespace_the_platform_owns() {
+        for (organisation_slug, name) in [("kube", "system"), ("default", ""), ("kube", "public")] {
+            let namespace = namespace_for(organisation_slug, name, deployment(1));
+
+            assert!(
+                namespace.ends_with("00000000000000000000000000000001"),
+                "no deployment id: {namespace}"
+            );
+        }
     }
 
     #[test]
@@ -133,9 +172,12 @@ mod tests {
             ("acme", "lots???of???separators"),
             ("acme", "a".repeat(200).as_str()),
             ("acme", ""),
+            ("", ""),
+            ("a".repeat(29).as_str(), "-"),
         ] {
-            let namespace = namespace_for(organisation_slug, name);
+            let namespace = namespace_for(organisation_slug, name, deployment(u128::MAX));
 
+            assert!(!namespace.is_empty(), "empty");
             assert!(namespace.len() <= MAX_NAMESPACE, "too long: {namespace}");
             assert!(!namespace.starts_with('-'), "leading hyphen: {namespace}");
             assert!(!namespace.ends_with('-'), "trailing hyphen: {namespace}");
@@ -149,16 +191,14 @@ mod tests {
         }
     }
 
-    /// A name long enough to fill the label truncates rather than panics --
-    /// there is no discriminator left to protect, so this only has to stay a
-    /// valid, bounded Kubernetes label.
     #[test]
-    fn a_very_long_name_truncates_rather_than_panics() {
+    fn a_very_long_name_is_cut_and_keeps_the_deployment_id() {
         let long = "a".repeat(200);
-        let namespace = namespace_for("acme", &long);
+        let namespace = namespace_for("acme", &long, deployment(7));
 
-        assert!(namespace.len() <= MAX_NAMESPACE);
+        assert_eq!(namespace.len(), MAX_NAMESPACE);
         assert!(namespace.starts_with("acme-"));
+        assert!(namespace.ends_with("-00000000000000000000000000000007"));
     }
 
     #[test]

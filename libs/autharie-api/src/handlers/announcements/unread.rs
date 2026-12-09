@@ -2,20 +2,11 @@ use autharie_auth::Identity;
 use autharie_core::announcements::ports::AnnouncementService;
 use axum::{Extension, extract::State};
 use axum_extra::routing::TypedPath;
-use serde::Serialize;
-use utoipa::ToSchema;
 
-use crate::{errors::ApiError, response::Response, state::AppState};
-
-#[derive(Serialize, ToSchema, PartialEq)]
-pub struct UnreadCount {
-    pub count: u64,
-}
-
-#[derive(Serialize, ToSchema, PartialEq)]
-pub struct UnreadAnnouncementsResponse {
-    pub data: UnreadCount,
-}
+use crate::{
+    errors::ApiError, handlers::announcements::UnreadAnnouncementsResponse, response::Response,
+    state::AppState,
+};
 
 #[derive(TypedPath)]
 #[typed_path("/announcements/unread")]
@@ -24,28 +15,26 @@ pub struct UnreadAnnouncementsRoute;
 #[utoipa::path(
     get,
     path = "/unread",
-    summary = "count the announcements the caller has not seen",
+    summary = "count the announcements the caller has not read",
     tag = "announcements",
-    description = "Published announcements whose publication is later than the caller's last \
-                   `PUT /announcements/seen`, or later than the caller's account when they \
-                   never opened the panel. Drafts are never counted.",
+    description = "Announcements that are live, meant for the caller, published after the \
+                   caller's account was created, and that the caller has not read. `important` \
+                   is the newest of them flagged important, to show once in a dialog.",
     responses(
-        (status = 200, description = "The number of unread announcements", body = UnreadAnnouncementsResponse),
+        (status = 200, description = "The unread count and the important announcement to show", body = UnreadAnnouncementsResponse),
         (status = 401, description = "Unauthorized", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)
     ),
     security(("bearer_auth" = []))
 )]
-pub async fn count_unread_announcements_handler(
+pub async fn unread_announcements_handler(
     _: UnreadAnnouncementsRoute,
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
 ) -> Result<Response<UnreadAnnouncementsResponse>, ApiError> {
-    let count = state.service.count_unread_announcements(identity).await?;
+    let unread = state.service.unread_announcements(identity).await?;
 
-    Ok(Response::OK(UnreadAnnouncementsResponse {
-        data: UnreadCount { count },
-    }))
+    Ok(Response::OK(unread.into()))
 }
 
 #[cfg(test)]
@@ -54,8 +43,8 @@ mod tests {
     use crate::test_helpers::{app_state, user_identity};
 
     #[tokio::test]
-    async fn count_unread_announcements_maps_service_error() {
-        let result = count_unread_announcements_handler(
+    async fn unread_announcements_maps_service_error() {
+        let result = unread_announcements_handler(
             UnreadAnnouncementsRoute,
             State(app_state()),
             Extension(user_identity("user-1")),

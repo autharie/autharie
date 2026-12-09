@@ -190,6 +190,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spec_iam_applications_2_an_invalid_application_body_never_reaches_the_port() {
+        for operation in [
+            json!({ "type": "applications.create", "name": "", "kind": "spa", "client_id": "a" }),
+            json!({ "type": "applications.update", "id": SEARCH }),
+            json!({ "type": "applications.delete", "id": "nope" }),
+        ] {
+            let port = Arc::new(FakeInstance::default());
+            let mut bad = payload("2026-10-24T12:05:00Z");
+            bad["operation"] = operation;
+
+            let error = handler(&port)
+                .handle(event(bad))
+                .await
+                .expect_err("invalid");
+
+            assert!(matches!(error, GenesisError::InvalidPayload { .. }));
+            assert!(port.requests.lock().expect("not poisoned").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_2_a_valid_application_body_is_written_as_is() {
+        let port = Arc::new(FakeInstance::default());
+        let mut good = payload("2026-10-24T12:05:00Z");
+        good["operation"] = json!({ "type": "applications.delete", "id": REQUEST });
+
+        handler(&port).handle(event(good)).await.expect("written");
+
+        let requests = port.requests.lock().expect("not poisoned");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].1.operation,
+            format!(r#"{{"type":"applications.delete","id":"{REQUEST}"}}"#)
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_iam_application_detail_3_an_extended_update_and_a_reveal_are_written_as_is() {
+        for operation in [
+            json!({
+                "type": "applications.update", "id": REQUEST,
+                "access_token_lifetime": null,
+                "redirect_uris": [{ "value": "https://a.test/cb", "enabled": false }]
+            }),
+            json!({ "type": "applications.reveal_secret", "id": REQUEST }),
+        ] {
+            let port = Arc::new(FakeInstance::default());
+            let mut good = payload("2026-10-24T12:05:00Z");
+            good["operation"] = operation.clone();
+
+            handler(&port).handle(event(good)).await.expect("written");
+
+            let requests = port.requests.lock().expect("not poisoned");
+            assert_eq!(requests.len(), 1);
+            let stored: Value = serde_json::from_str(&requests[0].1.operation).unwrap();
+            assert_eq!(stored, operation);
+        }
+    }
+
+    #[tokio::test]
     async fn a_failing_write_is_an_error_so_the_action_is_retried_without_leaking_the_search() {
         let port = Arc::new(FakeInstance::default());
         *port.fail.lock().expect("not poisoned") = true;

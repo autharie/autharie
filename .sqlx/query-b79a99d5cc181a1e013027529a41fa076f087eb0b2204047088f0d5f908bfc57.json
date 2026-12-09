@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT a.id, a.title, a.category, a.important, a.image_key, a.points, a.action,\n                   a.audience,\n                   ARRAY(\n                       SELECT o.organisation_id\n                       FROM announcement_organisations o\n                       WHERE o.announcement_id = a.id\n                       ORDER BY o.organisation_id\n                   ) AS \"organisation_ids!\",\n                   a.published_at, a.expires_at, a.created_at, a.updated_at\n            FROM announcements a\n            WHERE a.id = $1\n            FOR UPDATE OF a\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "category",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "important",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "image_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "points",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "action",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "audience",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "organisation_ids!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 9,
+        "name": "published_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      null,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "b79a99d5cc181a1e013027529a41fa076f087eb0b2204047088f0d5f908bfc57"
+}
