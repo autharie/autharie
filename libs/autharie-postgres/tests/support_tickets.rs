@@ -24,7 +24,7 @@ use autharie_postgres::{
     dataplane::PostgresDataPlaneRepository, support::PostgresSupportRepository,
     user::PostgresUserRepository,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
@@ -822,7 +822,7 @@ async fn only_due_events_are_claimed_and_a_claim_leases_them() {
             .create_ticket(member.identity, member.organisation, command())
             .await?;
         let mine = outbox_ids(&tx, thread.ticket.id).await?;
-        let now = Utc::now() + chrono::Duration::seconds(1);
+        let now = (Utc::now() + chrono::Duration::seconds(1)).trunc_subsecs(6);
 
         let early = claim_mine(&tx, &mine, now - chrono::Duration::hours(1)).await?;
         let first = claim_mine(&tx, &mine, now).await?;
@@ -864,7 +864,7 @@ async fn an_event_waits_for_the_earlier_pending_events_of_its_ticket() {
             .await?;
         let mine = outbox_ids(&tx, id).await?;
         let repo = PostgresSupportRepository::new(&tx);
-        let now = Utc::now() + chrono::Duration::seconds(1);
+        let now = (Utc::now() + chrono::Duration::seconds(1)).trunc_subsecs(6);
         let later = now + chrono::Duration::hours(1);
 
         let first = claim_mine(&tx, &mine, now).await?;
