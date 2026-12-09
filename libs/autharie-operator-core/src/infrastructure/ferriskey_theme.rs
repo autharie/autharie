@@ -109,7 +109,6 @@ impl InstanceThemePort for KubeInstanceTheme {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
 
     use super::*;
     use crate::infrastructure::test_support::serve;
@@ -211,9 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_server_is_a_retry() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let url = "http://127.0.0.1:0".to_string();
 
         let result = FerriskeyThemeClient::new()
             .put_theme(&url, &credentials(), &json!({}))
