@@ -581,6 +581,68 @@ impl SupportEvent {
     }
 }
 
+pub const MAX_ATTEMPTS: i32 = 8;
+pub const LEASE_MINUTES: i64 = 2;
+pub const CLAIM_BATCH: usize = 20;
+const BACKOFF_MINUTES: [i64; 5] = [1, 5, 30, 120, 720];
+const ERROR_LIMIT: usize = 500;
+
+pub fn retry_delay(attempts: i32) -> chrono::Duration {
+    let index = usize::try_from(attempts.saturating_sub(1)).unwrap_or(0);
+    let minutes = BACKOFF_MINUTES
+        .get(index)
+        .copied()
+        .unwrap_or(BACKOFF_MINUTES[BACKOFF_MINUTES.len() - 1]);
+
+    chrono::Duration::minutes(minutes)
+}
+
+pub fn gives_up(attempts: i32) -> bool {
+    attempts >= MAX_ATTEMPTS
+}
+
+pub fn short_error(text: &str) -> String {
+    text.chars().take(ERROR_LIMIT).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxState {
+    Pending,
+    Sent,
+    Failed,
+}
+
+impl OutboxState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn blocks_successors(&self) -> bool {
+        matches!(self, Self::Pending)
+    }
+}
+
+pub fn may_send(
+    candidate: (DateTime<Utc>, Uuid),
+    siblings: &[(DateTime<Utc>, Uuid, OutboxState)],
+) -> bool {
+    !siblings
+        .iter()
+        .any(|(at, id, state)| (*at, *id) < candidate && state.blocks_successors())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutboxEntry {
+    pub id: OutboxId,
+    pub kind: EventKind,
+    pub payload: Value,
+    pub attempts: i32,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -787,5 +849,58 @@ mod tests {
 
         assert!(event.payload.get("message").is_none());
         assert_eq!(event.payload["ticket"]["status"], json!("done"));
+    }
+
+    #[test]
+    fn the_back_off_follows_the_schedule_and_clamps() {
+        let minutes = |attempts| retry_delay(attempts).num_minutes();
+
+        assert_eq!([1, 2, 3, 4, 5].map(minutes), [1, 5, 30, 120, 720]);
+        assert_eq!([6, 7, 8, 50].map(minutes), [720, 720, 720, 720]);
+        assert_eq!(minutes(0), 1);
+    }
+
+    #[test]
+    fn the_event_is_given_up_at_eight_attempts() {
+        assert!(!gives_up(7));
+        assert!(gives_up(8));
+        assert!(gives_up(9));
+    }
+
+    #[test]
+    fn an_error_is_cut_to_five_hundred_characters() {
+        assert_eq!(short_error("boom"), "boom");
+        assert_eq!(short_error(&"é".repeat(900)).chars().count(), 500);
+    }
+
+    #[test]
+    fn only_a_pending_earlier_event_blocks_a_later_one() {
+        let at = Utc::now();
+        let earlier = |state| [(at, Uuid::from_u128(1), state)];
+        let later = (at, Uuid::from_u128(2));
+
+        assert!(!may_send(later, &earlier(OutboxState::Pending)));
+        assert!(may_send(later, &earlier(OutboxState::Sent)));
+        assert!(may_send(later, &earlier(OutboxState::Failed)));
+    }
+
+    #[test]
+    fn a_later_event_never_blocks_an_earlier_one() {
+        let at = Utc::now();
+        let later = [(at, Uuid::from_u128(2), OutboxState::Pending)];
+
+        assert!(may_send((at, Uuid::from_u128(1)), &later));
+        assert!(may_send(
+            (at, Uuid::from_u128(1)),
+            &[(
+                at + chrono::Duration::seconds(1),
+                Uuid::from_u128(0),
+                OutboxState::Pending
+            )]
+        ));
+        assert!(!may_send(
+            (at + chrono::Duration::seconds(1), Uuid::from_u128(0)),
+            &later
+        ));
     }
 }

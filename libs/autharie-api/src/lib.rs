@@ -47,6 +47,7 @@ pub mod response;
 pub mod router;
 pub mod state;
 pub mod support;
+pub mod support_worker;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {

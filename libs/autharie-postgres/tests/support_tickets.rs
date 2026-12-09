@@ -11,9 +11,9 @@ use autharie_domain::{
     deployments::DeploymentId,
     organisation::OrganisationId,
     support::{
-        Application, AuthorKind, BoundedJson, Category, MessageBody, MessageId, Scope, Severity,
-        Subject, SupportError, SupportEvent, Ticket, TicketId, TicketMessage, TicketPage,
-        TicketReference, TicketStatus,
+        Application, AuthorKind, BoundedJson, Category, MessageBody, MessageId, OutboxEntry,
+        OutboxId, Scope, Severity, Subject, SupportError, SupportEvent, Ticket, TicketId,
+        TicketMessage, TicketPage, TicketReference, TicketStatus,
         commands::{CreateTicketCommand, ListTicketsCommand},
         ports::{SupportPolicy, SupportRepository, SupportService},
         service::SupportServiceImpl,
@@ -24,7 +24,7 @@ use autharie_postgres::{
     dataplane::PostgresDataPlaneRepository, support::PostgresSupportRepository,
     user::PostgresUserRepository,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
@@ -338,6 +338,32 @@ impl SupportRepository for FailingMessages<'_> {
         command: &ListTicketsCommand,
     ) -> Result<TicketPage, CoreError> {
         self.0.list(organisation_id, command).await
+    }
+
+    async fn claim_due_events(
+        &self,
+        now: DateTime<Utc>,
+        limit: usize,
+        lease_until: DateTime<Utc>,
+    ) -> Result<Vec<OutboxEntry>, CoreError> {
+        self.0.claim_due_events(now, limit, lease_until).await
+    }
+
+    async fn mark_sent(&self, id: OutboxId, at: DateTime<Utc>) -> Result<(), CoreError> {
+        self.0.mark_sent(id, at).await
+    }
+
+    async fn mark_failed(
+        &self,
+        id: OutboxId,
+        attempts: i32,
+        next_attempt_at: DateTime<Utc>,
+        error: &str,
+        give_up: bool,
+    ) -> Result<(), CoreError> {
+        self.0
+            .mark_failed(id, attempts, next_attempt_at, error, give_up)
+            .await
     }
 }
 
@@ -743,4 +769,227 @@ async fn tickets_list_newest_update_first_and_page_by_cursor() {
     assert_eq!(second.0, [first.1[2]]);
     assert!(second.1.is_none());
     assert!(!other_organisation);
+}
+
+const BIG_BATCH: usize = 1_000;
+
+async fn outbox_ids(tx: &SharedTx<'_>, ticket: TicketId) -> Result<Vec<OutboxId>, CoreError> {
+    let mut guard = tx.lock().await;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM support_outbox WHERE ticket_id = $1 ORDER BY created_at, id",
+    )
+    .bind(ticket.0)
+    .fetch_all(&mut ***guard)
+    .await
+    .map_err(map_err)?;
+
+    Ok(ids.into_iter().map(OutboxId).collect())
+}
+
+async fn claim_mine(
+    tx: &SharedTx<'_>,
+    mine: &[OutboxId],
+    now: DateTime<Utc>,
+) -> Result<Vec<OutboxId>, CoreError> {
+    let lease = now + chrono::Duration::minutes(2);
+    let claimed = PostgresSupportRepository::new(tx)
+        .claim_due_events(now, BIG_BATCH, lease)
+        .await?;
+
+    Ok(claimed
+        .into_iter()
+        .map(|entry| entry.id)
+        .filter(|id| mine.contains(id))
+        .collect())
+}
+
+async fn next_attempt(tx: &SharedTx<'_>, id: OutboxId) -> Result<DateTime<Utc>, CoreError> {
+    let mut guard = tx.lock().await;
+    sqlx::query_scalar("SELECT next_attempt_at FROM support_outbox WHERE id = $1")
+        .bind(id.0)
+        .fetch_one(&mut ***guard)
+        .await
+        .map_err(map_err)
+}
+
+#[tokio::test]
+async fn only_due_events_are_claimed_and_a_claim_leases_them() {
+    let (pool, _serial) = pool_or_skip!();
+
+    let outcome: Result<_, CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
+        let member = a_member(&tx).await?;
+        let thread = service(&tx)
+            .create_ticket(member.identity, member.organisation, command())
+            .await?;
+        let mine = outbox_ids(&tx, thread.ticket.id).await?;
+        let now = (Utc::now() + chrono::Duration::seconds(1)).trunc_subsecs(6);
+
+        let early = claim_mine(&tx, &mine, now - chrono::Duration::hours(1)).await?;
+        let first = claim_mine(&tx, &mine, now).await?;
+        let leased_until = next_attempt(&tx, mine[0]).await?;
+        let again = claim_mine(&tx, &mine, now).await?;
+        let after_lease = claim_mine(&tx, &mine, now + chrono::Duration::minutes(3)).await?;
+
+        Ok((mine, early, first, leased_until, again, after_lease, now))
+    })
+    .await;
+
+    let (mine, early, first, leased_until, again, after_lease, now) = outcome.expect("a claim");
+    assert!(early.is_empty());
+    assert_eq!(first, mine);
+    assert_eq!(leased_until, now + chrono::Duration::minutes(2));
+    assert!(again.is_empty());
+    assert_eq!(after_lease, mine);
+}
+
+#[tokio::test]
+async fn an_event_waits_for_the_earlier_pending_events_of_its_ticket() {
+    let (pool, _serial) = pool_or_skip!();
+
+    let outcome: Result<_, CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
+        let member = a_member(&tx).await?;
+        let svc = service(&tx);
+        let thread = svc
+            .create_ticket(member.identity.clone(), member.organisation, command())
+            .await?;
+        let id = thread.ticket.id;
+        svc.reply(
+            member.identity.clone(),
+            member.organisation,
+            id,
+            body("more"),
+        )
+        .await?;
+        svc.reply(member.identity, member.organisation, id, body("again"))
+            .await?;
+        let mine = outbox_ids(&tx, id).await?;
+        let repo = PostgresSupportRepository::new(&tx);
+        let now = (Utc::now() + chrono::Duration::seconds(1)).trunc_subsecs(6);
+        let later = now + chrono::Duration::hours(1);
+
+        let first = claim_mine(&tx, &mine, now).await?;
+        let blocked = claim_mine(&tx, &mine, now + chrono::Duration::seconds(30)).await?;
+
+        repo.mark_failed(mine[0], 1, later + chrono::Duration::days(1), "boom", false)
+            .await?;
+        let held_by_a_retry = claim_mine(&tx, &mine, later).await?;
+
+        repo.mark_sent(mine[0], now).await?;
+        let second = claim_mine(&tx, &mine, later).await?;
+
+        repo.mark_failed(mine[1], 8, later, "gave up", true).await?;
+        let third = claim_mine(&tx, &mine, later + chrono::Duration::minutes(3)).await?;
+
+        Ok((mine, first, blocked, held_by_a_retry, second, third))
+    })
+    .await;
+
+    let (mine, first, blocked, held_by_a_retry, second, third) = outcome.expect("a claim");
+    assert_eq!(first, [mine[0]]);
+    assert!(blocked.is_empty(), "the leased first event still blocks");
+    assert!(held_by_a_retry.is_empty(), "a retry pending blocks");
+    assert_eq!(second, [mine[1]]);
+    assert_eq!(third, [mine[2]], "a given-up event does not block");
+}
+
+#[tokio::test]
+async fn a_failure_is_recorded_and_a_give_up_is_final() {
+    let (pool, _serial) = pool_or_skip!();
+
+    let outcome: Result<_, CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
+        let member = a_member(&tx).await?;
+        let thread = service(&tx)
+            .create_ticket(member.identity, member.organisation, command())
+            .await?;
+        let mine = outbox_ids(&tx, thread.ticket.id).await?;
+        let repo = PostgresSupportRepository::new(&tx);
+        let at = Utc::now();
+
+        repo.mark_failed(mine[0], 2, at, "later", false).await?;
+        let retry = row(&tx, mine[0]).await?;
+        repo.mark_failed(mine[0], 8, at, "never", true).await?;
+        let failed = row(&tx, mine[0]).await?;
+        repo.mark_sent(mine[0], at).await?;
+        let sent = row(&tx, mine[0]).await?;
+
+        Ok((retry, failed, sent))
+    })
+    .await;
+
+    let (retry, failed, sent) = outcome.expect("the writes");
+    assert_eq!(retry, ("pending".into(), 2, Some("later".into()), false));
+    assert_eq!(failed, ("failed".into(), 8, Some("never".into()), false));
+    assert_eq!(sent, ("sent".into(), 8, None, true));
+}
+
+type OutboxRow = (String, i32, Option<String>, bool);
+
+async fn row(tx: &SharedTx<'_>, id: OutboxId) -> Result<OutboxRow, CoreError> {
+    let mut guard = tx.lock().await;
+    sqlx::query_as(
+        "SELECT state, attempts, last_error, sent_at IS NOT NULL FROM support_outbox WHERE id = $1",
+    )
+    .bind(id.0)
+    .fetch_one(&mut ***guard)
+    .await
+    .map_err(map_err)
+}
+
+#[tokio::test]
+async fn two_workers_never_claim_the_same_event() {
+    let (_single, _serial) = pool_or_skip!();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(3)
+        .connect(&std::env::var("DATABASE_URL").expect("checked by pool()"))
+        .await
+        .expect("a pool");
+
+    let (member, ticket, mine) = with_tx(&pool, map_err, async |tx| {
+        let member = a_member(&tx).await?;
+        let thread = service(&tx)
+            .create_ticket(member.identity.clone(), member.organisation, command())
+            .await?;
+        let mine = outbox_ids(&tx, thread.ticket.id).await?;
+
+        Ok((member, thread.ticket.id, mine))
+    })
+    .await
+    .expect("seeded");
+    let now = Utc::now() + chrono::Duration::seconds(1);
+
+    let outcome: Result<_, CoreError> = in_scratch_tx(&pool, map_err, async |first| {
+        let held = claim_mine(&first, &mine, now).await?;
+        let rival = with_tx(&pool, map_err, async |second| {
+            claim_mine(&second, &mine, now).await
+        })
+        .await?;
+
+        Ok((held, rival))
+    })
+    .await;
+
+    let cleanup: Result<(), CoreError> = with_tx(&pool, map_err, async |tx| {
+        let mut guard = tx.lock().await;
+        for (sql, target) in [
+            ("DELETE FROM support_tickets WHERE id = $1", ticket.0),
+            (
+                "DELETE FROM organisations WHERE id = $1",
+                member.organisation.0,
+            ),
+            ("DELETE FROM users WHERE id = $1", member.user),
+        ] {
+            sqlx::query(sql)
+                .bind(target)
+                .execute(&mut ***guard)
+                .await
+                .map_err(map_err)?;
+        }
+        Ok(())
+    })
+    .await;
+    cleanup.expect("cleanup");
+
+    let (held, rival) = outcome.expect("both claims");
+    assert_eq!(held, mine);
+    assert!(rival.is_empty());
 }

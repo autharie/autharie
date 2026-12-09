@@ -8,9 +8,10 @@ use autharie_domain::{
     deployments::DeploymentId,
     organisation::OrganisationId,
     support::{
-        Application, BoundedJson, Category, MessageBody, MessageId, Requester, Scope, Subject,
-        SupportError, SupportEvent, Ticket, TicketCursor, TicketId, TicketMessage, TicketPage,
-        TicketReference, TicketStatus, commands::ListTicketsCommand, ports::SupportRepository,
+        Application, BoundedJson, Category, EventKind, MessageBody, MessageId, OutboxEntry,
+        OutboxId, Requester, Scope, Subject, SupportError, SupportEvent, Ticket, TicketCursor,
+        TicketId, TicketMessage, TicketPage, TicketReference, TicketStatus,
+        commands::ListTicketsCommand, ports::SupportRepository,
     },
     user::UserId,
 };
@@ -377,6 +378,113 @@ impl SupportRepository for PostgresSupportRepository<'_> {
             tickets,
             next_cursor,
         })
+    }
+
+    async fn claim_due_events(
+        &self,
+        now: DateTime<Utc>,
+        limit: usize,
+        lease_until: DateTime<Utc>,
+    ) -> Result<Vec<OutboxEntry>, CoreError> {
+        let mut rows = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query!(
+                r#"
+                WITH due AS (
+                    SELECT o.id
+                    FROM support_outbox o
+                    WHERE o.state = 'pending'
+                      AND o.next_attempt_at <= $1
+                      AND NOT EXISTS (
+                          SELECT 1 FROM support_outbox earlier
+                          WHERE earlier.ticket_id = o.ticket_id
+                            AND earlier.state = 'pending'
+                            AND (earlier.created_at, earlier.id) < (o.created_at, o.id)
+                      )
+                    ORDER BY o.created_at, o.id
+                    LIMIT $2
+                    FOR UPDATE OF o SKIP LOCKED
+                )
+                UPDATE support_outbox
+                SET next_attempt_at = $3
+                FROM due
+                WHERE support_outbox.id = due.id
+                RETURNING support_outbox.id AS "id!", event AS "event!", payload AS "payload!",
+                          attempts AS "attempts!", created_at AS "created_at!"
+                "#,
+                now,
+                limit as i64,
+                lease_until,
+            )
+            .fetch_all(&mut ***tx)
+            .await
+            .map_err(database_error("claim the support events"))?
+        };
+
+        rows.sort_by_key(|row| (row.created_at, row.id));
+
+        rows.into_iter()
+            .map(|row| {
+                let kind = row.event.parse::<EventKind>().map_err(|e| {
+                    CoreError::InternalError(format!(
+                        "stored support event {} is invalid: {e}",
+                        row.id
+                    ))
+                })?;
+
+                Ok(OutboxEntry {
+                    id: OutboxId(row.id),
+                    kind,
+                    payload: row.payload,
+                    attempts: row.attempts,
+                })
+            })
+            .collect()
+    }
+
+    async fn mark_sent(&self, id: OutboxId, at: DateTime<Utc>) -> Result<(), CoreError> {
+        let mut tx = self.tx.lock().await;
+        sqlx::query!(
+            "UPDATE support_outbox SET state = 'sent', sent_at = $2, last_error = NULL WHERE id = $1",
+            id.0,
+            at
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("mark the support event sent"))?;
+
+        Ok(())
+    }
+
+    async fn mark_failed(
+        &self,
+        id: OutboxId,
+        attempts: i32,
+        next_attempt_at: DateTime<Utc>,
+        error: &str,
+        give_up: bool,
+    ) -> Result<(), CoreError> {
+        let mut tx = self.tx.lock().await;
+        sqlx::query!(
+            r#"
+            UPDATE support_outbox
+            SET attempts = $2,
+                next_attempt_at = $3,
+                last_error = $4,
+                state = CASE WHEN $5 THEN 'failed' ELSE 'pending' END
+            WHERE id = $1
+            "#,
+            id.0,
+            attempts,
+            next_attempt_at,
+            error,
+            give_up
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("record the support event failure"))?;
+
+        Ok(())
     }
 }
 
