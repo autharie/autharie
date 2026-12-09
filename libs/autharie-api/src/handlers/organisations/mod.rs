@@ -6,6 +6,7 @@ use crate::{
     handlers::organisations::{
         create_organisation::{__path_create_organisation_handler, create_organisation_handler},
         enabled_features::{__path_list_enabled_features_handler, list_enabled_features_handler},
+        exit_surveys::{__path_create_exit_survey_handler, create_exit_survey_handler},
         list_offers::{__path_list_offers_handler, list_offers_handler},
         organisation_settings::{
             __path_get_organisation_handler, __path_update_organisation_handler,
@@ -18,6 +19,7 @@ use crate::{
 
 pub mod create_organisation;
 pub mod enabled_features;
+pub mod exit_surveys;
 pub mod list_offers;
 pub mod organisation_settings;
 
@@ -25,6 +27,7 @@ pub mod organisation_settings;
 #[openapi(
     paths(
         create_organisation_handler,
+        create_exit_survey_handler,
         list_offers_handler,
         list_enabled_features_handler,
         get_organisation_handler,
@@ -45,6 +48,7 @@ pub struct OrganisationApiDoc;
 fn routes() -> Router<AppState> {
     Router::new()
         .typed_post(create_organisation_handler)
+        .typed_post(create_exit_survey_handler)
         .typed_get(list_offers_handler)
         .typed_get(list_enabled_features_handler)
         .typed_get(get_organisation_handler)

@@ -37,6 +37,9 @@ pub mod deployments;
 pub mod dataplane;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod exit_surveys;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod features;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -120,6 +123,7 @@ pub mod registry {
         pub struct ClusterClaims;
         pub struct ClusterInventory;
         pub struct DataPlane;
+        pub struct ExitSurvey;
         pub struct FeatureFlag;
         pub struct FleetAudit;
         pub struct Deployment;
@@ -191,6 +195,7 @@ mod registry_completeness {
         assert_registered::<domain::Backup>();
         assert_registered::<domain::BackupSchedule>();
         assert_registered::<domain::DataPlane>();
+        assert_registered::<domain::ExitSurvey>();
         assert_registered::<domain::FeatureFlag>();
         assert_registered::<domain::FleetAudit>();
         assert_registered::<domain::Deployment>();

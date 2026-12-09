@@ -23,6 +23,7 @@ use crate::{
             __path_get_deployment_downtime_handler, get_deployment_downtime_handler,
         },
         deployment_uptime::{__path_get_deployment_uptime_handler, get_deployment_uptime_handler},
+        exit_surveys::{__path_exit_survey_summary_handler, exit_survey_summary_handler},
         features::{
             __path_list_platform_features_handler, __path_list_tenant_features_handler,
             __path_set_feature_default_handler, __path_set_tenant_feature_handler,
@@ -67,6 +68,7 @@ pub mod announcements;
 pub mod dataplane_upgrades;
 pub mod deployment_downtime;
 pub mod deployment_uptime;
+pub mod exit_surveys;
 pub mod features;
 pub mod fleet_audit_log;
 pub mod list_estate_deployments;
@@ -95,6 +97,7 @@ pub mod signals;
         list_dataplane_versions_handler,
         get_deployment_downtime_handler,
         get_deployment_uptime_handler,
+        exit_survey_summary_handler,
         list_estate_deployments_handler,
         list_fleet_audit_log_handler,
         list_platform_features_handler,
@@ -139,6 +142,7 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(list_dataplane_versions_handler)
         .typed_get(get_deployment_downtime_handler)
         .typed_get(get_deployment_uptime_handler)
+        .typed_get(exit_survey_summary_handler)
         .typed_get(list_estate_deployments_handler)
         .typed_get(list_fleet_audit_log_handler)
         .typed_get(list_platform_features_handler)

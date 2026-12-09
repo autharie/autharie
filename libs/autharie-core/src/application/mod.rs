@@ -35,6 +35,7 @@ pub mod dataplane_upgrade;
 pub mod dataplane_upgrade_request;
 mod deployment;
 mod dns;
+mod exit_surveys;
 mod feature_flags;
 pub mod iam;
 pub mod iam_settings;
