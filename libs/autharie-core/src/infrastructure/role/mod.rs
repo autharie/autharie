@@ -4,7 +4,8 @@ pub use permission_provider::RolePermissionProvider;
 
 use autharie_persistence::SharedTx;
 use autharie_postgres::{
-    organisation::PostgresOrganisationRepository, user::PostgresUserRepository,
+    organisation::PostgresOrganisationRepository, role::PostgresRoleRepository,
+    user::PostgresUserRepository,
 };
 
 /// The permission provider every policy is built with.
@@ -15,9 +16,14 @@ use autharie_postgres::{
 /// the same transaction has just written.
 pub fn permissions_in<'tx>(
     tx: &SharedTx<'tx>,
-) -> RolePermissionProvider<PostgresOrganisationRepository<'tx>, PostgresUserRepository<'tx>> {
+) -> RolePermissionProvider<
+    PostgresOrganisationRepository<'tx>,
+    PostgresUserRepository<'tx>,
+    PostgresRoleRepository<'tx>,
+> {
     RolePermissionProvider::new(
         PostgresOrganisationRepository::new(tx),
         PostgresUserRepository::new(tx),
+        PostgresRoleRepository::new(tx),
     )
 }

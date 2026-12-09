@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE api_tokens\n                SET revoked_at = $3\n                WHERE organisation_id = $1 AND id = $2 AND revoked_at IS NULL\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "08ef88d3b04c24fc0da6cd68a10078a3bfb2ac15fef32b52a7bc2364b111a051"
+}

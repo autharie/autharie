@@ -586,6 +586,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -833,6 +834,7 @@ dependencies = [
  "autharie-auth",
  "autharie-domain",
  "autharie-macros",
+ "autharie-permission",
  "autharie-persistence",
  "base64 0.22.1",
  "chrono",

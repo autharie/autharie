@@ -117,6 +117,8 @@ impl UpgradeService for AutharieService {
         // Resolved before the upgrade is accepted, so an identity the platform
         // cannot name fails without having moved anything. A run that cannot
         // say who asked is the one thing this record exists to prevent.
+        autharie_domain::api_tokens::service::refuse_api_token(&identity)?;
+
         let asked_by = user_repository
             .find_by_sub(identity.id())
             .await?

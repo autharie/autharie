@@ -24,6 +24,7 @@ use crate::{
 mod action;
 pub mod agents;
 mod announcements;
+mod api_tokens;
 mod audit;
 mod auth;
 mod auth_pages;

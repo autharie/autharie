@@ -7,6 +7,7 @@ use crate::dataplane::value_objects::DataPlaneId;
 pub mod action;
 pub mod agents;
 pub mod announcements;
+pub mod api_tokens;
 pub mod audit;
 pub mod auth_pages;
 pub mod backups;
@@ -310,6 +311,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     AuthPage(#[from] crate::auth_pages::AuthPageError),
+
+    #[error(transparent)]
+    ApiToken(#[from] crate::api_tokens::ApiTokenError),
 
     #[error(transparent)]
     CustomDomain(#[from] crate::custom_domains::CustomDomainError),

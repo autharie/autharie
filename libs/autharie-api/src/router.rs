@@ -42,6 +42,7 @@ pub async fn service_auth_middleware(
 async fn service_auth<T, F, Fut>(State(state): State<T>, req: Request, next: F) -> Response
 where
     T: autharie_core::auth::ports::AuthService
+        + autharie_core::api_tokens::ports::ApiTokenAuthenticator
         + autharie_core::user::ports::UserService
         + autharie_core::organisation::ports::OrganisationMcpSwitch
         + Clone
@@ -223,6 +224,22 @@ mod tests {
                     }))
                 }
             })
+        }
+    }
+
+    impl autharie_core::api_tokens::ports::ApiTokenAuthenticator for FakeAuthService {
+        fn authenticate_api_token(
+            &self,
+            _bearer: &str,
+        ) -> impl Future<Output = Result<Identity, CoreError>> + Send {
+            Box::pin(async move { Err(CoreError::InvalidIdentity) })
+        }
+
+        fn record_api_token_use(
+            &self,
+            _id: autharie_core::api_tokens::ApiTokenId,
+        ) -> impl Future<Output = Result<(), CoreError>> + Send {
+            Box::pin(async move { Ok(()) })
         }
     }
 
