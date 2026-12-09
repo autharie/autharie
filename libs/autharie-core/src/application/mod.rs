@@ -26,6 +26,7 @@ pub mod agents;
 mod announcements;
 mod audit;
 mod auth;
+mod auth_pages;
 mod backup;
 mod billing;
 mod catalog;

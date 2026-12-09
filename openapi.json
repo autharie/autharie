@@ -6997,6 +6997,348 @@
         ]
       }
     },
+    "/organisations/{organisation_id}/deployments/{deployment_id}/branding/{realm}/pages": {
+      "get": {
+        "tags": [
+          "branding"
+        ],
+        "summary": "list the authentication pages of a realm",
+        "description": "The page types of the realm that have a stored document, sorted by `page_type`. Needs the permission that reads the realm's themes.",
+        "operationId": "list_auth_pages_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "realm",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored pages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthPagesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The realm is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not view this deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/organisations/{organisation_id}/deployments/{deployment_id}/branding/{realm}/pages/{page_type}": {
+      "put": {
+        "tags": [
+          "branding"
+        ],
+        "summary": "save an authentication page",
+        "description": "Stores the document of a page type. The first save is version 1 and each save adds one. Without `version` the page is created, and it is a 409 when it already exists. With `version` it must match the stored one, or it is a 409. The body is at most 128 KiB. Needs the permission that changes the realm's themes.",
+        "operationId": "put_auth_page_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "realm",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutAuthPageBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The page as saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthPageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The page type, the realm or the document (field named in the message) is not valid, or the body is over 128 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not change this deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The version is stale or missing, or none exists for a page that is not stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "branding"
+        ],
+        "summary": "reset an authentication page",
+        "description": "Removes the stored document of a page type. Answers 204 when nothing was stored. Needs the permission that changes the realm's themes.",
+        "operationId": "delete_auth_page_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "realm",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The page is not stored any more"
+          },
+          "400": {
+            "description": "The page type or the realm is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not change this deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/organisations/{organisation_id}/deployments/{deployment_id}/branding/{realm}/smtp": {
       "get": {
         "tags": [
@@ -19780,6 +20122,55 @@
           }
         ]
       },
+      "AuthPage": {
+        "type": "object",
+        "required": [
+          "page_type",
+          "document",
+          "version",
+          "updated_at"
+        ],
+        "properties": {
+          "document": {
+            "type": "object"
+          },
+          "page_type": {
+            "$ref": "#/components/schemas/PageType"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "$ref": "#/components/schemas/PageVersion"
+          }
+        }
+      },
+      "AuthPageResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AuthPage"
+          }
+        }
+      },
+      "AuthPagesResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthPage"
+            }
+          }
+        }
+      },
       "AutoUpgradePolicy": {
         "type": "string",
         "description": "How much of upgrading this deployment the customer hands over.\n\nNamed for what it governs. It decides nothing about an upgrade somebody\nasks for by hand, which is why it is not simply called the upgrade policy.",
@@ -25821,6 +26212,29 @@
           }
         }
       },
+      "PageType": {
+        "type": "string",
+        "enum": [
+          "login",
+          "register",
+          "totp",
+          "forgot_password",
+          "reset_password",
+          "magic_link_request",
+          "magic_link_verify",
+          "verify_email",
+          "email_verified",
+          "totp_setup",
+          "device_verify",
+          "device_verified",
+          "consent",
+          "account_chooser"
+        ]
+      },
+      "PageVersion": {
+        "type": "integer",
+        "format": "int64"
+      },
       "PaymentMethodSessionResponse": {
         "type": "object",
         "required": [
@@ -26204,6 +26618,26 @@
               "null"
             ],
             "description": "A realm of the deployment. `master` when left out."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PutAuthPageBody": {
+        "type": "object",
+        "required": [
+          "document"
+        ],
+        "properties": {
+          "document": {
+            "type": "object"
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 1
           }
         },
         "additionalProperties": false

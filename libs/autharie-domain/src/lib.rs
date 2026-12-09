@@ -8,6 +8,7 @@ pub mod action;
 pub mod agents;
 pub mod announcements;
 pub mod audit;
+pub mod auth_pages;
 pub mod backups;
 pub mod billing;
 pub mod catalog;
@@ -306,6 +307,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     ExitSurvey(#[from] crate::exit_surveys::ExitSurveyError),
+
+    #[error(transparent)]
+    AuthPage(#[from] crate::auth_pages::AuthPageError),
 
     #[error(transparent)]
     CustomDomain(#[from] crate::custom_domains::CustomDomainError),
