@@ -6,6 +6,7 @@ pub mod service;
 use std::fmt;
 
 use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 pub const MAX_PAGE_SIZE: u32 = 50;
@@ -24,6 +25,8 @@ const MAX_ROLE_NAME_CHARS: usize = 100;
 const MAX_ROLE_DESCRIPTION_CHARS: usize = 500;
 const MAX_PERMISSIONS: usize = 100;
 const MAX_PERMISSION_CHARS: usize = 64;
+const MAX_TEMPLATE_NAME_CHARS: usize = 100;
+const MAX_TEMPLATE_BODY_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -589,6 +592,105 @@ fn permissions_of(raw: &[String]) -> Result<Vec<Permission>, IamError> {
     Ok(parsed)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct TemplateName(String);
+
+impl TemplateName {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let name = raw.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_TEMPLATE_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(IamError::rejected("the template name is not valid"));
+        }
+
+        Ok(Self(name.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for TemplateName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("TemplateName(<redacted>)")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailType {
+    ResetPassword,
+    MagicLink,
+    EmailVerification,
+}
+
+impl EmailType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ResetPassword => "reset_password",
+            Self::MagicLink => "magic_link",
+            Self::EmailVerification => "email_verification",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Json,
+    Mjml,
+}
+
+impl ExportFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Mjml => "mjml",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum TemplateBody {
+    Mjml(String),
+    Structure(Value),
+}
+
+impl TemplateBody {
+    fn parse(mjml: Option<String>, structure: Option<Value>) -> Result<Self, IamError> {
+        let invalid = || IamError::rejected("the template body is not valid");
+
+        match (mjml, structure) {
+            (Some(mjml), None) => {
+                if mjml.trim().is_empty() || mjml.len() > MAX_TEMPLATE_BODY_BYTES {
+                    return Err(invalid());
+                }
+                Ok(Self::Mjml(mjml))
+            }
+            (None, Some(structure)) => {
+                let size = serde_json::to_vec(&structure).map_err(|_| invalid())?.len();
+                if !structure.is_object() || size > MAX_TEMPLATE_BODY_BYTES {
+                    return Err(invalid());
+                }
+                Ok(Self::Structure(structure))
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+impl fmt::Debug for TemplateBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mjml(_) => formatter.write_str("TemplateBody::Mjml(<redacted>)"),
+            Self::Structure(_) => formatter.write_str("TemplateBody::Structure(<redacted>)"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting<T> {
     Set(T),
@@ -786,6 +888,34 @@ pub enum IamOperation {
     RolesDelete {
         id: Uuid,
     },
+    EmailTemplatesList {
+        page: PageNumber,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+        email_type: Option<EmailType>,
+    },
+    EmailTemplatesGet {
+        id: Uuid,
+    },
+    EmailTemplatesVariables {
+        email_type: EmailType,
+    },
+    EmailTemplatesExport {
+        id: Uuid,
+        format: ExportFormat,
+    },
+    EmailTemplatesCreate {
+        name: TemplateName,
+        email_type: EmailType,
+        body: TemplateBody,
+    },
+    EmailTemplatesRename {
+        id: Uuid,
+        name: TemplateName,
+    },
+    EmailTemplatesDelete {
+        id: Uuid,
+    },
 }
 
 #[derive(Deserialize)]
@@ -922,6 +1052,36 @@ enum RawOperation {
     },
     #[serde(rename = "roles.delete")]
     RolesDelete { id: Uuid },
+    #[serde(rename = "email_templates.list")]
+    EmailTemplatesList {
+        #[serde(default = "first_page")]
+        page: u32,
+        #[serde(default = "default_page_size")]
+        limit: u32,
+        #[serde(default)]
+        search: Option<String>,
+        #[serde(default)]
+        email_type: Option<EmailType>,
+    },
+    #[serde(rename = "email_templates.get")]
+    EmailTemplatesGet { id: Uuid },
+    #[serde(rename = "email_templates.variables")]
+    EmailTemplatesVariables { email_type: EmailType },
+    #[serde(rename = "email_templates.export")]
+    EmailTemplatesExport { id: Uuid, format: ExportFormat },
+    #[serde(rename = "email_templates.create")]
+    EmailTemplatesCreate {
+        name: String,
+        email_type: EmailType,
+        #[serde(default)]
+        mjml: Option<String>,
+        #[serde(default)]
+        structure: Option<Value>,
+    },
+    #[serde(rename = "email_templates.rename")]
+    EmailTemplatesRename { id: Uuid, name: String },
+    #[serde(rename = "email_templates.delete")]
+    EmailTemplatesDelete { id: Uuid },
 }
 
 impl IamOperation {
@@ -1166,6 +1326,43 @@ impl TryFrom<&str> for IamOperation {
                 update
             }
             RawOperation::RolesDelete { id } => Self::RolesDelete { id },
+            RawOperation::EmailTemplatesList {
+                page,
+                limit,
+                search,
+                email_type,
+            } => Self::EmailTemplatesList {
+                page: PageNumber::clamped(page),
+                limit: PageSize::clamped(limit),
+                search: search
+                    .as_deref()
+                    .map(SearchTerm::parse)
+                    .transpose()?
+                    .flatten(),
+                email_type,
+            },
+            RawOperation::EmailTemplatesGet { id } => Self::EmailTemplatesGet { id },
+            RawOperation::EmailTemplatesVariables { email_type } => {
+                Self::EmailTemplatesVariables { email_type }
+            }
+            RawOperation::EmailTemplatesExport { id, format } => {
+                Self::EmailTemplatesExport { id, format }
+            }
+            RawOperation::EmailTemplatesCreate {
+                name,
+                email_type,
+                mjml,
+                structure,
+            } => Self::EmailTemplatesCreate {
+                name: TemplateName::parse(&name)?,
+                email_type,
+                body: TemplateBody::parse(mjml, structure)?,
+            },
+            RawOperation::EmailTemplatesRename { id, name } => Self::EmailTemplatesRename {
+                id,
+                name: TemplateName::parse(&name)?,
+            },
+            RawOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id },
         })
     }
 }
@@ -1915,6 +2112,159 @@ mod tests {
             }),
         ] {
             let shown = format!("{:?}", role(body).unwrap());
+            assert!(!shown.contains("secret"), "{shown}");
+        }
+    }
+
+    fn template(body: Value) -> Result<IamOperation, IamError> {
+        IamOperation::try_from(body.to_string().as_str())
+    }
+
+    #[test]
+    fn spec_iam_email_templates_2_the_seven_operations_parse_in_their_newtypes() {
+        let id = Uuid::parse_str(ID).unwrap();
+        let structure = json!({ "children": [] });
+
+        assert_eq!(
+            template(json!({ "type": "email_templates.list" })).unwrap(),
+            IamOperation::EmailTemplatesList {
+                page: PageNumber::clamped(1),
+                limit: PageSize::clamped(DEFAULT_PAGE_SIZE),
+                search: None,
+                email_type: None,
+            }
+        );
+        assert_eq!(
+            template(json!({
+                "type": "email_templates.list", "page": 3, "limit": 500, "search": " wel ",
+                "email_type": "magic_link"
+            }))
+            .unwrap(),
+            IamOperation::EmailTemplatesList {
+                page: PageNumber::clamped(3),
+                limit: PageSize::clamped(MAX_PAGE_SIZE),
+                search: SearchTerm::parse("wel").unwrap(),
+                email_type: Some(EmailType::MagicLink),
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "email_templates.get", "id": ID })).unwrap(),
+            IamOperation::EmailTemplatesGet { id }
+        );
+        assert_eq!(
+            template(
+                json!({ "type": "email_templates.variables", "email_type": "reset_password" })
+            )
+            .unwrap(),
+            IamOperation::EmailTemplatesVariables {
+                email_type: EmailType::ResetPassword
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "email_templates.export", "id": ID, "format": "mjml" }))
+                .unwrap(),
+            IamOperation::EmailTemplatesExport {
+                id,
+                format: ExportFormat::Mjml
+            }
+        );
+        assert_eq!(
+            template(json!({
+                "type": "email_templates.create", "name": " Welcome ",
+                "email_type": "email_verification", "mjml": "<mjml/>"
+            }))
+            .unwrap(),
+            IamOperation::EmailTemplatesCreate {
+                name: TemplateName::parse("Welcome").unwrap(),
+                email_type: EmailType::EmailVerification,
+                body: TemplateBody::Mjml("<mjml/>".to_string()),
+            }
+        );
+        assert_eq!(
+            template(json!({
+                "type": "email_templates.create", "name": "Welcome",
+                "email_type": "magic_link", "structure": structure
+            }))
+            .unwrap(),
+            IamOperation::EmailTemplatesCreate {
+                name: TemplateName::parse("Welcome").unwrap(),
+                email_type: EmailType::MagicLink,
+                body: TemplateBody::Structure(structure),
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "email_templates.rename", "id": ID, "name": " New " }))
+                .unwrap(),
+            IamOperation::EmailTemplatesRename {
+                id,
+                name: TemplateName::parse("New").unwrap()
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "email_templates.delete", "id": ID })).unwrap(),
+            IamOperation::EmailTemplatesDelete { id }
+        );
+    }
+
+    #[test]
+    fn spec_iam_email_templates_2_an_invalid_body_is_rejected() {
+        let create = |extra: Value| {
+            let mut body = json!({
+                "type": "email_templates.create", "name": "N", "email_type": "magic_link"
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        for body in [
+            json!({ "type": "email_templates.get" }),
+            json!({ "type": "email_templates.get", "id": "nope" }),
+            json!({ "type": "email_templates.list", "email_type": "welcome" }),
+            json!({ "type": "email_templates.variables", "email_type": "welcome" }),
+            json!({ "type": "email_templates.export", "id": ID, "format": "pdf" }),
+            json!({ "type": "email_templates.rename", "id": ID, "name": " " }),
+            json!({ "type": "email_templates.delete" }),
+            create(json!({})),
+            create(json!({ "mjml": "<m/>", "structure": {} })),
+            create(json!({ "mjml": " " })),
+            create(json!({ "mjml": "a".repeat(MAX_TEMPLATE_BODY_BYTES + 1) })),
+            create(json!({ "structure": [] })),
+            create(json!({ "structure": { "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES) } })),
+            create(json!({ "mjml": "<m/>", "name": "" })),
+            create(json!({ "mjml": "<m/>", "name": "a".repeat(101) })),
+            create(json!({ "mjml": "<m/>", "name": "a\nb" })),
+        ] {
+            assert!(
+                matches!(template(body.clone()), Err(IamError::Rejected { .. })),
+                "{}",
+                body.to_string().chars().take(160).collect::<String>()
+            );
+        }
+        assert!(
+            template(json!({
+                "type": "email_templates.create", "name": "N", "email_type": "magic_link",
+                "mjml": "a".repeat(MAX_TEMPLATE_BODY_BYTES)
+            }))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn spec_iam_email_templates_2_no_template_parameter_reaches_a_log_line() {
+        for body in [
+            json!({ "type": "email_templates.list", "search": "secretterm" }),
+            json!({
+                "type": "email_templates.create", "name": "secretname",
+                "email_type": "magic_link", "mjml": "secretmjml"
+            }),
+            json!({
+                "type": "email_templates.create", "name": "secretname",
+                "email_type": "magic_link", "structure": { "secretkey": "secretvalue" }
+            }),
+            json!({ "type": "email_templates.rename", "id": ID, "name": "secretname" }),
+        ] {
+            let shown = format!("{:?}", template(body).unwrap());
             assert!(!shown.contains("secret"), "{shown}");
         }
     }

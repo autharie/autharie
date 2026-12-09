@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::IamError;
 use super::operation::{
     ApplicationName, BackchannelLogoutUri, IamOperation, Permission, RedirectEntry, RedirectUri,
-    RoleDescription, RoleName, Setting, TokenLifetime, WebOrigin,
+    RoleDescription, RoleName, Setting, TemplateBody, TokenLifetime, WebOrigin,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,6 +137,34 @@ enum OperationPayload<'a> {
     },
     #[serde(rename = "roles.delete")]
     RolesDelete { id: Uuid },
+    #[serde(rename = "email_templates.list")]
+    EmailTemplatesList {
+        page: u32,
+        limit: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        email_type: Option<&'static str>,
+    },
+    #[serde(rename = "email_templates.get")]
+    EmailTemplatesGet { id: Uuid },
+    #[serde(rename = "email_templates.variables")]
+    EmailTemplatesVariables { email_type: &'static str },
+    #[serde(rename = "email_templates.export")]
+    EmailTemplatesExport { id: Uuid, format: &'static str },
+    #[serde(rename = "email_templates.create")]
+    EmailTemplatesCreate {
+        name: &'a str,
+        email_type: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mjml: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        structure: Option<&'a Value>,
+    },
+    #[serde(rename = "email_templates.rename")]
+    EmailTemplatesRename { id: Uuid, name: &'a str },
+    #[serde(rename = "email_templates.delete")]
+    EmailTemplatesDelete { id: Uuid },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -325,6 +353,46 @@ impl<'a> OperationPayload<'a> {
                     .map(|set| set.iter().map(Permission::as_str).collect()),
             },
             IamOperation::RolesDelete { id } => Self::RolesDelete { id: *id },
+            IamOperation::EmailTemplatesList {
+                page,
+                limit,
+                search,
+                email_type,
+            } => Self::EmailTemplatesList {
+                page: page.value(),
+                limit: limit.value(),
+                search: search.as_ref().map(|term| term.as_str()),
+                email_type: email_type.map(|kind| kind.as_str()),
+            },
+            IamOperation::EmailTemplatesGet { id } => Self::EmailTemplatesGet { id: *id },
+            IamOperation::EmailTemplatesVariables { email_type } => Self::EmailTemplatesVariables {
+                email_type: email_type.as_str(),
+            },
+            IamOperation::EmailTemplatesExport { id, format } => Self::EmailTemplatesExport {
+                id: *id,
+                format: format.as_str(),
+            },
+            IamOperation::EmailTemplatesCreate {
+                name,
+                email_type,
+                body,
+            } => Self::EmailTemplatesCreate {
+                name: name.as_str(),
+                email_type: email_type.as_str(),
+                mjml: match body {
+                    TemplateBody::Mjml(mjml) => Some(mjml.as_str()),
+                    TemplateBody::Structure(_) => None,
+                },
+                structure: match body {
+                    TemplateBody::Mjml(_) => None,
+                    TemplateBody::Structure(structure) => Some(structure),
+                },
+            },
+            IamOperation::EmailTemplatesRename { id, name } => Self::EmailTemplatesRename {
+                id: *id,
+                name: name.as_str(),
+            },
+            IamOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id: *id },
         })
     }
 }
@@ -750,6 +818,81 @@ mod tests {
             (
                 IamOperation::RolesDelete { id },
                 json!({ "type": "roles.delete", "id": id }),
+            ),
+        ];
+
+        for (operation, expected) in cases {
+            assert_eq!(payload(&operation)["operation"], expected);
+        }
+    }
+
+    #[test]
+    fn spec_iam_email_templates_2_each_operation_serializes_as_its_contract_body() {
+        let id = Uuid::from_u128(6);
+        let structure = json!({ "children": [{ "type": "mj-section" }] });
+        let cases = [
+            (
+                IamOperation::email_templates_list(None, None, None, None).unwrap(),
+                json!({ "type": "email_templates.list", "page": 1, "limit": 25 }),
+            ),
+            (
+                IamOperation::email_templates_list(
+                    Some(2),
+                    Some(10),
+                    Some("wel"),
+                    Some("magic_link"),
+                )
+                .unwrap(),
+                json!({
+                    "type": "email_templates.list", "page": 2, "limit": 10,
+                    "search": "wel", "email_type": "magic_link"
+                }),
+            ),
+            (
+                IamOperation::EmailTemplatesGet { id },
+                json!({ "type": "email_templates.get", "id": id }),
+            ),
+            (
+                IamOperation::email_templates_variables("reset_password").unwrap(),
+                json!({ "type": "email_templates.variables", "email_type": "reset_password" }),
+            ),
+            (
+                IamOperation::email_templates_export(id, "mjml").unwrap(),
+                json!({ "type": "email_templates.export", "id": id, "format": "mjml" }),
+            ),
+            (
+                IamOperation::email_templates_create(
+                    " Welcome ",
+                    "magic_link",
+                    Some("<mjml/>"),
+                    None,
+                )
+                .unwrap(),
+                json!({
+                    "type": "email_templates.create", "name": "Welcome",
+                    "email_type": "magic_link", "mjml": "<mjml/>"
+                }),
+            ),
+            (
+                IamOperation::email_templates_create(
+                    "Welcome",
+                    "email_verification",
+                    None,
+                    Some(&structure),
+                )
+                .unwrap(),
+                json!({
+                    "type": "email_templates.create", "name": "Welcome",
+                    "email_type": "email_verification", "structure": structure
+                }),
+            ),
+            (
+                IamOperation::email_templates_rename(id, " New ").unwrap(),
+                json!({ "type": "email_templates.rename", "id": id, "name": "New" }),
+            ),
+            (
+                IamOperation::EmailTemplatesDelete { id },
+                json!({ "type": "email_templates.delete", "id": id }),
             ),
         ];
 
