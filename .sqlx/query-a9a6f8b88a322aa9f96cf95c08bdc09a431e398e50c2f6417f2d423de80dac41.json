@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT\n                    COALESCE(SUM(monthly_price_minor), 0)::bigint AS \"mrr!\",\n                    COUNT(DISTINCT organisation_id) AS \"customers!\"\n                FROM billing_subscriptions\n                WHERE monthly_price_minor > 0 AND validity @> $1::timestamptz\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mrr!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "customers!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a9a6f8b88a322aa9f96cf95c08bdc09a431e398e50c2f6417f2d423de80dac41"
+}

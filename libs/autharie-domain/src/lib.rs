@@ -25,6 +25,7 @@ pub mod offers;
 pub mod organisation;
 pub mod platform;
 pub mod quotas;
+pub mod revenue;
 pub mod role;
 pub mod signals;
 pub mod smtp;
@@ -298,6 +299,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     Support(#[from] crate::support::SupportError),
+
+    #[error(transparent)]
+    Revenue(#[from] crate::revenue::RevenueError),
 
     #[error(transparent)]
     ExitSurvey(#[from] crate::exit_surveys::ExitSurveyError),

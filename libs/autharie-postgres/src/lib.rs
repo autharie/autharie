@@ -40,6 +40,9 @@ pub mod dataplane;
 pub mod exit_surveys;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod revenue;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod features;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -131,6 +134,7 @@ pub mod registry {
         pub struct Metrics;
         pub struct OfferOverride;
         pub struct Release;
+        pub struct Revenue;
         pub struct Signal;
         pub struct Smtp;
         pub struct Statement;
@@ -196,6 +200,7 @@ mod registry_completeness {
         assert_registered::<domain::BackupSchedule>();
         assert_registered::<domain::DataPlane>();
         assert_registered::<domain::ExitSurvey>();
+        assert_registered::<domain::Revenue>();
         assert_registered::<domain::FeatureFlag>();
         assert_registered::<domain::FleetAudit>();
         assert_registered::<domain::Deployment>();

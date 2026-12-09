@@ -58,6 +58,7 @@ use crate::{
             __path_list_tenant_quotas_handler, __path_set_tenant_quota_handler,
             list_tenant_quotas_handler, set_tenant_quota_handler,
         },
+        revenue::{__path_platform_revenue_handler, platform_revenue_handler},
         signals::{__path_list_signals_handler, list_signals_handler},
     },
     router::service_auth_middleware,
@@ -79,6 +80,7 @@ pub mod offers;
 pub mod offers_catalogue;
 pub mod organisation_quotas;
 pub mod quotas;
+pub mod revenue;
 pub mod signals;
 
 #[derive(OpenApi)]
@@ -98,6 +100,7 @@ pub mod signals;
         get_deployment_downtime_handler,
         get_deployment_uptime_handler,
         exit_survey_summary_handler,
+        platform_revenue_handler,
         list_estate_deployments_handler,
         list_fleet_audit_log_handler,
         list_platform_features_handler,
@@ -143,6 +146,7 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(get_deployment_downtime_handler)
         .typed_get(get_deployment_uptime_handler)
         .typed_get(exit_survey_summary_handler)
+        .typed_get(platform_revenue_handler)
         .typed_get(list_estate_deployments_handler)
         .typed_get(list_fleet_audit_log_handler)
         .typed_get(list_platform_features_handler)
