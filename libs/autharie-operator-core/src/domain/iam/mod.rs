@@ -20,6 +20,10 @@ const MAX_CLIENT_ID_CHARS: usize = 63;
 const MAX_URI_CHARS: usize = 2048;
 const MAX_URI_ENTRIES: usize = 10;
 const MAX_TOKEN_LIFETIME_SECONDS: i64 = 2_592_000;
+const MAX_ROLE_NAME_CHARS: usize = 100;
+const MAX_ROLE_DESCRIPTION_CHARS: usize = 500;
+const MAX_PERMISSIONS: usize = 100;
+const MAX_PERMISSION_CHARS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -491,6 +495,100 @@ impl fmt::Debug for BackchannelLogoutUri {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct RoleName(String);
+
+impl RoleName {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let name = raw.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_ROLE_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(IamError::rejected("the role name is not valid"));
+        }
+
+        Ok(Self(name.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RoleName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RoleName(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RoleDescription(String);
+
+impl RoleDescription {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        if raw.chars().count() > MAX_ROLE_DESCRIPTION_CHARS || raw.chars().any(char::is_control) {
+            return Err(IamError::rejected("the role description is not valid"));
+        }
+
+        Ok(Self(raw.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RoleDescription {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RoleDescription(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Permission(String);
+
+impl Permission {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let valid = !raw.is_empty()
+            && raw.len() <= MAX_PERMISSION_CHARS
+            && raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'));
+
+        if !valid {
+            return Err(IamError::rejected("a permission is not valid"));
+        }
+
+        Ok(Self(raw.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Permission {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Permission(<redacted>)")
+    }
+}
+
+fn permissions_of(raw: &[String]) -> Result<Vec<Permission>, IamError> {
+    if raw.len() > MAX_PERMISSIONS {
+        return Err(IamError::rejected("there are too many permissions"));
+    }
+    let mut parsed: Vec<Permission> = Vec::with_capacity(raw.len());
+    for permission in raw {
+        let permission = Permission::parse(permission)?;
+        if !parsed.contains(&permission) {
+            parsed.push(permission);
+        }
+    }
+
+    Ok(parsed)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting<T> {
     Set(T),
@@ -665,6 +763,29 @@ pub enum IamOperation {
     ApplicationsRevealSecret {
         id: Uuid,
     },
+    RolesList {
+        page: PageNumber,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+    },
+    RolesGet {
+        id: Uuid,
+    },
+    RolesCreate {
+        name: RoleName,
+        description: Option<RoleDescription>,
+        permissions: Vec<Permission>,
+    },
+    RolesUpdate {
+        id: Uuid,
+        name: Option<RoleName>,
+        description: Option<Setting<RoleDescription>>,
+        require_mfa: Option<bool>,
+        permissions: Option<Vec<Permission>>,
+    },
+    RolesDelete {
+        id: Uuid,
+    },
 }
 
 #[derive(Deserialize)]
@@ -768,6 +889,39 @@ enum RawOperation {
     ApplicationsDelete { id: Uuid },
     #[serde(rename = "applications.reveal_secret")]
     ApplicationsRevealSecret { id: Uuid },
+    #[serde(rename = "roles.list")]
+    RolesList {
+        #[serde(default = "first_page")]
+        page: u32,
+        #[serde(default = "default_page_size")]
+        limit: u32,
+        #[serde(default)]
+        search: Option<String>,
+    },
+    #[serde(rename = "roles.get")]
+    RolesGet { id: Uuid },
+    #[serde(rename = "roles.create")]
+    RolesCreate {
+        name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        permissions: Vec<String>,
+    },
+    #[serde(rename = "roles.update")]
+    RolesUpdate {
+        id: Uuid,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "nullable")]
+        description: Option<Option<String>>,
+        #[serde(default)]
+        require_mfa: Option<bool>,
+        #[serde(default)]
+        permissions: Option<Vec<String>>,
+    },
+    #[serde(rename = "roles.delete")]
+    RolesDelete { id: Uuid },
 }
 
 impl IamOperation {
@@ -806,6 +960,18 @@ impl IamOperation {
                     && redirect_uris.is_none()
                     && post_logout_redirect_uris.is_none()
                     && web_origins.is_none()
+            }
+            Self::RolesUpdate {
+                name,
+                description,
+                require_mfa,
+                permissions,
+                ..
+            } => {
+                name.is_none()
+                    && description.is_none()
+                    && require_mfa.is_none()
+                    && permissions.is_none()
             }
             _ => false,
         }
@@ -949,6 +1115,57 @@ impl TryFrom<&str> for IamOperation {
             }
             RawOperation::ApplicationsDelete { id } => Self::ApplicationsDelete { id },
             RawOperation::ApplicationsRevealSecret { id } => Self::ApplicationsRevealSecret { id },
+            RawOperation::RolesList {
+                page,
+                limit,
+                search,
+            } => Self::RolesList {
+                page: PageNumber::clamped(page),
+                limit: PageSize::clamped(limit),
+                search: search
+                    .as_deref()
+                    .map(SearchTerm::parse)
+                    .transpose()?
+                    .flatten(),
+            },
+            RawOperation::RolesGet { id } => Self::RolesGet { id },
+            RawOperation::RolesCreate {
+                name,
+                description,
+                permissions,
+            } => Self::RolesCreate {
+                name: RoleName::parse(&name)?,
+                description: description
+                    .as_deref()
+                    .map(RoleDescription::parse)
+                    .transpose()?,
+                permissions: permissions_of(&permissions)?,
+            },
+            RawOperation::RolesUpdate {
+                id,
+                name,
+                description,
+                require_mfa,
+                permissions,
+            } => {
+                let update = Self::RolesUpdate {
+                    id,
+                    name: name.as_deref().map(RoleName::parse).transpose()?,
+                    description: description
+                        .map(|text| match text {
+                            Some(text) => RoleDescription::parse(&text).map(Setting::Set),
+                            None => Ok(Setting::Clear),
+                        })
+                        .transpose()?,
+                    require_mfa,
+                    permissions: permissions.as_deref().map(permissions_of).transpose()?,
+                };
+                if update.changes_nothing() {
+                    return Err(IamError::rejected("the update changes nothing"));
+                }
+                update
+            }
+            RawOperation::RolesDelete { id } => Self::RolesDelete { id },
         })
     }
 }
@@ -1556,5 +1773,149 @@ mod tests {
             .is_retry()
         );
         assert!(!IamError::rejected("x").is_retry());
+    }
+
+    fn role(body: Value) -> Result<IamOperation, IamError> {
+        IamOperation::try_from(body.to_string().as_str())
+    }
+
+    #[test]
+    fn spec_iam_roles_2_the_five_operations_parse_in_their_newtypes() {
+        let id = Uuid::parse_str(ID).unwrap();
+
+        assert_eq!(
+            role(json!({ "type": "roles.list" })).unwrap(),
+            IamOperation::RolesList {
+                page: PageNumber::clamped(1),
+                limit: PageSize::clamped(DEFAULT_PAGE_SIZE),
+                search: None,
+            }
+        );
+        assert_eq!(
+            role(json!({ "type": "roles.list", "page": 3, "limit": 500, "search": " aud " }))
+                .unwrap(),
+            IamOperation::RolesList {
+                page: PageNumber::clamped(3),
+                limit: PageSize::clamped(MAX_PAGE_SIZE),
+                search: SearchTerm::parse("aud").unwrap(),
+            }
+        );
+        assert_eq!(
+            role(json!({ "type": "roles.get", "id": ID })).unwrap(),
+            IamOperation::RolesGet { id }
+        );
+        assert_eq!(
+            role(json!({ "type": "roles.create", "name": " Auditor " })).unwrap(),
+            IamOperation::RolesCreate {
+                name: RoleName::parse("Auditor").unwrap(),
+                description: None,
+                permissions: Vec::new(),
+            }
+        );
+        assert_eq!(
+            role(json!({
+                "type": "roles.create", "name": "Auditor", "description": "Reads",
+                "permissions": ["a:read", "b", "a:read"]
+            }))
+            .unwrap(),
+            IamOperation::RolesCreate {
+                name: RoleName::parse("Auditor").unwrap(),
+                description: Some(RoleDescription::parse("Reads").unwrap()),
+                permissions: vec![
+                    Permission::parse("a:read").unwrap(),
+                    Permission::parse("b").unwrap()
+                ],
+            }
+        );
+        assert_eq!(
+            role(json!({ "type": "roles.delete", "id": ID })).unwrap(),
+            IamOperation::RolesDelete { id }
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_2_an_update_keeps_what_is_present_and_a_null_description_clears() {
+        let id = Uuid::parse_str(ID).unwrap();
+
+        assert_eq!(
+            role(json!({
+                "type": "roles.update", "id": ID, "name": "New", "description": null,
+                "require_mfa": true, "permissions": []
+            }))
+            .unwrap(),
+            IamOperation::RolesUpdate {
+                id,
+                name: Some(RoleName::parse("New").unwrap()),
+                description: Some(Setting::Clear),
+                require_mfa: Some(true),
+                permissions: Some(Vec::new()),
+            }
+        );
+        assert_eq!(
+            role(json!({ "type": "roles.update", "id": ID, "description": "Reads" })).unwrap(),
+            IamOperation::RolesUpdate {
+                id,
+                name: None,
+                description: Some(Setting::Set(RoleDescription::parse("Reads").unwrap())),
+                require_mfa: None,
+                permissions: None,
+            }
+        );
+        assert_eq!(
+            role(json!({ "type": "roles.update", "id": ID, "permissions": ["a"] })).unwrap(),
+            IamOperation::RolesUpdate {
+                id,
+                name: None,
+                description: None,
+                require_mfa: None,
+                permissions: Some(vec![Permission::parse("a").unwrap()]),
+            }
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_2_an_invalid_role_body_is_rejected() {
+        let many: Vec<String> = (0..101).map(|i| format!("p{i}")).collect();
+        for body in [
+            json!({ "type": "roles.get" }),
+            json!({ "type": "roles.get", "id": "nope" }),
+            json!({ "type": "roles.create" }),
+            json!({ "type": "roles.create", "name": " " }),
+            json!({ "type": "roles.create", "name": "a".repeat(101) }),
+            json!({ "type": "roles.create", "name": "a\nb" }),
+            json!({ "type": "roles.create", "name": "R", "description": "a".repeat(501) }),
+            json!({ "type": "roles.create", "name": "R", "description": "a\tb" }),
+            json!({ "type": "roles.create", "name": "R", "permissions": ["a b"] }),
+            json!({ "type": "roles.create", "name": "R", "permissions": [""] }),
+            json!({ "type": "roles.create", "name": "R", "permissions": ["a".repeat(65)] }),
+            json!({ "type": "roles.create", "name": "R", "permissions": many }),
+            json!({ "type": "roles.update", "id": ID }),
+            json!({ "type": "roles.update", "id": ID, "name": "" }),
+            json!({ "type": "roles.update", "id": ID, "permissions": ["a/b"] }),
+            json!({ "type": "roles.delete" }),
+        ] {
+            assert!(
+                matches!(role(body.clone()), Err(IamError::Rejected { .. })),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_2_no_role_parameter_reaches_a_log_line() {
+        for body in [
+            json!({ "type": "roles.list", "search": "secretterm" }),
+            json!({
+                "type": "roles.create", "name": "secretname", "description": "secretdesc",
+                "permissions": ["secretperm"]
+            }),
+            json!({
+                "type": "roles.update", "id": ID, "name": "secretname",
+                "description": "secretdesc", "permissions": ["secretperm"]
+            }),
+        ] {
+            let shown = format!("{:?}", role(body).unwrap());
+            assert!(!shown.contains("secret"), "{shown}");
+        }
     }
 }

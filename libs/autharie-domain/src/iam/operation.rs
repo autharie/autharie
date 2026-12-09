@@ -18,6 +18,10 @@ pub const MAX_REDIRECT_URI_CHARS: usize = 2048;
 pub const MAX_WEB_ORIGINS: usize = 10;
 pub const MAX_TOKEN_LIFETIME_SECONDS: i64 = 2_592_000;
 pub const MAX_BACKCHANNEL_LOGOUT_URI_CHARS: usize = 2048;
+pub const MAX_ROLE_NAME_CHARS: usize = 100;
+pub const MAX_ROLE_DESCRIPTION_CHARS: usize = 500;
+pub const MAX_PERMISSIONS: usize = 100;
+pub const MAX_PERMISSION_CHARS: usize = 64;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,10 +49,15 @@ pub enum IamOperationKind {
     ApplicationsUpdate,
     ApplicationsDelete,
     ApplicationsRevealSecret,
+    RolesList,
+    RolesGet,
+    RolesCreate,
+    RolesUpdate,
+    RolesDelete,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 22] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -66,6 +75,11 @@ impl IamOperationKind {
         Self::ApplicationsUpdate,
         Self::ApplicationsDelete,
         Self::ApplicationsRevealSecret,
+        Self::RolesList,
+        Self::RolesGet,
+        Self::RolesCreate,
+        Self::RolesUpdate,
+        Self::RolesDelete,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -87,6 +101,11 @@ impl IamOperationKind {
             Self::ApplicationsUpdate => "applications.update",
             Self::ApplicationsDelete => "applications.delete",
             Self::ApplicationsRevealSecret => "applications.reveal_secret",
+            Self::RolesList => "roles.list",
+            Self::RolesGet => "roles.get",
+            Self::RolesCreate => "roles.create",
+            Self::RolesUpdate => "roles.update",
+            Self::RolesDelete => "roles.delete",
         }
     }
 
@@ -109,15 +128,23 @@ impl IamOperationKind {
             "applications.update" => Some(Self::ApplicationsUpdate),
             "applications.delete" => Some(Self::ApplicationsDelete),
             "applications.reveal_secret" => Some(Self::ApplicationsRevealSecret),
+            "roles.list" => Some(Self::RolesList),
+            "roles.get" => Some(Self::RolesGet),
+            "roles.create" => Some(Self::RolesCreate),
+            "roles.update" => Some(Self::RolesUpdate),
+            "roles.delete" => Some(Self::RolesDelete),
             _ => None,
         }
     }
 
     pub fn access(&self) -> IamAccess {
         match self {
-            Self::ApplicationsList | Self::ApplicationsGet | Self::UsersList | Self::UsersGet => {
-                IamAccess::Read
-            }
+            Self::ApplicationsList
+            | Self::ApplicationsGet
+            | Self::UsersList
+            | Self::UsersGet
+            | Self::RolesList
+            | Self::RolesGet => IamAccess::Read,
             Self::AdminAccessIssue
             | Self::AdminUserIssue
             | Self::RealmsCreate
@@ -130,7 +157,10 @@ impl IamOperationKind {
             | Self::ApplicationsCreate
             | Self::ApplicationsUpdate
             | Self::ApplicationsDelete
-            | Self::ApplicationsRevealSecret => IamAccess::Write,
+            | Self::ApplicationsRevealSecret
+            | Self::RolesCreate
+            | Self::RolesUpdate
+            | Self::RolesDelete => IamAccess::Write,
         }
     }
 }
@@ -667,6 +697,96 @@ fn redirect_entries(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleName(String);
+
+impl RoleName {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("a role name is required"));
+        }
+        if value.chars().count() > MAX_ROLE_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "a role name is at most {MAX_ROLE_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a role name may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleDescription(String);
+
+impl RoleDescription {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        if value.chars().count() > MAX_ROLE_DESCRIPTION_CHARS {
+            return Err(IamError::invalid(format!(
+                "a role description is at most {MAX_ROLE_DESCRIPTION_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a role description may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permission(String);
+
+impl Permission {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let valid = !value.is_empty()
+            && value.len() <= MAX_PERMISSION_CHARS
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'));
+
+        if !valid {
+            return Err(IamError::invalid(format!(
+                "a permission is 1 to {MAX_PERMISSION_CHARS} letters, digits, '_', '.', ':' or '-'"
+            )));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn permissions(values: &[&str]) -> Result<Vec<Permission>, IamError> {
+    parse_list(values, MAX_PERMISSIONS, "permissions", Permission::parse)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoleUpdateInput<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<Option<&'a str>>,
+    pub require_mfa: Option<bool>,
+    pub permissions: Option<&'a [&'a str]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
         page: Page,
@@ -740,6 +860,29 @@ pub enum IamOperation {
         id: Uuid,
     },
     ApplicationsRevealSecret {
+        id: Uuid,
+    },
+    RolesList {
+        page: Page,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+    },
+    RolesGet {
+        id: Uuid,
+    },
+    RolesCreate {
+        name: RoleName,
+        description: Option<RoleDescription>,
+        permissions: Vec<Permission>,
+    },
+    RolesUpdate {
+        id: Uuid,
+        name: Option<RoleName>,
+        description: Option<Setting<RoleDescription>>,
+        require_mfa: Option<bool>,
+        permissions: Option<Vec<Permission>>,
+    },
+    RolesDelete {
         id: Uuid,
     },
 }
@@ -877,6 +1020,59 @@ impl IamOperation {
         })
     }
 
+    pub fn roles_list(
+        page: Option<u32>,
+        limit: Option<u32>,
+        search: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::RolesList {
+            page: page.map_or(Ok(Page::first()), Page::parse)?,
+            limit: limit.map_or(Ok(PageSize::default()), PageSize::parse)?,
+            search: search.map(SearchTerm::parse).transpose()?.flatten(),
+        })
+    }
+
+    pub fn roles_create(
+        name: &str,
+        description: Option<&str>,
+        permissions_in: Option<&[&str]>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::RolesCreate {
+            name: RoleName::parse(name)?,
+            description: description.map(RoleDescription::parse).transpose()?,
+            permissions: permissions(permissions_in.unwrap_or_default())?,
+        })
+    }
+
+    pub fn roles_update(id: Uuid, input: RoleUpdateInput<'_>) -> Result<Self, IamError> {
+        let name = input.name.map(RoleName::parse).transpose()?;
+        let description = input
+            .description
+            .map(|value| {
+                value.map_or(Ok(Setting::Clear), |text| {
+                    RoleDescription::parse(text).map(Setting::Set)
+                })
+            })
+            .transpose()?;
+        let permissions = input.permissions.map(permissions).transpose()?;
+
+        if name.is_none()
+            && description.is_none()
+            && input.require_mfa.is_none()
+            && permissions.is_none()
+        {
+            return Err(IamError::invalid("an update changes at least one field"));
+        }
+
+        Ok(Self::RolesUpdate {
+            id,
+            name,
+            description,
+            require_mfa: input.require_mfa,
+            permissions,
+        })
+    }
+
     pub fn realms_create(name: &str, display_name: Option<&str>) -> Result<Self, IamError> {
         Ok(Self::RealmsCreate {
             name: IamRealm::parse(name).map_err(|error| IamError::invalid(error.to_string()))?,
@@ -903,6 +1099,11 @@ impl IamOperation {
             Self::ApplicationsUpdate { .. } => IamOperationKind::ApplicationsUpdate,
             Self::ApplicationsDelete { .. } => IamOperationKind::ApplicationsDelete,
             Self::ApplicationsRevealSecret { .. } => IamOperationKind::ApplicationsRevealSecret,
+            Self::RolesList { .. } => IamOperationKind::RolesList,
+            Self::RolesGet { .. } => IamOperationKind::RolesGet,
+            Self::RolesCreate { .. } => IamOperationKind::RolesCreate,
+            Self::RolesUpdate { .. } => IamOperationKind::RolesUpdate,
+            Self::RolesDelete { .. } => IamOperationKind::RolesDelete,
         }
     }
 
@@ -1033,7 +1234,12 @@ mod tests {
                 | IamOperationKind::ApplicationsCreate
                 | IamOperationKind::ApplicationsUpdate
                 | IamOperationKind::ApplicationsDelete
-                | IamOperationKind::ApplicationsRevealSecret => kind,
+                | IamOperationKind::ApplicationsRevealSecret
+                | IamOperationKind::RolesList
+                | IamOperationKind::RolesGet
+                | IamOperationKind::RolesCreate
+                | IamOperationKind::RolesUpdate
+                | IamOperationKind::RolesDelete => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -1715,5 +1921,192 @@ mod tests {
         assert_eq!(operation.access(), IamAccess::Write);
         assert!(operation.check_realm("customers").is_ok());
         assert!(IamOperationKind::ALL.contains(&IamOperationKind::ApplicationsRevealSecret));
+    }
+
+    fn role_update(input: RoleUpdateInput<'_>) -> Result<IamOperation, IamError> {
+        IamOperation::roles_update(Uuid::nil(), input)
+    }
+
+    #[test]
+    fn spec_iam_roles_3_list_and_get_read_and_create_update_and_delete_write() {
+        let id = Uuid::nil();
+        let operations = [
+            IamOperation::roles_list(None, None, None).unwrap(),
+            IamOperation::RolesGet { id },
+            IamOperation::roles_create("Auditor", None, None).unwrap(),
+            role_update(RoleUpdateInput {
+                require_mfa: Some(true),
+                ..Default::default()
+            })
+            .unwrap(),
+            IamOperation::RolesDelete { id },
+        ];
+        let expected = [
+            ("roles.list", IamAccess::Read),
+            ("roles.get", IamAccess::Read),
+            ("roles.create", IamAccess::Write),
+            ("roles.update", IamAccess::Write),
+            ("roles.delete", IamAccess::Write),
+        ];
+
+        for (operation, (name, access)) in operations.iter().zip(expected) {
+            assert_eq!(operation.kind().as_str(), name);
+            assert_eq!(operation.access(), access);
+            assert_eq!(operation.kind().access(), access);
+            assert_eq!(IamOperationKind::parse(name), Some(operation.kind()));
+            assert!(IamOperationKind::ALL.contains(&operation.kind()));
+            assert!(operation.check_realm("customers").is_ok());
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_roles_list_defaults_and_is_bounded_like_the_others() {
+        assert_eq!(
+            IamOperation::roles_list(None, None, None).unwrap(),
+            IamOperation::RolesList {
+                page: Page::first(),
+                limit: PageSize::parse(25).unwrap(),
+                search: None,
+            }
+        );
+        assert!(IamOperation::roles_list(Some(0), None, None).is_err());
+        assert!(IamOperation::roles_list(None, Some(51), None).is_err());
+        assert!(IamOperation::roles_list(None, None, Some("a\nb")).is_err());
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_role_name_is_trimmed_bounded_and_holds_no_control_character() {
+        assert_eq!(RoleName::parse("  Auditor ").unwrap().as_str(), "Auditor");
+        assert!(RoleName::parse(&"é".repeat(MAX_ROLE_NAME_CHARS)).is_ok());
+        assert!(RoleName::parse(&"a".repeat(MAX_ROLE_NAME_CHARS + 1)).is_err());
+        assert!(RoleName::parse("").is_err());
+        assert!(RoleName::parse("  \t ").is_err());
+        assert!(RoleName::parse("a\nb").is_err());
+        assert!(IamOperation::roles_create(" ", None, None).is_err());
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_role_description_is_bounded_and_holds_no_control_character() {
+        assert!(RoleDescription::parse("").is_ok());
+        assert_eq!(RoleDescription::parse("Reads").unwrap().as_str(), "Reads");
+        assert!(RoleDescription::parse(&"é".repeat(MAX_ROLE_DESCRIPTION_CHARS)).is_ok());
+        assert!(RoleDescription::parse(&"a".repeat(MAX_ROLE_DESCRIPTION_CHARS + 1)).is_err());
+        assert!(RoleDescription::parse("a\tb").is_err());
+        assert!(
+            IamOperation::roles_create(
+                "R",
+                Some(&"a".repeat(MAX_ROLE_DESCRIPTION_CHARS + 1)),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_permission_is_one_to_64_characters_of_a_small_alphabet() {
+        for valid in [
+            "read",
+            "users:read",
+            "a.b-c_d:E9",
+            &"a".repeat(MAX_PERMISSION_CHARS),
+        ] {
+            assert_eq!(Permission::parse(valid).unwrap().as_str(), valid);
+        }
+        for invalid in [
+            "",
+            " read",
+            "read ",
+            "a b",
+            "a/b",
+            "é",
+            "a\nb",
+            &"a".repeat(MAX_PERMISSION_CHARS + 1),
+        ] {
+            assert!(Permission::parse(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_1_permissions_hold_at_most_100_and_repeats_collapse() {
+        let hundred: Vec<String> = (0..100).map(|i| format!("p{i}")).collect();
+        let hundred: Vec<&str> = hundred.iter().map(String::as_str).collect();
+        let mut many = hundred.clone();
+        many.push("extra");
+
+        assert!(IamOperation::roles_create("R", None, Some(&hundred)).is_ok());
+        assert!(IamOperation::roles_create("R", None, Some(&many)).is_err());
+        assert!(IamOperation::roles_create("R", None, Some(&["bad perm"])).is_err());
+
+        let IamOperation::RolesCreate { permissions, .. } =
+            IamOperation::roles_create("R", None, Some(&["a", "b", "a"])).unwrap()
+        else {
+            panic!("a create");
+        };
+        let kept: Vec<_> = permissions.iter().map(Permission::as_str).collect();
+        assert_eq!(kept, ["a", "b"]);
+
+        let IamOperation::RolesCreate { permissions, .. } =
+            IamOperation::roles_create("R", None, None).unwrap()
+        else {
+            panic!("a create");
+        };
+        assert!(permissions.is_empty());
+    }
+
+    #[test]
+    fn spec_iam_roles_1_an_update_needs_a_field_and_a_null_description_clears() {
+        assert!(role_update(RoleUpdateInput::default()).is_err());
+        assert!(
+            role_update(RoleUpdateInput {
+                permissions: Some(&[]),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            role_update(RoleUpdateInput {
+                name: Some(" "),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            role_update(RoleUpdateInput {
+                permissions: Some(&["a b"]),
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        let IamOperation::RolesUpdate {
+            name,
+            description,
+            require_mfa,
+            permissions,
+            ..
+        } = role_update(RoleUpdateInput {
+            description: Some(None),
+            ..Default::default()
+        })
+        .unwrap()
+        else {
+            panic!("an update");
+        };
+        assert_eq!(name, None);
+        assert_eq!(description, Some(Setting::Clear));
+        assert_eq!(require_mfa, None);
+        assert_eq!(permissions, None);
+
+        let IamOperation::RolesUpdate { description, .. } = role_update(RoleUpdateInput {
+            description: Some(Some("Reads")),
+            ..Default::default()
+        })
+        .unwrap() else {
+            panic!("an update");
+        };
+        assert_eq!(
+            description,
+            Some(Setting::Set(RoleDescription::parse("Reads").unwrap()))
+        );
     }
 }
