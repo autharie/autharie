@@ -15,6 +15,7 @@ pub mod certificate;
 pub mod dataplane;
 pub mod deployments;
 pub mod dns;
+pub mod exit_surveys;
 pub mod features;
 pub mod iam;
 pub mod iam_settings;
@@ -297,6 +298,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     Support(#[from] crate::support::SupportError),
+
+    #[error(transparent)]
+    ExitSurvey(#[from] crate::exit_surveys::ExitSurveyError),
 
     #[error(transparent)]
     Profile(#[from] crate::dataplane::cluster_profile::ProfileError),

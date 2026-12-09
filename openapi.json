@@ -11095,6 +11095,94 @@
         ]
       }
     },
+    "/organisations/{organisation_id}/exit-surveys": {
+      "post": {
+        "tags": [
+          "organisations"
+        ],
+        "summary": "send the survey asked when a deployment is deleted",
+        "description": "Stored for platform staff, who read the reasons in aggregate. `reason` is one of project_finished, too_expensive, feature_missing, technical_problems, moving_away, other. `score` is 1 to 5. `comment` is trimmed, at most 1000 characters, with no control character other than a line break; an empty one is stored as none. `deployment_id`, when given, must be a deployment of this organisation, deleted or not. The caller must be allowed to delete deployments of the organisation.",
+        "operationId": "create_exit_survey_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateExitSurveyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The survey was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateExitSurveyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is outside its bounds, or the deployment is not one of this organisation; the message names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not delete deployments of this organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/organisations/{organisation_id}/feature-flags": {
       "get": {
         "tags": [
@@ -14660,6 +14748,63 @@
           },
           "404": {
             "description": "Deployment not found or no checks recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/exit-surveys": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read what customers say when they delete a deployment",
+        "description": "The number of surveys, the mean score of those that carry one (null when none does), every reason with its count, zeros included, most counted first then by code, and the 20 newest surveys with their comment. Requires view_estate.",
+        "operationId": "exit_survey_summary_handler",
+        "responses": {
+          "200": {
+            "description": "The aggregate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExitSurveySummaryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
             "content": {
               "application/json": {
                 "schema": {
@@ -20202,6 +20347,52 @@
           }
         }
       },
+      "CreateExitSurveyRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000
+          },
+          "deployment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ExitReason"
+          },
+          "score": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "maximum": 5,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateExitSurveyResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CreatedExitSurvey"
+          }
+        }
+      },
       "CreateOfferRequest": {
         "type": "object",
         "required": [
@@ -20421,6 +20612,17 @@
           },
           "subject": {
             "type": "string"
+          }
+        }
+      },
+      "CreatedExitSurvey": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ExitSurveyId"
           }
         }
       },
@@ -21644,6 +21846,71 @@
         "enum": [
           "all"
         ]
+      },
+      "ExitReason": {
+        "type": "string",
+        "enum": [
+          "project_finished",
+          "too_expensive",
+          "feature_missing",
+          "technical_problems",
+          "moving_away",
+          "other"
+        ]
+      },
+      "ExitScore": {
+        "type": "integer",
+        "format": "int32",
+        "minimum": 0
+      },
+      "ExitSurveyId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "ExitSurveySummaryResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ExitSurveySummaryView"
+          }
+        }
+      },
+      "ExitSurveySummaryView": {
+        "type": "object",
+        "required": [
+          "total",
+          "reasons",
+          "recent"
+        ],
+        "properties": {
+          "average_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReasonCount"
+            }
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentExitSurvey"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "Feature": {
         "type": "string",
@@ -25094,6 +25361,65 @@
         "type": "integer",
         "format": "int32",
         "minimum": 0
+      },
+      "ReasonCount": {
+        "type": "object",
+        "required": [
+          "reason",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ExitReason"
+          }
+        }
+      },
+      "RecentExitSurvey": {
+        "type": "object",
+        "required": [
+          "id",
+          "organisation_id",
+          "reason",
+          "created_at"
+        ],
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "organisation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ExitReason"
+          },
+          "score": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExitScore"
+              }
+            ]
+          }
+        }
       },
       "RedirectEntryBody": {
         "type": "object",

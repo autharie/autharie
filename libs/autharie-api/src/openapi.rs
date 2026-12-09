@@ -180,6 +180,7 @@ fn served_paths() -> Vec<&'static str> {
         <organisations::create_organisation::CreateOrganisationRoute as TypedPath>::PATH,
         <organisations::list_offers::OffersRoute as TypedPath>::PATH,
         <organisations::enabled_features::FeatureFlagsRoute as TypedPath>::PATH,
+        <organisations::exit_surveys::ExitSurveysRoute as TypedPath>::PATH,
         <deployments::list_deployments::ListDeploymentsRoute as TypedPath>::PATH,
         <deployments::create_deployment::CreateDeploymentRoute as TypedPath>::PATH,
         <deployments::get_deployment::GetDeploymentRoute as TypedPath>::PATH,
@@ -308,6 +309,7 @@ fn served_paths() -> Vec<&'static str> {
         // above -- this one hid a documented path that did not match where
         // the route actually answers, not just an undocumented route.
         <platform::signals::SignalsRoute as TypedPath>::PATH,
+        <platform::exit_surveys::ExitSurveysRoute as TypedPath>::PATH,
         <platform::deployment_uptime::DeploymentUptimeRoute as TypedPath>::PATH,
         <platform::deployment_downtime::DeploymentDowntimeRoute as TypedPath>::PATH,
         <platform::dataplane_upgrades::DataplaneUpgradeRoute as TypedPath>::PATH,

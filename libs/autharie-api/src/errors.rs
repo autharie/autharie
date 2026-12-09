@@ -1,7 +1,8 @@
 use autharie_core::{
     CoreError, agents::AgentError, announcements::AnnouncementError, backups::keys::KeyError,
-    billing::BillingError, dataplane::credential::CredentialError, iam::IamError, smtp::SmtpError,
-    support::SupportError, themes::ThemeError, webhooks::WebhookError,
+    billing::BillingError, dataplane::credential::CredentialError, exit_surveys::ExitSurveyError,
+    iam::IamError, smtp::SmtpError, support::SupportError, themes::ThemeError,
+    webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -560,6 +561,9 @@ impl From<CoreError> for ApiError {
             ) => ApiError::Conflict {
                 reason: value.to_string(),
             },
+            CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
             CoreError::Announcement(AnnouncementError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
@@ -843,6 +847,17 @@ mod tests {
             status_of(AnnouncementError::ImagesUnavailable),
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    #[test]
+    fn an_invalid_exit_survey_field_is_a_bad_request_that_names_it() {
+        let error = ApiError::from(CoreError::ExitSurvey(ExitSurveyError::Invalid {
+            field: "score",
+            reason: "must be between 1 and 5".to_string(),
+        }));
+
+        assert!(error.to_string().contains("score"));
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]
