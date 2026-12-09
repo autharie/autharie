@@ -299,6 +299,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spec_iam_organisations_2_each_body_is_written_as_is() {
+        for operation in [
+            json!({ "type": "organisations.list", "page": 1, "limit": 25 }),
+            json!({ "type": "organisations.get", "id": REQUEST }),
+            json!({
+                "type": "organisations.create", "name": "Acme", "alias": "acme",
+                "domain": "acme.com", "enabled": true, "redirect_url": "https://acme.com/cb"
+            }),
+            json!({
+                "type": "organisations.update", "id": REQUEST, "description": null,
+                "domain": null, "redirect_url": null
+            }),
+            json!({ "type": "organisations.delete", "id": REQUEST }),
+        ] {
+            let port = Arc::new(FakeInstance::default());
+            let mut good = payload("2026-10-24T12:05:00Z");
+            good["operation"] = operation.clone();
+
+            handler(&port).handle(event(good)).await.expect("written");
+
+            let requests = port.requests.lock().expect("not poisoned");
+            assert_eq!(requests.len(), 1);
+            let stored: Value = serde_json::from_str(&requests[0].1.operation).unwrap();
+            assert_eq!(stored, operation);
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_iam_organisations_2_an_invalid_body_never_reaches_the_port() {
+        for operation in [
+            json!({ "type": "organisations.create", "name": "", "alias": "a" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "Bad Alias" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "domain": "x y" }),
+            json!({ "type": "organisations.update", "id": REQUEST }),
+            json!({ "type": "organisations.delete", "id": "nope" }),
+        ] {
+            let port = Arc::new(FakeInstance::default());
+            let mut bad = payload("2026-10-24T12:05:00Z");
+            bad["operation"] = operation;
+
+            let error = handler(&port)
+                .handle(event(bad))
+                .await
+                .expect_err("invalid");
+
+            assert!(matches!(error, GenesisError::InvalidPayload { .. }));
+            assert!(port.requests.lock().expect("not poisoned").is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn spec_iam_email_templates_2_each_body_is_written_as_is() {
         for operation in [
             json!({ "type": "email_templates.list", "page": 1, "limit": 25 }),

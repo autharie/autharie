@@ -5,7 +5,10 @@ use autharie_core::{
     iam::{
         Envelope, IamOperation,
         entities::{IamFetch, IamInput},
-        operation::{ApplicationKind, ApplicationUpdateInput, RedirectEntryInput, RoleUpdateInput},
+        operation::{
+            ApplicationKind, ApplicationUpdateInput, OrganisationUpdateInput, RedirectEntryInput,
+            RoleUpdateInput,
+        },
         ports::IamService,
     },
     organisation::OrganisationId,
@@ -220,6 +223,54 @@ pub enum IamOperationBody {
     },
     #[serde(rename = "roles.delete")]
     RolesDelete { id: Uuid },
+    #[serde(rename = "organisations.list")]
+    OrganisationsList {
+        #[schema(minimum = 1, example = 1)]
+        page: Option<u32>,
+        #[schema(minimum = 1, maximum = 50, example = 25)]
+        limit: Option<u32>,
+        search: Option<String>,
+    },
+    #[serde(rename = "organisations.get")]
+    OrganisationsGet { id: Uuid },
+    #[serde(rename = "organisations.create")]
+    OrganisationsCreate {
+        #[schema(min_length = 1, max_length = 100, example = "Acme")]
+        name: String,
+        #[schema(
+            max_length = 63,
+            pattern = "^[a-z0-9][a-z0-9-]{0,62}$",
+            example = "acme"
+        )]
+        alias: String,
+        #[schema(max_length = 500, example = "A customer organisation")]
+        description: Option<String>,
+        #[schema(max_length = 253, example = "acme.com")]
+        domain: Option<String>,
+        enabled: Option<bool>,
+        #[schema(max_length = 2048, example = "https://acme.com/callback")]
+        redirect_url: Option<String>,
+    },
+    #[serde(rename = "organisations.update")]
+    OrganisationsUpdate {
+        id: Uuid,
+        #[schema(min_length = 1, max_length = 100)]
+        name: Option<String>,
+        #[schema(max_length = 63, pattern = "^[a-z0-9][a-z0-9-]{0,62}$")]
+        alias: Option<String>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<String>, max_length = 500, nullable)]
+        description: Option<Option<String>>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<String>, max_length = 253, nullable)]
+        domain: Option<Option<String>>,
+        enabled: Option<bool>,
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<String>, max_length = 2048, nullable)]
+        redirect_url: Option<Option<String>>,
+    },
+    #[serde(rename = "organisations.delete")]
+    OrganisationsDelete { id: Uuid },
     #[serde(rename = "email_templates.list")]
     EmailTemplatesList {
         #[schema(minimum = 1, example = 1)]
@@ -453,6 +504,51 @@ fn operation_from(body: IamOperationBody) -> Result<IamOperation, ApiError> {
             .map_err(bad_request)
         }
         IamOperationBody::RolesDelete { id } => Ok(IamOperation::RolesDelete { id }),
+        IamOperationBody::OrganisationsList {
+            page,
+            limit,
+            search,
+        } => IamOperation::organisations_list(page, limit, search.as_deref()).map_err(bad_request),
+        IamOperationBody::OrganisationsGet { id } => Ok(IamOperation::OrganisationsGet { id }),
+        IamOperationBody::OrganisationsCreate {
+            name,
+            alias,
+            description,
+            domain,
+            enabled,
+            redirect_url,
+        } => IamOperation::organisations_create(
+            &name,
+            &alias,
+            description.as_deref(),
+            domain.as_deref(),
+            enabled,
+            redirect_url.as_deref(),
+        )
+        .map_err(bad_request),
+        IamOperationBody::OrganisationsUpdate {
+            id,
+            name,
+            alias,
+            description,
+            domain,
+            enabled,
+            redirect_url,
+        } => IamOperation::organisations_update(
+            id,
+            OrganisationUpdateInput {
+                name: name.as_deref(),
+                alias: alias.as_deref(),
+                description: description.as_ref().map(|text| text.as_deref()),
+                domain: domain.as_ref().map(|text| text.as_deref()),
+                enabled,
+                redirect_url: redirect_url.as_ref().map(|text| text.as_deref()),
+            },
+        )
+        .map_err(bad_request),
+        IamOperationBody::OrganisationsDelete { id } => {
+            Ok(IamOperation::OrganisationsDelete { id })
+        }
         IamOperationBody::EmailTemplatesList {
             page,
             limit,
@@ -525,7 +621,7 @@ fn input_from(body: IamRequestBody) -> Result<IamInput, ApiError> {
     path = "/{organisation_id}/deployments/{deployment_id}/iam/requests",
     summary = "ask the data plane for one operation on one realm",
     tag = "iam",
-    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`, `users.list`, `users.get`, `users.create`, `users.set_enabled`, `users.reset_password`, `users.unlock`, `users.revoke_sessions`, `users.delete`, `applications.create`, `applications.update`, `applications.delete`, `applications.reveal_secret`, `roles.list`, `roles.get`, `roles.create`, `roles.update`, `roles.delete`, `email_templates.list`, `email_templates.get`, `email_templates.variables`, `email_templates.export`, `email_templates.create`, `email_templates.rename`, `email_templates.delete`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. The `users.*` operations work in any realm. `users.list` takes `page`, `limit` (1 to 50, default 25) and `search` like `applications.list` and answers `{ items, next_page? }`; `users.get` takes an `id` and answers the user with `required_actions` and `sessions`; `users.create` takes an `email` and optional `firstname` and `lastname` and answers `{ id, username, temporary_password }`; `users.set_enabled` takes an `id` and `enabled` and answers `{ id }`; `users.reset_password` takes an `id` and answers `{ id, temporary_password }`; `users.unlock` and `users.delete` take an `id` and answer `{ id }`; `users.revoke_sessions` takes an `id` and answers `{ id, revoked }`. The `applications.create`, `applications.update` and `applications.delete` operations work in any realm. `applications.create` takes a `name` (1 to 100 characters), a `kind` (`spa`, `native`, `web` or `m2m`), a required `client_id` chosen by the caller (`[a-z0-9][a-z0-9_-]{0,62}`; refused with a 400 when absent or invalid; an already used client ID is refused by the data plane unless it is the re-run of the same request), `redirect_uris` (at most 10, absolute, no fragment, `https` or `http` on localhost or loopback, a custom scheme for `native` only; optional for `spa`, `native` and `web`, an application with none cannot sign anyone in until some are added with `applications.update`; refused when non-empty for `m2m`) and `web_origins` (at most 10, `scheme://host[:port]`, refused for `m2m`), and answers `{ id, client_id, client_secret? }`, the secret only for `web` and `m2m` applications, shown once. `applications.update` takes an `id` and at least one of `name`, `enabled`, `consent_required`, `require_pkce`, `direct_access_grants_enabled`, `oauth_device_code_grant_enabled`, `access_token_lifetime`, `refresh_token_lifetime`, `id_token_lifetime`, `temporary_token_lifetime` (integer seconds from 1 to 2592000, or `null` to go back to the realm default), `backchannel_logout_uri` (an absolute `https` URI, or `http` on localhost or loopback, at most 2048 characters, or `null` to clear), `backchannel_logout_session_required`, `redirect_uris` and `post_logout_redirect_uris` (at most 10 `{ value, enabled? }` entries, `enabled` defaults to true) and `web_origins` (at most 10 strings); a list replaces the whole set; the kind and the client id never change; it answers `{ id }`. `applications.delete` takes an `id` and answers `{ id }`; an application managed by Autharie cannot be deleted. `applications.reveal_secret` takes an `id` and answers `{ client_secret }`, sealed; a public application has no secret and the request fails. The `roles.*` operations work in any realm and manage realm roles only: a role that belongs to a client is neither listed nor readable nor changeable. `roles.list` takes `page`, `limit` (1 to 50, default 25) and `search` and answers `{ items, next_page? }` of `{ id, name, description, permissions, require_mfa, created_at }` (a page can hold fewer than `limit` items); `roles.get` takes an `id` and answers the same plus `updated_at`; `roles.create` takes a `name` (1 to 100 characters), an optional `description` (at most 500 characters) and optional `permissions` (at most 100, each 1 to 64 characters of `[A-Za-z0-9_.:-]`, repeats collapse; an unknown permission is refused by the data plane) and answers `{ id }`; `roles.update` takes an `id` and at least one of `name`, `description` (`null` clears it), `require_mfa` and `permissions` (replaces the whole set) and answers `{ id }`; `roles.delete` takes an `id` and answers `{ id }`. The `email_templates.*` operations work in any realm on the realm's email templates, of type `reset_password`, `magic_link` or `email_verification`. `email_templates.list` takes `page`, `limit` (1 to 50, default 25), `search` and `email_type` and answers `{ items, next_page? }` of `{ id, name, email_type, created_at, updated_at }`; `email_templates.get` takes an `id` and answers the same plus `mjml` (the rendered markup) and `structure` (the builder JSON); `email_templates.variables` takes an `email_type` and answers `{ variables }`, the names a template of that type can use; `email_templates.export` takes an `id` and a `format` (`json` or `mjml`) and answers `{ format, content }`, `content` being the exported file as a string; `email_templates.create` takes a `name` (1 to 100 characters), an `email_type` and exactly one of `mjml` (at most 256 KiB) or `structure` (a JSON object of at most 256 KiB) and answers `{ id }`; `email_templates.rename` takes an `id` and a `name`, keeps the template body unchanged and answers `{ id }`; `email_templates.delete` takes an `id` and answers `{ id }`. Reads (`applications.list`, `applications.get`, `users.list`, `users.get`, `roles.list`, `roles.get`, `email_templates.list`, `email_templates.get`, `email_templates.variables`, `email_templates.export`) require VIEW_INSTANCES; the other operations, `applications.reveal_secret` included, require MANAGE_INSTANCES.",
+    description = "Records one named operation (`applications.list`, `applications.get`, `admin_access.issue`, `admin_user.issue`, `realms.create`, `users.list`, `users.get`, `users.create`, `users.set_enabled`, `users.reset_password`, `users.unlock`, `users.revoke_sessions`, `users.delete`, `applications.create`, `applications.update`, `applications.delete`, `applications.reveal_secret`, `roles.list`, `roles.get`, `roles.create`, `roles.update`, `roles.delete`, `organisations.list`, `organisations.get`, `organisations.create`, `organisations.update`, `organisations.delete`, `email_templates.list`, `email_templates.get`, `email_templates.variables`, `email_templates.export`, `email_templates.create`, `email_templates.rename`, `email_templates.delete`) on one realm of a FerrisKey deployment and hands it to the data plane, which runs it and reports the answer sealed to `sealing_key`, a public RSA JWK (RSA-OAEP-256, at least 2048 bits) the browser generated for this request. Poll `GET /iam/requests/{request_id}` for the answer. The request is audited (who, operation type, realm, request id), never its parameters or its result. A deployment holds at most 10 requests not yet collected or expired. `admin_access.issue` takes no parameters, works in realm `master` only, and answers a new `{ client_id, client_secret }` for the deployment's FerrisKey, replacing the previous one. `admin_user.issue` takes no parameters, works in realm `master` only, refuses API clients, and answers `{ username, password }`: the caller's own email as an administrator of the deployment's FerrisKey, created if missing, with a new temporary password to change at first sign-in. `realms.create` takes a `name` (1 to 100 letters, digits, `-` or `_`, not already a realm of the deployment) and an optional `display_name` (trimmed, 1 to 100 characters, blank means none), works in realm `master` only, and answers `{ name, id }` of the new, empty realm. The `users.*` operations work in any realm. `users.list` takes `page`, `limit` (1 to 50, default 25) and `search` like `applications.list` and answers `{ items, next_page? }`; `users.get` takes an `id` and answers the user with `required_actions` and `sessions`; `users.create` takes an `email` and optional `firstname` and `lastname` and answers `{ id, username, temporary_password }`; `users.set_enabled` takes an `id` and `enabled` and answers `{ id }`; `users.reset_password` takes an `id` and answers `{ id, temporary_password }`; `users.unlock` and `users.delete` take an `id` and answer `{ id }`; `users.revoke_sessions` takes an `id` and answers `{ id, revoked }`. The `applications.create`, `applications.update` and `applications.delete` operations work in any realm. `applications.create` takes a `name` (1 to 100 characters), a `kind` (`spa`, `native`, `web` or `m2m`), a required `client_id` chosen by the caller (`[a-z0-9][a-z0-9_-]{0,62}`; refused with a 400 when absent or invalid; an already used client ID is refused by the data plane unless it is the re-run of the same request), `redirect_uris` (at most 10, absolute, no fragment, `https` or `http` on localhost or loopback, a custom scheme for `native` only; optional for `spa`, `native` and `web`, an application with none cannot sign anyone in until some are added with `applications.update`; refused when non-empty for `m2m`) and `web_origins` (at most 10, `scheme://host[:port]`, refused for `m2m`), and answers `{ id, client_id, client_secret? }`, the secret only for `web` and `m2m` applications, shown once. `applications.update` takes an `id` and at least one of `name`, `enabled`, `consent_required`, `require_pkce`, `direct_access_grants_enabled`, `oauth_device_code_grant_enabled`, `access_token_lifetime`, `refresh_token_lifetime`, `id_token_lifetime`, `temporary_token_lifetime` (integer seconds from 1 to 2592000, or `null` to go back to the realm default), `backchannel_logout_uri` (an absolute `https` URI, or `http` on localhost or loopback, at most 2048 characters, or `null` to clear), `backchannel_logout_session_required`, `redirect_uris` and `post_logout_redirect_uris` (at most 10 `{ value, enabled? }` entries, `enabled` defaults to true) and `web_origins` (at most 10 strings); a list replaces the whole set; the kind and the client id never change; it answers `{ id }`. `applications.delete` takes an `id` and answers `{ id }`; an application managed by Autharie cannot be deleted. `applications.reveal_secret` takes an `id` and answers `{ client_secret }`, sealed; a public application has no secret and the request fails. The `roles.*` operations work in any realm and manage realm roles only: a role that belongs to a client is neither listed nor readable nor changeable. `roles.list` takes `page`, `limit` (1 to 50, default 25) and `search` and answers `{ items, next_page? }` of `{ id, name, description, permissions, require_mfa, created_at }` (a page can hold fewer than `limit` items); `roles.get` takes an `id` and answers the same plus `updated_at`; `roles.create` takes a `name` (1 to 100 characters), an optional `description` (at most 500 characters) and optional `permissions` (at most 100, each 1 to 64 characters of `[A-Za-z0-9_.:-]`, repeats collapse; an unknown permission is refused by the data plane) and answers `{ id }`; `roles.update` takes an `id` and at least one of `name`, `description` (`null` clears it), `require_mfa` and `permissions` (replaces the whole set) and answers `{ id }`; `roles.delete` takes an `id` and answers `{ id }`. The `organisations.*` operations work in any realm on the realm's organisations; their members, attributes and groups are not managed here. `organisations.list` takes `page`, `limit` (1 to 50, default 25) and `search` and answers `{ items, next_page? }` of `{ id, name, alias, description, domain, enabled, redirect_url, created_at }` (absent text fields are empty strings); `organisations.get` takes an `id` and answers the same plus `updated_at`; `organisations.create` takes a `name` (1 to 100 characters), an `alias` (`[a-z0-9][a-z0-9-]{0,62}`, the stable URL-safe identifier), an optional `description` (at most 500 characters), `domain` (a hostname of at most 253 characters, lowercased), `enabled` (default true) and `redirect_url` (an absolute `https` URL, or `http` on localhost or loopback, at most 2048 characters, no fragment) and answers `{ id }`; an alias already taken in the realm is refused by the data plane, while several organisations may share a domain; `organisations.update` takes an `id` and at least one of `name`, `alias`, `description`, `domain` and `redirect_url` (`null` clears each of these three), `enabled`, leaves the other fields as they are, and answers `{ id }`; `organisations.delete` takes an `id` and answers `{ id }`. The `email_templates.*` operations work in any realm on the realm's email templates, of type `reset_password`, `magic_link` or `email_verification`. `email_templates.list` takes `page`, `limit` (1 to 50, default 25), `search` and `email_type` and answers `{ items, next_page? }` of `{ id, name, email_type, created_at, updated_at }`; `email_templates.get` takes an `id` and answers the same plus `mjml` (the rendered markup) and `structure` (the builder JSON); `email_templates.variables` takes an `email_type` and answers `{ variables }`, the names a template of that type can use; `email_templates.export` takes an `id` and a `format` (`json` or `mjml`) and answers `{ format, content }`, `content` being the exported file as a string; `email_templates.create` takes a `name` (1 to 100 characters), an `email_type` and exactly one of `mjml` (at most 256 KiB) or `structure` (a JSON object of at most 256 KiB) and answers `{ id }`; `email_templates.rename` takes an `id` and a `name`, keeps the template body unchanged and answers `{ id }`; `email_templates.delete` takes an `id` and answers `{ id }`. Reads (`applications.list`, `applications.get`, `users.list`, `users.get`, `roles.list`, `roles.get`, `organisations.list`, `organisations.get`, `email_templates.list`, `email_templates.get`, `email_templates.variables`, `email_templates.export`) require VIEW_INSTANCES; the other operations, `applications.reveal_secret` included, require MANAGE_INSTANCES.",
     params(IamRequestsRoute),
     request_body = IamRequestBody,
     responses(
@@ -1300,6 +1396,160 @@ mod tests {
             json!({ "type": "roles.delete" }),
             json!({ "type": "roles.delete", "id": "not-a-uuid" }),
             json!({ "type": "roles.delete", "id": id, "force": true }),
+        ] {
+            assert!(
+                serde_json::from_value::<IamRequestBody>(body(operation.clone())).is_err(),
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_each_organisation_body_is_accepted() {
+        let id = Uuid::new_v4();
+
+        assert_eq!(
+            read(body(json!({ "type": "organisations.list" })))
+                .expect("accepted")
+                .operation,
+            IamOperation::organisations_list(None, None, None).unwrap()
+        );
+        assert_eq!(
+            read(body(
+                json!({ "type": "organisations.list", "page": 2, "limit": 50, "search": " ac " })
+            ))
+            .expect("accepted")
+            .operation,
+            IamOperation::organisations_list(Some(2), Some(50), Some("ac")).unwrap()
+        );
+        assert_eq!(
+            read(body(json!({ "type": "organisations.get", "id": id })))
+                .expect("accepted")
+                .operation,
+            IamOperation::OrganisationsGet { id }
+        );
+        assert_eq!(
+            read(body(
+                json!({ "type": "organisations.create", "name": " Acme ", "alias": "acme" })
+            ))
+            .expect("accepted")
+            .operation,
+            IamOperation::organisations_create("Acme", "acme", None, None, None, None).unwrap()
+        );
+        assert_eq!(
+            read(body(json!({
+                "type": "organisations.create", "name": "Acme", "alias": "acme",
+                "description": "Customer", "domain": "ACME.com", "enabled": false,
+                "redirect_url": "https://acme.com/cb"
+            })))
+            .expect("accepted")
+            .operation,
+            IamOperation::organisations_create(
+                "Acme",
+                "acme",
+                Some("Customer"),
+                Some("acme.com"),
+                Some(false),
+                Some("https://acme.com/cb")
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            read(body(json!({
+                "type": "organisations.update", "id": id, "name": "New", "alias": "new",
+                "description": null, "domain": null, "enabled": true, "redirect_url": null
+            })))
+            .expect("accepted")
+            .operation,
+            IamOperation::organisations_update(
+                id,
+                OrganisationUpdateInput {
+                    name: Some("New"),
+                    alias: Some("new"),
+                    description: Some(None),
+                    domain: Some(None),
+                    enabled: Some(true),
+                    redirect_url: Some(None),
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            read(body(
+                json!({ "type": "organisations.update", "id": id, "domain": "acme.com" })
+            ))
+            .expect("accepted")
+            .operation,
+            IamOperation::organisations_update(
+                id,
+                OrganisationUpdateInput {
+                    domain: Some(Some("acme.com")),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            read(body(json!({ "type": "organisations.delete", "id": id })))
+                .expect("accepted")
+                .operation,
+            IamOperation::OrganisationsDelete { id }
+        );
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_invalid_organisation_input_is_a_400() {
+        let id = Uuid::new_v4();
+        for operation in [
+            json!({ "type": "organisations.list", "page": 0 }),
+            json!({ "type": "organisations.list", "limit": 51 }),
+            json!({ "type": "organisations.create", "name": "  ", "alias": "a" }),
+            json!({ "type": "organisations.create", "name": "a".repeat(101), "alias": "a" }),
+            json!({ "type": "organisations.create", "name": "a\nb", "alias": "a" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "Bad" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "-a" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a".repeat(64) }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "description": "a".repeat(501) }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "domain": "bad domain" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "domain": "https://a.com" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "domain": "" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "redirect_url": "http://acme.com" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "redirect_url": "https://acme.com/#x" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "redirect_url": "acme.com" }),
+            json!({ "type": "organisations.update", "id": id }),
+            json!({ "type": "organisations.update", "id": id, "name": "" }),
+            json!({ "type": "organisations.update", "id": id, "alias": "Bad" }),
+            json!({ "type": "organisations.update", "id": id, "domain": "a b" }),
+            json!({ "type": "organisations.update", "id": id, "redirect_url": "ftp://a.com" }),
+            json!({ "type": "organisations.update", "id": id, "description": "a".repeat(501) }),
+        ] {
+            assert_eq!(
+                status_of(read(body(operation.clone())).expect_err("refused")),
+                StatusCode::BAD_REQUEST,
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_unknown_fields_bad_ids_and_wrong_types_are_not_read() {
+        let id = Uuid::new_v4();
+        for operation in [
+            json!({ "type": "organisations.list", "kind": "x" }),
+            json!({ "type": "organisations.get" }),
+            json!({ "type": "organisations.get", "id": "not-a-uuid" }),
+            json!({ "type": "organisations.get", "id": id, "members": true }),
+            json!({ "type": "organisations.create", "name": "A" }),
+            json!({ "type": "organisations.create", "alias": "a" }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "attributes": {} }),
+            json!({ "type": "organisations.create", "name": "A", "alias": "a", "enabled": "yes" }),
+            json!({ "type": "organisations.update", "id": "not-a-uuid", "name": "A" }),
+            json!({ "type": "organisations.update", "id": id, "name": "A", "sso": true }),
+            json!({ "type": "organisations.update", "id": id, "enabled": null, "name": 3 }),
+            json!({ "type": "organisations.delete" }),
+            json!({ "type": "organisations.delete", "id": "not-a-uuid" }),
+            json!({ "type": "organisations.delete", "id": id, "force": true }),
         ] {
             assert!(
                 serde_json::from_value::<IamRequestBody>(body(operation.clone())).is_err(),

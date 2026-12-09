@@ -306,6 +306,53 @@ pub struct RoleRef {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationSummary {
+    pub id: String,
+    pub name: String,
+    pub alias: String,
+    pub description: String,
+    pub domain: String,
+    pub enabled: bool,
+    pub redirect_url: String,
+    pub created_at: String,
+}
+
+impl fmt::Debug for OrganisationSummary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OrganisationSummary")
+            .field("id", &self.id)
+            .field("name", &"<redacted>")
+            .field("alias", &"<redacted>")
+            .field("description", &"<redacted>")
+            .field("domain", &"<redacted>")
+            .field("enabled", &self.enabled)
+            .field("redirect_url", &"<redacted>")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationDetail {
+    #[serde(flatten)]
+    pub summary: OrganisationSummary,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationPage {
+    pub items: Vec<OrganisationSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationRef {
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct TemplateSummary {
     pub id: String,
     pub name: String,
@@ -399,6 +446,9 @@ pub enum IamResult {
     Roles(RolePage),
     Role(Box<RoleDetail>),
     RoleRef(RoleRef),
+    Organisations(OrganisationPage),
+    Organisation(Box<OrganisationDetail>),
+    OrganisationRef(OrganisationRef),
     Templates(TemplatePage),
     Template(Box<TemplateDetail>),
     Variables(Variables),
@@ -889,6 +939,72 @@ mod tests {
         assert_eq!(json(&page), json!({ "items": [], "next_page": 2 }));
         assert_eq!(json(&last), json!({ "items": [] }));
         assert_eq!(json(&reference), json!({ "id": "r1" }));
+    }
+
+    #[test]
+    fn spec_iam_organisations_4_a_summary_and_detail_carry_exactly_the_contract_fields() {
+        let summary = OrganisationSummary {
+            id: "o1".to_string(),
+            name: "Acme".to_string(),
+            alias: "acme".to_string(),
+            description: String::new(),
+            domain: "acme.com".to_string(),
+            enabled: true,
+            redirect_url: String::new(),
+            created_at: "2026-10-23T10:00:00Z".to_string(),
+        };
+        let detail = OrganisationDetail {
+            summary: summary.clone(),
+            updated_at: "2026-10-24T10:00:00Z".to_string(),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            json!({
+                "id": "o1", "name": "Acme", "alias": "acme", "description": "",
+                "domain": "acme.com", "enabled": true, "redirect_url": "",
+                "created_at": "2026-10-23T10:00:00Z"
+            })
+        );
+        assert_eq!(
+            keys(&serde_json::to_value(&detail).unwrap()),
+            [
+                "alias",
+                "created_at",
+                "description",
+                "domain",
+                "enabled",
+                "id",
+                "name",
+                "redirect_url",
+                "updated_at"
+            ]
+        );
+        for hidden in ["Acme", "acme"] {
+            assert!(!format!("{detail:?}").contains(hidden));
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_4_a_page_and_a_reference_are_sealed_in_their_shapes() {
+        let page = IamResult::Organisations(OrganisationPage {
+            items: Vec::new(),
+            next_page: Some(2),
+        });
+        let last = IamResult::Organisations(OrganisationPage {
+            items: Vec::new(),
+            next_page: None,
+        });
+        let reference = IamResult::OrganisationRef(OrganisationRef {
+            id: "o1".to_string(),
+        });
+
+        let json = |result: &IamResult| {
+            serde_json::from_slice::<Value>(&result.to_json().unwrap()).unwrap()
+        };
+        assert_eq!(json(&page), json!({ "items": [], "next_page": 2 }));
+        assert_eq!(json(&last), json!({ "items": [] }));
+        assert_eq!(json(&reference), json!({ "id": "o1" }));
     }
 
     fn template_summary() -> TemplateSummary {
