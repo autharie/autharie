@@ -1468,13 +1468,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_nothing_is_listening_on_is_not_healthy() {
-        // Bind and immediately drop, so the port is refusing connections.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-
         let probe = HttpHealthCheck::new();
-        let healthy = probe.probe(&format!("http://{addr}/")).await;
+        let healthy = probe.probe("http://127.0.0.1:0/").await;
 
         assert!(!healthy);
     }
