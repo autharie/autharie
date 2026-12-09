@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE custom_domains\n                SET status = $2,\n                    last_checked_at = $3,\n                    last_error = $4,\n                    verified_at = $5\n                WHERE id = $1\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0cc95ba20a3ad285ba7c3b6782dcb50e64394270a7f364defeac698b75a02ff6"
+}

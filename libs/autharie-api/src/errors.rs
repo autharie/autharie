@@ -1,8 +1,9 @@
 use autharie_core::{
     CoreError, agents::AgentError, announcements::AnnouncementError, backups::keys::KeyError,
-    billing::BillingError, dataplane::credential::CredentialError, exit_surveys::ExitSurveyError,
-    iam::IamError, revenue::RevenueError, smtp::SmtpError, support::SupportError,
-    themes::ThemeError, webhooks::WebhookError,
+    billing::BillingError, custom_domains::CustomDomainError,
+    dataplane::credential::CredentialError, exit_surveys::ExitSurveyError, iam::IamError,
+    revenue::RevenueError, smtp::SmtpError, support::SupportError, themes::ThemeError,
+    webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -567,6 +568,24 @@ impl From<CoreError> for ApiError {
             CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
+            CoreError::CustomDomain(CustomDomainError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::CustomDomain(CustomDomainError::NotFound { .. }) => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::CustomDomain(
+                CustomDomainError::NameTaken { .. }
+                | CustomDomainError::DomainLimit
+                | CustomDomainError::NoZone,
+            ) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+            CoreError::CustomDomain(CustomDomainError::TooSoon { .. }) => {
+                ApiError::TooManyRequests {
+                    reason: value.to_string(),
+                }
+            }
             CoreError::Announcement(AnnouncementError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },

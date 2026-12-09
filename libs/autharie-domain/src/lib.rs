@@ -12,6 +12,7 @@ pub mod backups;
 pub mod billing;
 pub mod catalog;
 pub mod certificate;
+pub mod custom_domains;
 pub mod dataplane;
 pub mod deployments;
 pub mod dns;
@@ -305,6 +306,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     ExitSurvey(#[from] crate::exit_surveys::ExitSurveyError),
+
+    #[error(transparent)]
+    CustomDomain(#[from] crate::custom_domains::CustomDomainError),
 
     #[error(transparent)]
     Profile(#[from] crate::dataplane::cluster_profile::ProfileError),
