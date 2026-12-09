@@ -27,6 +27,11 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "create", "patch", "delete"]
+  {{- if .Values.tenantIsolation.enabled }}
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "create", "patch"]
+  {{- end }}
   - apiGroups: ["autharie.fr"]
     resources: ["identityinstances"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

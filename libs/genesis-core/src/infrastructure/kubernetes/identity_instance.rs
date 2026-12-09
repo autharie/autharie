@@ -12,6 +12,10 @@ use autharie_crds::v1alpha::identity_instance_backup::{
 };
 use autharie_crds::v1alpha::identity_instance_upgrade::IdentityInstanceRef as CrdIdentityInstanceRef;
 use k8s_openapi::api::core::v1::{Namespace, Secret};
+use k8s_openapi::api::networking::v1::{
+    NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicySpec,
+};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use kube::api::{DeleteParams, Patch, PatchParams};
 use kube::core::ObjectMeta;
 use kube::{Api, Client};
@@ -32,6 +36,35 @@ use crate::domain::ports::{BoxFuture, IdentityInstancePort};
 const FIELD_MANAGER: &str = "genesis";
 
 const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+
+const NAMESPACE_NAME_LABEL: &str = "kubernetes.io/metadata.name";
+
+const TENANT_POLICY: &str = "autharie-tenant-isolation";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TenantIsolation {
+    #[default]
+    Off,
+    Ingress {
+        admitted: Vec<String>,
+    },
+}
+
+impl TenantIsolation {
+    pub fn admitting<N: AsRef<str>>(namespaces: impl IntoIterator<Item = N>) -> Self {
+        let admitted: Vec<String> = namespaces
+            .into_iter()
+            .map(|namespace| namespace.as_ref().trim().to_string())
+            .filter(|namespace| !namespace.is_empty())
+            .collect();
+
+        if admitted.is_empty() {
+            return Self::Off;
+        }
+
+        Self::Ingress { admitted }
+    }
+}
 
 /// The secret CloudNativePG reads the object store credentials from, in the
 /// instance's own namespace.
@@ -56,23 +89,24 @@ fn store_endpoint() -> Option<String> {
 
 pub struct KubeIdentityInstancePort {
     client: Client,
+    isolation: TenantIsolation,
 }
 
 impl KubeIdentityInstancePort {
-    pub fn new(client: Client) -> Self {
-        Self { client }
+    pub fn new(client: Client, isolation: TenantIsolation) -> Self {
+        Self { client, isolation }
     }
 
     /// Builds a client from the ambient Kubernetes configuration (in-cluster config
     /// when running as a pod, or the local kubeconfig otherwise).
-    pub async fn from_env() -> Result<Self, GenesisError> {
+    pub async fn from_env(isolation: TenantIsolation) -> Result<Self, GenesisError> {
         let client = Client::try_default()
             .await
             .map_err(|error| GenesisError::Kubernetes {
                 message: format!("failed to build Kubernetes client: {error}"),
             })?;
 
-        Ok(Self::new(client))
+        Ok(Self::new(client, isolation))
     }
 }
 
@@ -170,6 +204,23 @@ impl KubeIdentityInstancePort {
             .map_err(|error| GenesisError::Kubernetes {
                 message: format!("failed to ensure namespace {namespace}: {error}"),
             })?;
+
+        if let TenantIsolation::Ingress { admitted } = &self.isolation {
+            let policies: Api<NetworkPolicy> = Api::namespaced(self.client.clone(), namespace);
+
+            info!(namespace = %namespace, "ensuring tenant network policy");
+
+            policies
+                .patch(
+                    TENANT_POLICY,
+                    &params,
+                    &Patch::Apply(&to_tenant_policy(namespace, admitted)),
+                )
+                .await
+                .map_err(|error| GenesisError::Kubernetes {
+                    message: format!("failed to isolate namespace {namespace}: {error}"),
+                })?;
+        }
 
         Ok(())
     }
@@ -423,6 +474,49 @@ fn secret_data_value(
         .map(|value| String::from_utf8_lossy(&value.0).to_string())
 }
 
+fn to_tenant_policy(namespace: &str, admitted: &[String]) -> NetworkPolicy {
+    let own_namespace = NetworkPolicyPeer {
+        pod_selector: Some(LabelSelector::default()),
+        ..Default::default()
+    };
+
+    let admitted_namespaces = admitted.iter().map(|name| NetworkPolicyPeer {
+        namespace_selector: Some(LabelSelector {
+            match_labels: Some(BTreeMap::from([(
+                NAMESPACE_NAME_LABEL.to_string(),
+                name.clone(),
+            )])),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+
+    NetworkPolicy {
+        metadata: ObjectMeta {
+            name: Some(TENANT_POLICY.to_string()),
+            namespace: Some(namespace.to_string()),
+            labels: Some(BTreeMap::from([(
+                MANAGED_BY_LABEL.to_string(),
+                FIELD_MANAGER.to_string(),
+            )])),
+            ..Default::default()
+        },
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector::default()),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(
+                    std::iter::once(own_namespace)
+                        .chain(admitted_namespaces)
+                        .collect(),
+                ),
+                ports: None,
+            }]),
+            egress: None,
+        }),
+    }
+}
+
 fn created_by_genesis(namespace: &Namespace) -> bool {
     namespace
         .metadata
@@ -637,6 +731,116 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    fn admitted_namespaces(policy: &NetworkPolicy) -> Vec<String> {
+        policy
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.ingress.as_ref())
+            .into_iter()
+            .flatten()
+            .flat_map(|rule| rule.from.iter().flatten())
+            .filter_map(|peer| peer.namespace_selector.as_ref())
+            .filter_map(|selector| selector.match_labels.as_ref())
+            .filter_map(|labels| labels.get(NAMESPACE_NAME_LABEL).cloned())
+            .collect()
+    }
+
+    fn platform() -> Vec<String> {
+        vec![
+            "autharie-system".to_string(),
+            "envoy-gateway-system".to_string(),
+            "cnpg-system".to_string(),
+        ]
+    }
+
+    #[test]
+    fn a_tenant_policy_covers_every_pod_of_its_namespace_and_only_ingress() {
+        let policy = to_tenant_policy("acme-prod", &platform());
+        let spec = policy.spec.expect("a spec");
+
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("acme-prod"));
+        assert_eq!(spec.pod_selector, Some(LabelSelector::default()));
+        assert_eq!(spec.policy_types, Some(vec!["Ingress".to_string()]));
+        assert_eq!(spec.egress, None);
+    }
+
+    #[test]
+    fn a_tenant_policy_admits_its_own_pods_and_the_named_namespaces() {
+        let policy = to_tenant_policy("acme-prod", &platform());
+
+        assert_eq!(admitted_namespaces(&policy), platform());
+
+        let peers = policy.spec.expect("a spec").ingress.expect("one rule")[0]
+            .from
+            .clone()
+            .expect("peers");
+        assert_eq!(
+            peers[0],
+            NetworkPolicyPeer {
+                pod_selector: Some(LabelSelector::default()),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_tenant_policy_admits_no_other_tenant() {
+        let policy = to_tenant_policy("acme-prod", &platform());
+        let spec = policy.spec.expect("a spec");
+        let rules = spec.ingress.expect("rules");
+
+        assert_eq!(rules.len(), 1);
+
+        let peers = rules[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), platform().len() + 1);
+        assert!(
+            peers.iter().all(|peer| peer.ip_block.is_none()
+                && !(peer.pod_selector.is_some() && peer.namespace_selector.is_some())
+                && peer.namespace_selector.as_ref().is_none_or(|selector| {
+                    selector.match_expressions.is_none()
+                        && selector
+                            .match_labels
+                            .as_ref()
+                            .is_some_and(|labels| labels.len() == 1)
+                })),
+            "a peer admits more than one named namespace: {peers:?}"
+        );
+    }
+
+    #[test]
+    fn a_tenant_policy_is_recognised_as_genesis_s() {
+        let policy = to_tenant_policy("acme-prod", &platform());
+
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(MANAGED_BY_LABEL))
+                .map(String::as_str),
+            Some(FIELD_MANAGER)
+        );
+    }
+
+    #[test]
+    fn isolation_with_no_namespace_named_is_off() {
+        assert_eq!(
+            TenantIsolation::admitting(Vec::<String>::new()),
+            TenantIsolation::Off
+        );
+        assert_eq!(TenantIsolation::admitting(["", " "]), TenantIsolation::Off);
+    }
+
+    #[test]
+    fn isolation_keeps_the_namespaces_it_is_given_without_blanks() {
+        assert_eq!(
+            TenantIsolation::admitting(["autharie-system", " cnpg-system ", ""]),
+            TenantIsolation::Ingress {
+                admitted: vec!["autharie-system".to_string(), "cnpg-system".to_string()]
+            }
+        );
     }
 
     #[test]

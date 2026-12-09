@@ -149,6 +149,21 @@ herald:
     limits:
       memory: 128Mi
 
+# What may reach a tenant's pods. Genesis puts a NetworkPolicy in every tenant
+# namespace it applies: ingress is refused, except from the namespace itself,
+# from this release's namespace (operator, Herald) and from the ones listed
+# here. The cluster's network plugin has to enforce NetworkPolicy.
+#
+# `allowedNamespaces` must hold the namespace the Envoy Gateway proxies run in
+# and the one the CloudNativePG operator runs in, or instances stop being
+# served and their databases stop being managed. Turning `enabled` off stops
+# Genesis from applying the policy; it removes none already there.
+tenantIsolation:
+  enabled: true
+  allowedNamespaces:
+    - envoy-gateway-system
+    - cnpg-system
+
 genesis:
   enabled: true
   replicaCount: 1
