@@ -234,9 +234,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_server_is_a_temporary_failure() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let url = "http://127.0.0.1:0".to_string();
         let request = put_request("acme", &config()).unwrap();
 
         let result = FerriskeyWebhookApi::new()

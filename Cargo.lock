@@ -530,6 +530,7 @@ version = "0.1.0"
 dependencies = [
  "autharie-auth",
  "autharie-core",
+ "autharie-egress 0.1.0",
  "autharie-ovh",
  "autharie-s3",
  "autharie-stripe",
