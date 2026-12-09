@@ -29,6 +29,11 @@ use crate::{
             delete_agent_policy_handler, get_agents_handler, list_agent_decisions_handler,
             list_agent_policies_handler, put_agents_handler, update_agent_policy_handler,
         },
+        auth_pages::{
+            __path_delete_auth_page_handler, __path_list_auth_pages_handler,
+            __path_put_auth_page_handler, delete_auth_page_handler, list_auth_pages_handler,
+            put_auth_page_handler,
+        },
         availability::{
             __path_get_deployment_availability_handler, get_deployment_availability_handler,
         },
@@ -108,6 +113,7 @@ use crate::{
 pub mod agent_registry;
 pub mod agent_servers;
 pub mod agents;
+pub mod auth_pages;
 pub mod availability;
 pub mod backups;
 pub mod create_deployment;
@@ -206,6 +212,9 @@ pub mod webhooks;
         create_iam_request_handler,
         get_iam_request_handler,
         list_themes_handler,
+        list_auth_pages_handler,
+        put_auth_page_handler,
+        delete_auth_page_handler,
         create_theme_handler,
         update_theme_handler,
         delete_theme_handler,
@@ -286,6 +295,9 @@ pub fn deployment_routes(app_state: AppState) -> Router<AppState> {
         .typed_delete(delete_domain_handler)
         .typed_post(create_iam_request_handler)
         .typed_get(get_iam_request_handler)
+        .typed_get(list_auth_pages_handler)
+        .typed_put(put_auth_page_handler)
+        .typed_delete(delete_auth_page_handler)
         .typed_get(list_themes_handler)
         .typed_post(create_theme_handler)
         .typed_put(update_theme_handler)

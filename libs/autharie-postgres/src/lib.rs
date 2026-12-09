@@ -37,6 +37,9 @@ pub mod deployments;
 pub mod dataplane;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod auth_pages;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod custom_domains;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -121,6 +124,7 @@ pub mod registry {
         pub struct Agent;
         pub struct Announcement;
         pub struct Audit;
+        pub struct AuthPage;
         pub struct Backup;
         pub struct BackupSchedule;
         pub struct BillingAccount;
@@ -202,6 +206,7 @@ mod registry_completeness {
         assert_registered::<domain::Audit>();
         assert_registered::<domain::Backup>();
         assert_registered::<domain::BackupSchedule>();
+        assert_registered::<domain::AuthPage>();
         assert_registered::<domain::CustomDomain>();
         assert_registered::<domain::DataPlane>();
         assert_registered::<domain::ExitSurvey>();

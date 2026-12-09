@@ -230,6 +230,8 @@ fn served_paths() -> Vec<&'static str> {
         <deployments::domains::VerifyDomainRoute as TypedPath>::PATH,
         <deployments::iam::IamRequestsRoute as TypedPath>::PATH,
         <deployments::iam::IamRequestRoute as TypedPath>::PATH,
+        <deployments::auth_pages::AuthPagesRoute as TypedPath>::PATH,
+        <deployments::auth_pages::AuthPageRoute as TypedPath>::PATH,
         <deployments::themes::ThemesRoute as TypedPath>::PATH,
         <deployments::themes::ThemeRoute as TypedPath>::PATH,
         <deployments::themes::ThemeActivateRoute as TypedPath>::PATH,

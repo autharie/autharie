@@ -1,6 +1,6 @@
 use autharie_core::{
-    CoreError, agents::AgentError, announcements::AnnouncementError, backups::keys::KeyError,
-    billing::BillingError, custom_domains::CustomDomainError,
+    CoreError, agents::AgentError, announcements::AnnouncementError, auth_pages::AuthPageError,
+    backups::keys::KeyError, billing::BillingError, custom_domains::CustomDomainError,
     dataplane::credential::CredentialError, exit_surveys::ExitSurveyError, iam::IamError,
     revenue::RevenueError, smtp::SmtpError, support::SupportError, themes::ThemeError,
     webhooks::WebhookError,
@@ -566,6 +566,12 @@ impl From<CoreError> for ApiError {
                 reason: value.to_string(),
             },
             CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::AuthPage(AuthPageError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::AuthPage(AuthPageError::VersionConflict) => ApiError::Conflict {
                 reason: value.to_string(),
             },
             CoreError::CustomDomain(CustomDomainError::Invalid { .. }) => ApiError::BadRequest {
