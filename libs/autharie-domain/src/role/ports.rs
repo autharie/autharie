@@ -72,7 +72,11 @@ pub trait RoleRepository: Send + Sync {
         names: Vec<String>,
     ) -> impl Future<Output = Result<Vec<Role>, CoreError>> + Send;
     fn update(&self, role: Role) -> impl Future<Output = Result<(), CoreError>> + Send;
-    fn delete(&self, role_id: RoleId) -> impl Future<Output = Result<(), CoreError>> + Send;
+    fn delete(
+        &self,
+        organisation_id: OrganisationId,
+        role_id: RoleId,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

@@ -414,7 +414,7 @@ mod tests {
         async fn update(&self, _: Role) -> Result<(), CoreError> {
             unreachable!("granting does not edit a role")
         }
-        async fn delete(&self, _: RoleId) -> Result<(), CoreError> {
+        async fn delete(&self, _: OrganisationId, _: RoleId) -> Result<(), CoreError> {
             unreachable!("granting does not delete a role")
         }
     }
