@@ -199,7 +199,7 @@ fn named_deployment(
         kind: DeploymentKind::Ferriskey,
         version: Version::new(26, 0, 1),
         status: DeploymentStatus::InProgress,
-        namespace: "reclaim-test".to_string(),
+        namespace: format!("reclaim-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,

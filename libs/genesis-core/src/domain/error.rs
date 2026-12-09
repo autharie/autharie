@@ -28,6 +28,9 @@ pub enum GenesisError {
         requested: String,
     },
 
+    #[error("namespace {namespace} exists and was not created by genesis")]
+    ForeignNamespace { namespace: String },
+
     #[error("Internal error: {message}")]
     Internal { message: String },
 }

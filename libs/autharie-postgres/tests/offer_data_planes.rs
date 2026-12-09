@@ -185,7 +185,7 @@ fn placed(
         kind: DeploymentKind::Ferriskey,
         version: autharie_domain::version::Version::new(26, 0, 1),
         status: DeploymentStatus::Successful,
-        namespace: "offer-data-planes-test".to_string(),
+        namespace: format!("offer-data-planes-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,

@@ -663,7 +663,7 @@ async fn seed(tx: &SharedTx<'_>) -> Result<Deployment, CoreError> {
         kind: DeploymentKind::Ferriskey,
         version: Version::new(0, 5, 0),
         status: DeploymentStatus::Successful,
-        namespace: "themes-test".to_string(),
+        namespace: format!("themes-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,
