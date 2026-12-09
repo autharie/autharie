@@ -89,7 +89,7 @@ fn draft(
         // happened to it.
         status: DeploymentStatus::Pending,
         environment: command.environment,
-        namespace: namespace_for(organisation.slug.as_str(), &command.name.0),
+        namespace: namespace_for(organisation.slug.as_str(), &command.name.0, placement.id),
         offer: Some(command.offer),
         restored_from: command.recovery.as_ref().map(|recovery| recovery.backup),
         resources: placement.resources,

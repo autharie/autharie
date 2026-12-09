@@ -19,7 +19,7 @@ use crate::{
         ports::QuotaRepository,
         service::{members_of, pending_invitations, require_organisation_room},
     },
-    role::{RoleId, ports::RoleRepository},
+    role::{RoleId, granted_by, ports::RoleRepository},
     user::{UserId, ports::UserRepository},
 };
 
@@ -96,6 +96,10 @@ where
 
             granted.push(role.clone());
         }
+
+        self.policy
+            .can_grant(identity.clone(), organisation_id, granted_by(&granted))
+            .await?;
 
         // Somebody already in does not need a way in, and issuing one anyway
         // would leave a live link that does nothing if used and looks
@@ -352,6 +356,7 @@ mod tests {
         role::Role,
         user::User,
     };
+    use autharie_permission::Permissions;
     use chrono::{DateTime, Duration};
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
@@ -378,6 +383,47 @@ mod tests {
             _: OrganisationId,
         ) -> Result<(), CoreError> {
             Ok(())
+        }
+        async fn can_grant(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+            _: Permissions,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+    }
+
+    struct Holding(Permissions);
+
+    impl InvitationPolicy for Holding {
+        async fn can_view_invitations(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn can_invite_members(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn can_grant(
+            &self,
+            _: Identity,
+            _: OrganisationId,
+            granted: Permissions,
+        ) -> Result<(), CoreError> {
+            if self.0.can(granted) {
+                Ok(())
+            } else {
+                Err(CoreError::PermissionDenied {
+                    reason: "not held".to_string(),
+                })
+            }
         }
     }
 
@@ -678,7 +724,7 @@ mod tests {
         async fn update(&self, _: Role) -> Result<(), CoreError> {
             unreachable!()
         }
-        async fn delete(&self, _: RoleId) -> Result<(), CoreError> {
+        async fn delete(&self, _: OrganisationId, _: RoleId) -> Result<(), CoreError> {
             unreachable!()
         }
     }
@@ -1037,6 +1083,38 @@ mod tests {
             .expect("not ours");
 
         assert!(matches!(error, CoreError::RoleNotInOrganisation { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_role_granting_more_than_the_inviter_holds_cannot_be_promised() {
+        let store = Store::default();
+        let administrator = Role {
+            permissions: Permissions::ADMINISTRATOR.bits(),
+            ..role(MINE)
+        };
+        let service = InvitationServiceImpl::new(
+            Organisations(store.clone()),
+            store.clone(),
+            Roles(vec![administrator]),
+            Users(vec![user(INVITER, "inviter@acme.test")]),
+            Holding(Permissions::INVITE_MEMBERS),
+            InMemoryQuotas::default(),
+            Realm::default(),
+        );
+
+        let error = service
+            .invite(
+                caller(INVITER),
+                OrganisationId(ORGANISATION),
+                email("colleague@acme.test"),
+                vec![RoleId(MINE)],
+            )
+            .await
+            .err()
+            .expect("the inviter is not an administrator");
+
+        assert!(matches!(error, CoreError::PermissionDenied { .. }));
+        assert!(store.invitations.lock().expect("not poisoned").is_empty());
     }
 
     /// Somebody already in does not need a way in. Issuing one anyway leaves

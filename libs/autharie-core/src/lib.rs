@@ -10,6 +10,8 @@ pub use domain::*;
 // the credentials for it come from the same place every other one does.
 pub use infrastructure::herald_identity::{FerrisKeyHeraldIdentities, RealmAdmin};
 
+pub use infrastructure::announcement_images::{AnnouncementImages, MemoryAnnouncementImages};
+
 pub use infrastructure::credentials::{
     CREDENTIALS_KEY, CloudProviders, EnvelopeCredentialStore, EnvelopeVault, FixedCloudProvider,
     FixedVerdict,

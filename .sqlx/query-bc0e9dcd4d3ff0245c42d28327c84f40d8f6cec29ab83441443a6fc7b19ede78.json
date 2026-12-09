@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH reached AS (\n                SELECT a.id\n                FROM announcements a\n                WHERE a.id = $1 AND announcement_reaches(a, $2, $3)\n            ),\n            written AS (\n                INSERT INTO announcement_reads (announcement_id, user_id, seen_at, clicked_at)\n                SELECT id, $2, $3, $3 FROM reached\n                ON CONFLICT (announcement_id, user_id) DO UPDATE\n                SET clicked_at = coalesce(announcement_reads.clicked_at, EXCLUDED.clicked_at)\n            )\n            SELECT count(*) AS \"reached!\" FROM reached\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reached!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "bc0e9dcd4d3ff0245c42d28327c84f40d8f6cec29ab83441443a6fc7b19ede78"
+}

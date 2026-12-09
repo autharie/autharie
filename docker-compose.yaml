@@ -83,6 +83,7 @@ services:
       # way it is for Ferriskey above.
       OBJECT_STORE_ENDPOINT: http://rustfs:9000
       OBJECT_STORE_BUCKET: autharie-backups
+      ANNOUNCEMENT_IMAGE_BUCKET: autharie-announcements
       OBJECT_STORE_ACCESS_KEY: autharie
       OBJECT_STORE_SECRET_KEY: autharieautharie
       KEY_MANAGER_ADDRESS: http://openbao:8200

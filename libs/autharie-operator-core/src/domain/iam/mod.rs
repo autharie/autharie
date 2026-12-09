@@ -15,6 +15,11 @@ const MAX_SEARCH_CHARS: usize = 256;
 const MAX_EMAIL_CHARS: usize = 254;
 const MAX_REALM_NAME_CHARS: usize = 100;
 const MAX_DISPLAY_NAME_CHARS: usize = 100;
+const MAX_APPLICATION_NAME_CHARS: usize = 100;
+const MAX_CLIENT_ID_CHARS: usize = 63;
+const MAX_URI_CHARS: usize = 2048;
+const MAX_URI_ENTRIES: usize = 10;
+const MAX_TOKEN_LIFETIME_SECONDS: i64 = 2_592_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -202,6 +207,386 @@ impl fmt::Debug for DisplayName {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum ApplicationKind {
+    #[serde(rename = "spa")]
+    Spa,
+    #[serde(rename = "native")]
+    Native,
+    #[serde(rename = "web")]
+    Web,
+    #[serde(rename = "m2m")]
+    M2m,
+}
+
+impl ApplicationKind {
+    pub fn is_public(self) -> bool {
+        matches!(self, Self::Spa | Self::Native)
+    }
+
+    pub fn is_service_account(self) -> bool {
+        matches!(self, Self::M2m)
+    }
+
+    pub fn is_confidential(self) -> bool {
+        !self.is_public()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApplicationName(String);
+
+impl ApplicationName {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let name = raw.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_APPLICATION_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(IamError::rejected("the application name is not valid"));
+        }
+
+        Ok(Self(name.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ApplicationName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ApplicationName(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClientId(String);
+
+impl ClientId {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let mut chars = raw.chars();
+        let valid = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && raw.chars().count() <= MAX_CLIENT_ID_CHARS
+            && chars
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'));
+
+        if !valid {
+            return Err(IamError::rejected("the client id is not valid"));
+        }
+
+        Ok(Self(raw.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ClientId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ClientId(<redacted>)")
+    }
+}
+
+fn plain(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.chars().count() <= MAX_URI_CHARS
+        && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn authority_of(rest: &str) -> Option<&str> {
+    let authority = rest.strip_prefix("//")?;
+    let end = authority.find(['/', '?']).unwrap_or(authority.len());
+    let authority = &authority[..end];
+    (!authority.is_empty() && !authority.contains('@')).then_some(authority)
+}
+
+fn host_and_port(authority: &str) -> Option<(&str, Option<&str>)> {
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let close = bracketed.find(']')?;
+        let after = &bracketed[close + 1..];
+        let port = match after {
+            "" => None,
+            _ => Some(after.strip_prefix(':')?),
+        };
+        (&authority[..close + 2], port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    let port_valid = port.is_none_or(|port| {
+        !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok()
+    });
+    let host_valid = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
+
+    (port_valid && host_valid).then_some((host, port))
+}
+
+fn is_loopback(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "[::1]"
+    )
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RedirectUri {
+    value: String,
+    custom_scheme: bool,
+}
+
+impl RedirectUri {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let invalid = || IamError::rejected("a redirect URI is not valid");
+        if !plain(raw) || raw.contains('#') {
+            return Err(invalid());
+        }
+        let (scheme, rest) = raw.split_once(':').ok_or_else(invalid)?;
+        let scheme_valid = scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+        if !scheme_valid || rest.is_empty() {
+            return Err(invalid());
+        }
+
+        let custom_scheme = match scheme.to_ascii_lowercase().as_str() {
+            "https" => {
+                authority_of(rest)
+                    .and_then(host_and_port)
+                    .ok_or_else(invalid)?;
+                false
+            }
+            "http" => {
+                let (host, _) = authority_of(rest)
+                    .and_then(host_and_port)
+                    .ok_or_else(invalid)?;
+                if !is_loopback(host) {
+                    return Err(invalid());
+                }
+                false
+            }
+            "javascript" | "data" | "vbscript" | "file" | "blob" | "about" => {
+                return Err(invalid());
+            }
+            _ => true,
+        };
+
+        Ok(Self {
+            value: raw.to_string(),
+            custom_scheme,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+
+    pub fn is_custom_scheme(&self) -> bool {
+        self.custom_scheme
+    }
+}
+
+impl fmt::Debug for RedirectUri {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RedirectUri(<redacted>)")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebOrigin(String);
+
+impl WebOrigin {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let invalid = || IamError::rejected("a web origin is not valid");
+        if !plain(raw) {
+            return Err(invalid());
+        }
+        let authority = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("http://"))
+            .ok_or_else(invalid)?;
+        if authority.contains(['/', '?', '#', '@']) {
+            return Err(invalid());
+        }
+        host_and_port(authority).ok_or_else(invalid)?;
+
+        Ok(Self(raw.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for WebOrigin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WebOrigin(<redacted>)")
+    }
+}
+
+fn redirects_of(raw: &[String]) -> Result<Vec<RedirectUri>, IamError> {
+    if raw.len() > MAX_URI_ENTRIES {
+        return Err(IamError::rejected("there are too many redirect URIs"));
+    }
+    raw.iter().map(|uri| RedirectUri::parse(uri)).collect()
+}
+
+fn origins_of(raw: &[String]) -> Result<Vec<WebOrigin>, IamError> {
+    if raw.len() > MAX_URI_ENTRIES {
+        return Err(IamError::rejected("there are too many web origins"));
+    }
+    raw.iter().map(|origin| WebOrigin::parse(origin)).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenLifetime(u32);
+
+impl TokenLifetime {
+    pub fn parse(seconds: i64) -> Result<Self, IamError> {
+        u32::try_from(seconds)
+            .ok()
+            .filter(|seconds| (1..=MAX_TOKEN_LIFETIME_SECONDS as u32).contains(seconds))
+            .map(Self)
+            .ok_or_else(|| IamError::rejected("a token lifetime is not valid"))
+    }
+
+    pub fn seconds(&self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct BackchannelLogoutUri(String);
+
+impl BackchannelLogoutUri {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let uri = RedirectUri::parse(raw)
+            .ok()
+            .filter(|uri| !uri.is_custom_scheme())
+            .ok_or_else(|| IamError::rejected("the backchannel logout URI is not valid"))?;
+
+        Ok(Self(uri.as_str().to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for BackchannelLogoutUri {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("BackchannelLogoutUri(<redacted>)")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting<T> {
+    Set(T),
+    Clear,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RedirectEntry {
+    pub value: RedirectUri,
+    pub enabled: bool,
+}
+
+impl fmt::Debug for RedirectEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RedirectEntry")
+            .field("value", &"<redacted>")
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRedirectEntry {
+    value: String,
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn lifetime_of(raw: Option<Option<i64>>) -> Result<Option<Setting<TokenLifetime>>, IamError> {
+    raw.map(|raw| match raw {
+        Some(seconds) => TokenLifetime::parse(seconds).map(Setting::Set),
+        None => Ok(Setting::Clear),
+    })
+    .transpose()
+}
+
+fn entries_of(raw: &[RawRedirectEntry]) -> Result<Vec<RedirectEntry>, IamError> {
+    if raw.len() > MAX_URI_ENTRIES {
+        return Err(IamError::rejected("there are too many redirect URIs"));
+    }
+    raw.iter()
+        .map(|entry| {
+            Ok(RedirectEntry {
+                value: RedirectUri::parse(&entry.value)?,
+                enabled: entry.enabled,
+            })
+        })
+        .collect()
+}
+
+fn create_application(
+    name: &str,
+    kind: ApplicationKind,
+    client_id: &str,
+    redirect_uris: &[String],
+    web_origins: &[String],
+) -> Result<IamOperation, IamError> {
+    let redirect_uris = redirects_of(redirect_uris)?;
+    let web_origins = origins_of(web_origins)?;
+    if kind.is_service_account() {
+        if !redirect_uris.is_empty() || !web_origins.is_empty() {
+            return Err(IamError::rejected(
+                "a machine application takes no redirect URI or web origin",
+            ));
+        }
+    } else if kind != ApplicationKind::Native
+        && redirect_uris.iter().any(RedirectUri::is_custom_scheme)
+    {
+        return Err(IamError::rejected(
+            "only a native application takes a custom scheme redirect URI",
+        ));
+    }
+
+    Ok(IamOperation::ApplicationsCreate {
+        name: ApplicationName::parse(name)?,
+        kind,
+        client_id: ClientId::parse(client_id)?,
+        redirect_uris,
+        web_origins,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
@@ -247,6 +632,37 @@ pub enum IamOperation {
         id: Uuid,
     },
     UsersDelete {
+        id: Uuid,
+    },
+    ApplicationsCreate {
+        name: ApplicationName,
+        kind: ApplicationKind,
+        client_id: ClientId,
+        redirect_uris: Vec<RedirectUri>,
+        web_origins: Vec<WebOrigin>,
+    },
+    ApplicationsUpdate {
+        id: Uuid,
+        name: Option<ApplicationName>,
+        enabled: Option<bool>,
+        consent_required: Option<bool>,
+        require_pkce: Option<bool>,
+        direct_access_grants_enabled: Option<bool>,
+        oauth_device_code_grant_enabled: Option<bool>,
+        access_token_lifetime: Option<Setting<TokenLifetime>>,
+        refresh_token_lifetime: Option<Setting<TokenLifetime>>,
+        id_token_lifetime: Option<Setting<TokenLifetime>>,
+        temporary_token_lifetime: Option<Setting<TokenLifetime>>,
+        backchannel_logout_uri: Option<Setting<BackchannelLogoutUri>>,
+        backchannel_logout_session_required: Option<bool>,
+        redirect_uris: Option<Vec<RedirectEntry>>,
+        post_logout_redirect_uris: Option<Vec<RedirectEntry>>,
+        web_origins: Option<Vec<WebOrigin>>,
+    },
+    ApplicationsDelete {
+        id: Uuid,
+    },
+    ApplicationsRevealSecret {
         id: Uuid,
     },
 }
@@ -304,6 +720,96 @@ enum RawOperation {
     UsersRevokeSessions { id: Uuid },
     #[serde(rename = "users.delete")]
     UsersDelete { id: Uuid },
+    #[serde(rename = "applications.create")]
+    ApplicationsCreate {
+        name: String,
+        kind: ApplicationKind,
+        client_id: String,
+        #[serde(default)]
+        redirect_uris: Vec<String>,
+        #[serde(default)]
+        web_origins: Vec<String>,
+    },
+    #[serde(rename = "applications.update")]
+    ApplicationsUpdate {
+        id: Uuid,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        consent_required: Option<bool>,
+        #[serde(default)]
+        require_pkce: Option<bool>,
+        #[serde(default)]
+        direct_access_grants_enabled: Option<bool>,
+        #[serde(default)]
+        oauth_device_code_grant_enabled: Option<bool>,
+        #[serde(default, deserialize_with = "nullable")]
+        access_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        refresh_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        id_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        temporary_token_lifetime: Option<Option<i64>>,
+        #[serde(default, deserialize_with = "nullable")]
+        backchannel_logout_uri: Option<Option<String>>,
+        #[serde(default)]
+        backchannel_logout_session_required: Option<bool>,
+        #[serde(default)]
+        redirect_uris: Option<Vec<RawRedirectEntry>>,
+        #[serde(default)]
+        post_logout_redirect_uris: Option<Vec<RawRedirectEntry>>,
+        #[serde(default)]
+        web_origins: Option<Vec<String>>,
+    },
+    #[serde(rename = "applications.delete")]
+    ApplicationsDelete { id: Uuid },
+    #[serde(rename = "applications.reveal_secret")]
+    ApplicationsRevealSecret { id: Uuid },
+}
+
+impl IamOperation {
+    fn changes_nothing(&self) -> bool {
+        match self {
+            Self::ApplicationsUpdate {
+                name,
+                enabled,
+                consent_required,
+                require_pkce,
+                direct_access_grants_enabled,
+                oauth_device_code_grant_enabled,
+                access_token_lifetime,
+                refresh_token_lifetime,
+                id_token_lifetime,
+                temporary_token_lifetime,
+                backchannel_logout_uri,
+                backchannel_logout_session_required,
+                redirect_uris,
+                post_logout_redirect_uris,
+                web_origins,
+                ..
+            } => {
+                name.is_none()
+                    && enabled.is_none()
+                    && consent_required.is_none()
+                    && require_pkce.is_none()
+                    && direct_access_grants_enabled.is_none()
+                    && oauth_device_code_grant_enabled.is_none()
+                    && access_token_lifetime.is_none()
+                    && refresh_token_lifetime.is_none()
+                    && id_token_lifetime.is_none()
+                    && temporary_token_lifetime.is_none()
+                    && backchannel_logout_uri.is_none()
+                    && backchannel_logout_session_required.is_none()
+                    && redirect_uris.is_none()
+                    && post_logout_redirect_uris.is_none()
+                    && web_origins.is_none()
+            }
+            _ => false,
+        }
+    }
 }
 
 fn first_page() -> u32 {
@@ -385,6 +891,64 @@ impl TryFrom<&str> for IamOperation {
             RawOperation::UsersUnlock { id } => Self::UsersUnlock { id },
             RawOperation::UsersRevokeSessions { id } => Self::UsersRevokeSessions { id },
             RawOperation::UsersDelete { id } => Self::UsersDelete { id },
+            RawOperation::ApplicationsCreate {
+                name,
+                kind,
+                client_id,
+                redirect_uris,
+                web_origins,
+            } => create_application(&name, kind, &client_id, &redirect_uris, &web_origins)?,
+            RawOperation::ApplicationsUpdate {
+                id,
+                name,
+                enabled,
+                consent_required,
+                require_pkce,
+                direct_access_grants_enabled,
+                oauth_device_code_grant_enabled,
+                access_token_lifetime,
+                refresh_token_lifetime,
+                id_token_lifetime,
+                temporary_token_lifetime,
+                backchannel_logout_uri,
+                backchannel_logout_session_required,
+                redirect_uris,
+                post_logout_redirect_uris,
+                web_origins,
+            } => {
+                let update = Self::ApplicationsUpdate {
+                    id,
+                    name: name.as_deref().map(ApplicationName::parse).transpose()?,
+                    enabled,
+                    consent_required,
+                    require_pkce,
+                    direct_access_grants_enabled,
+                    oauth_device_code_grant_enabled,
+                    access_token_lifetime: lifetime_of(access_token_lifetime)?,
+                    refresh_token_lifetime: lifetime_of(refresh_token_lifetime)?,
+                    id_token_lifetime: lifetime_of(id_token_lifetime)?,
+                    temporary_token_lifetime: lifetime_of(temporary_token_lifetime)?,
+                    backchannel_logout_uri: backchannel_logout_uri
+                        .map(|uri| match uri {
+                            Some(uri) => BackchannelLogoutUri::parse(&uri).map(Setting::Set),
+                            None => Ok(Setting::Clear),
+                        })
+                        .transpose()?,
+                    backchannel_logout_session_required,
+                    redirect_uris: redirect_uris.as_deref().map(entries_of).transpose()?,
+                    post_logout_redirect_uris: post_logout_redirect_uris
+                        .as_deref()
+                        .map(entries_of)
+                        .transpose()?,
+                    web_origins: web_origins.as_deref().map(origins_of).transpose()?,
+                };
+                if update.changes_nothing() {
+                    return Err(IamError::rejected("the update changes nothing"));
+                }
+                update
+            }
+            RawOperation::ApplicationsDelete { id } => Self::ApplicationsDelete { id },
+            RawOperation::ApplicationsRevealSecret { id } => Self::ApplicationsRevealSecret { id },
         })
     }
 }
@@ -408,6 +972,8 @@ impl fmt::Display for RequestId {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
     const ID: &str = "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a11";
@@ -592,7 +1158,7 @@ mod tests {
     #[test]
     fn only_the_named_operations_exist() {
         for raw in [
-            r#"{"type":"applications.delete","id":"x"}"#,
+            r#"{"type":"applications.remove","id":"x"}"#,
             r#"{"type":"users.purge"}"#,
             r#"{"type":"applications.get","id":"../../admin"}"#,
             r#"{"type":"applications.get"}"#,
@@ -692,6 +1258,285 @@ mod tests {
         for secret in ["alice", "Alice", "Martin"] {
             assert!(!shown.contains(secret), "{shown}");
         }
+    }
+
+    fn app(body: Value) -> Result<IamOperation, IamError> {
+        IamOperation::try_from(body.to_string().as_str())
+    }
+
+    #[test]
+    fn spec_iam_applications_2_the_three_operations_parse_in_their_newtypes() {
+        let id = Uuid::parse_str(ID).unwrap();
+
+        assert_eq!(
+            app(json!({
+                "type": "applications.create",
+                "name": " Billing ",
+                "kind": "native",
+                "client_id": "billing-1",
+                "redirect_uris": ["com.acme.app:/cb", "http://localhost:3000/cb"],
+                "web_origins": ["https://app.acme.test"]
+            }))
+            .unwrap(),
+            IamOperation::ApplicationsCreate {
+                name: ApplicationName::parse("Billing").unwrap(),
+                kind: ApplicationKind::Native,
+                client_id: ClientId::parse("billing-1").unwrap(),
+                redirect_uris: vec![
+                    RedirectUri::parse("com.acme.app:/cb").unwrap(),
+                    RedirectUri::parse("http://localhost:3000/cb").unwrap()
+                ],
+                web_origins: vec![WebOrigin::parse("https://app.acme.test").unwrap()],
+            }
+        );
+        assert_eq!(
+            app(json!({
+                "type": "applications.update",
+                "id": ID,
+                "enabled": false,
+                "redirect_uris": []
+            }))
+            .unwrap(),
+            IamOperation::ApplicationsUpdate {
+                id,
+                name: None,
+                enabled: Some(false),
+                consent_required: None,
+                require_pkce: None,
+                direct_access_grants_enabled: None,
+                oauth_device_code_grant_enabled: None,
+                access_token_lifetime: None,
+                refresh_token_lifetime: None,
+                id_token_lifetime: None,
+                temporary_token_lifetime: None,
+                backchannel_logout_uri: None,
+                backchannel_logout_session_required: None,
+                redirect_uris: Some(Vec::new()),
+                post_logout_redirect_uris: None,
+                web_origins: None,
+            }
+        );
+        assert_eq!(
+            app(json!({ "type": "applications.delete", "id": ID })).unwrap(),
+            IamOperation::ApplicationsDelete { id }
+        );
+    }
+
+    #[test]
+    fn spec_iam_applications_1_a_bad_application_body_is_refused() {
+        let create = |kind: &str, extra: Value| {
+            let mut body = json!({
+                "type": "applications.create",
+                "name": "Billing",
+                "kind": kind,
+                "client_id": "billing"
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            app(body)
+        };
+        let many = vec!["https://a.test/cb"; MAX_URI_ENTRIES + 1];
+
+        for refused in [
+            create("mcp", json!({ "redirect_uris": ["https://a.test/cb"] })),
+            create("m2m", json!({ "redirect_uris": ["https://a.test/cb"] })),
+            create("m2m", json!({ "web_origins": ["https://a.test"] })),
+            create("spa", json!({ "redirect_uris": ["com.acme:/cb"] })),
+            create("web", json!({ "redirect_uris": ["com.acme:/cb"] })),
+            create("spa", json!({ "redirect_uris": ["https://a.test/cb#x"] })),
+            create("spa", json!({ "redirect_uris": ["http://a.test/cb"] })),
+            create("spa", json!({ "redirect_uris": ["javascript:alert(1)"] })),
+            create("spa", json!({ "redirect_uris": ["/relative"] })),
+            create("spa", json!({ "redirect_uris": many })),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "web_origins": ["https://a.test/"] }),
+            ),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "web_origins": ["ftp://a.test"] }),
+            ),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "web_origins": ["https://a.test:99999"] }),
+            ),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "client_id": "Bad Id" }),
+            ),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "client_id": "-x" }),
+            ),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "name": " " }),
+            ),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "name": "a".repeat(101) }),
+            ),
+            create(
+                "spa",
+                json!({ "redirect_uris": ["https://a.test/cb"], "name": "a\nb" }),
+            ),
+            app(json!({ "type": "applications.update", "id": ID })),
+            app(json!({ "type": "applications.update", "id": "../x", "enabled": true })),
+            app(json!({ "type": "applications.delete", "id": "nope" })),
+        ] {
+            assert!(
+                matches!(refused, Err(IamError::Rejected { .. })),
+                "{refused:?}"
+            );
+        }
+        assert!(create("m2m", json!({ "redirect_uris": [], "web_origins": [] })).is_ok());
+        for kind in ["spa", "native", "web"] {
+            assert!(create(kind, json!({})).is_ok(), "{kind}");
+            assert!(
+                create(kind, json!({ "redirect_uris": [] })).is_ok(),
+                "{kind}"
+            );
+        }
+        assert!(
+            create(
+                "web",
+                json!({ "redirect_uris": ["https://a.test/cb", "http://127.0.0.1:8080/cb", "http://[::1]/cb"], "web_origins": ["http://localhost:3000"] })
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn spec_iam_applications_8_an_application_body_never_reaches_a_log_line() {
+        let operation = app(json!({
+            "type": "applications.create",
+            "name": "Payroll Secret",
+            "kind": "web",
+            "client_id": "payroll-x",
+            "redirect_uris": ["https://payroll.acme.test/cb"],
+            "web_origins": ["https://payroll.acme.test"]
+        }))
+        .unwrap();
+
+        let shown = format!("{operation:?}");
+        for secret in ["Payroll", "payroll"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_application_detail_3_the_extended_update_parses_in_its_newtypes() {
+        let id = Uuid::parse_str(ID).unwrap();
+
+        assert_eq!(
+            app(json!({
+                "type": "applications.update",
+                "id": ID,
+                "consent_required": true,
+                "require_pkce": false,
+                "direct_access_grants_enabled": true,
+                "oauth_device_code_grant_enabled": false,
+                "access_token_lifetime": 300,
+                "refresh_token_lifetime": null,
+                "id_token_lifetime": 60,
+                "temporary_token_lifetime": 2592000,
+                "backchannel_logout_uri": "https://a.test/logout",
+                "backchannel_logout_session_required": true,
+                "redirect_uris": [{ "value": "https://a.test/cb", "enabled": false }],
+                "post_logout_redirect_uris": [{ "value": "https://a.test/bye", "enabled": true }],
+                "web_origins": ["https://a.test"]
+            }))
+            .unwrap(),
+            IamOperation::ApplicationsUpdate {
+                id,
+                name: None,
+                enabled: None,
+                consent_required: Some(true),
+                require_pkce: Some(false),
+                direct_access_grants_enabled: Some(true),
+                oauth_device_code_grant_enabled: Some(false),
+                access_token_lifetime: Some(Setting::Set(TokenLifetime::parse(300).unwrap())),
+                refresh_token_lifetime: Some(Setting::Clear),
+                id_token_lifetime: Some(Setting::Set(TokenLifetime::parse(60).unwrap())),
+                temporary_token_lifetime: Some(Setting::Set(
+                    TokenLifetime::parse(2_592_000).unwrap()
+                )),
+                backchannel_logout_uri: Some(Setting::Set(
+                    BackchannelLogoutUri::parse("https://a.test/logout").unwrap()
+                )),
+                backchannel_logout_session_required: Some(true),
+                redirect_uris: Some(vec![RedirectEntry {
+                    value: RedirectUri::parse("https://a.test/cb").unwrap(),
+                    enabled: false,
+                }]),
+                post_logout_redirect_uris: Some(vec![RedirectEntry {
+                    value: RedirectUri::parse("https://a.test/bye").unwrap(),
+                    enabled: true,
+                }]),
+                web_origins: Some(vec![WebOrigin::parse("https://a.test").unwrap()]),
+            }
+        );
+        assert!(matches!(
+            app(json!({ "type": "applications.update", "id": ID, "backchannel_logout_uri": null }))
+                .unwrap(),
+            IamOperation::ApplicationsUpdate {
+                backchannel_logout_uri: Some(Setting::Clear),
+                ..
+            }
+        ));
+        assert_eq!(
+            app(json!({ "type": "applications.reveal_secret", "id": ID })).unwrap(),
+            IamOperation::ApplicationsRevealSecret { id }
+        );
+    }
+
+    #[test]
+    fn spec_iam_application_detail_3_a_bad_extended_body_is_refused() {
+        let many: Vec<Value> = (0..=MAX_URI_ENTRIES)
+            .map(|i| json!({ "value": format!("https://a{i}.test/cb"), "enabled": true }))
+            .collect();
+        let update = |extra: Value| {
+            let mut body = json!({ "type": "applications.update", "id": ID });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            app(body)
+        };
+
+        for refused in [
+            update(json!({ "access_token_lifetime": 0 })),
+            update(json!({ "id_token_lifetime": 2592001 })),
+            update(json!({ "refresh_token_lifetime": -3 })),
+            update(json!({ "backchannel_logout_uri": "http://a.test/logout" })),
+            update(json!({ "backchannel_logout_uri": "com.acme:/logout" })),
+            update(json!({ "backchannel_logout_uri": "" })),
+            update(json!({ "redirect_uris": many })),
+            update(json!({ "post_logout_redirect_uris": many })),
+            update(json!({ "post_logout_redirect_uris": [{ "value": "nope", "enabled": true }] })),
+            update(json!({ "redirect_uris": ["https://a.test/cb"] })),
+            app(json!({ "type": "applications.reveal_secret" })),
+            app(json!({ "type": "applications.reveal_secret", "id": "../x" })),
+        ] {
+            assert!(
+                matches!(refused, Err(IamError::Rejected { .. })),
+                "{refused:?}"
+            );
+        }
+        assert!(update(json!({ "backchannel_logout_uri": "http://localhost:3000/x" })).is_ok());
+    }
+
+    #[test]
+    fn spec_iam_application_detail_9_an_update_body_never_reaches_a_log_line() {
+        let operation = app(json!({
+            "type": "applications.update",
+            "id": ID,
+            "backchannel_logout_uri": "https://payroll.acme.test/logout",
+            "post_logout_redirect_uris": [{ "value": "https://payroll.acme.test/bye", "enabled": true }]
+        }))
+        .unwrap();
+
+        assert!(!format!("{operation:?}").contains("payroll"));
     }
 
     #[test]

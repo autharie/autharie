@@ -149,6 +149,21 @@ herald:
     limits:
       memory: 128Mi
 
+# What may reach a tenant's pods. Genesis puts a NetworkPolicy in every tenant
+# namespace it applies: ingress is refused, except from the namespace itself,
+# from this release's namespace (operator, Herald) and from the ones listed
+# here. The cluster's network plugin has to enforce NetworkPolicy.
+#
+# `allowedNamespaces` must hold the namespace the Envoy Gateway proxies run in
+# and the one the CloudNativePG operator runs in, or instances stop being
+# served and their databases stop being managed. Turning `enabled` off stops
+# Genesis from applying the policy; it removes none already there.
+tenantIsolation:
+  enabled: true
+  allowedNamespaces:
+    - envoy-gateway-system
+    - cnpg-system
+
 genesis:
   enabled: true
   replicaCount: 1
@@ -233,7 +248,10 @@ iggy:
     # Read once, on the broker's first start: it stores the root user on its
     # volume and ignores this value afterwards. Changing it on an installed
     # data plane needs the volume emptied as well.
-    password: autharie
+    #
+    # Required for the bundled broker. The chart refuses to render without
+    # one, and refuses `autharie`, the default it used to ship.
+    password: ""
   persistence:
     enabled: true
     size: 1Gi

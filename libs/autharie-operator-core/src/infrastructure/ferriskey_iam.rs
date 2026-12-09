@@ -9,13 +9,16 @@ use autharie_crds::v1alpha::identity_instance::IdentityInstance;
 use crate::domain::agents::AgentsError;
 use crate::domain::iam::ports::FerriskeyIamPort;
 use crate::domain::iam::result::{
-    ApplicationDetail, ApplicationPage, ApplicationSummary, IamResult,
+    ApplicationDetail, ApplicationPage, ApplicationSummary, IamResult, RedirectUriEntry,
+    WebOriginEntry,
 };
 use crate::domain::iam::{IamError, IamOperation, PageNumber, PageSize, SearchTerm};
 
 use super::ferriskey_admin_access;
 use super::ferriskey_admin_user;
-use super::ferriskey_agents::{Caller, KubeFerriskeyAgents, segment, send, text};
+
+use super::ferriskey_agents::{Caller, KubeFerriskeyAgents, items, segment, send, text};
+use super::ferriskey_application;
 use super::ferriskey_clients::next_page;
 use super::ferriskey_realm;
 use super::ferriskey_user;
@@ -88,39 +91,112 @@ pub fn summary_of(value: &Value) -> Option<ApplicationSummary> {
     })
 }
 
-fn redirect_uris(value: &Value) -> Vec<String> {
-    value["redirect_uris"]
-        .as_array()
-        .map(|uris| {
-            uris.iter()
-                .filter_map(|uri| uri.as_str().or_else(|| uri["value"].as_str()))
-                .map(ToOwned::to_owned)
-                .collect()
+fn redirect_entries(body: &Value) -> Vec<RedirectUriEntry> {
+    items(body)
+        .into_iter()
+        .filter_map(|item| {
+            Some(RedirectUriEntry {
+                id: text(item, "id")?.to_string(),
+                value: text(item, "value")?.to_string(),
+                enabled: flag(item, "enabled"),
+            })
         })
-        .unwrap_or_default()
+        .collect()
 }
 
-pub fn detail_of(value: &Value) -> Option<ApplicationDetail> {
+fn origin_entries(body: &Value) -> Vec<WebOriginEntry> {
+    items(body)
+        .into_iter()
+        .filter_map(|item| {
+            Some(WebOriginEntry {
+                id: text(item, "id")?.to_string(),
+                value: text(item, "value")?.to_string(),
+            })
+        })
+        .collect()
+}
+
+pub struct Collections<'a> {
+    pub redirects: &'a Value,
+    pub post_logout_redirects: &'a Value,
+    pub web_origins: &'a Value,
+}
+
+pub fn detail_of(value: &Value, collections: &Collections<'_>) -> Option<ApplicationDetail> {
     Some(ApplicationDetail {
         summary: summary_of(value)?,
         direct_access_grants_enabled: flag(value, "direct_access_grants_enabled"),
         require_pkce: flag(value, "require_pkce"),
         token_exchange_enabled: flag(value, "token_exchange_enabled"),
         consent_required: flag(value, "consent_required"),
-        redirect_uris: redirect_uris(value),
+        oauth_device_code_grant_enabled: flag(value, "oauth_device_code_grant_enabled"),
+        redirect_uris: redirect_entries(collections.redirects),
+        post_logout_redirect_uris: redirect_entries(collections.post_logout_redirects),
+        web_origins: origin_entries(collections.web_origins),
         access_token_lifetime: value["access_token_lifetime"].as_i64(),
         refresh_token_lifetime: value["refresh_token_lifetime"].as_i64(),
         id_token_lifetime: value["id_token_lifetime"].as_i64(),
+        temporary_token_lifetime: value["temporary_token_lifetime"].as_i64(),
+        backchannel_logout_uri: text(value, "backchannel_logout_uri").map(ToOwned::to_owned),
+        backchannel_logout_session_required: flag(value, "backchannel_logout_session_required"),
         updated_at: owned(value, "updated_at"),
     })
 }
 
-pub fn page_of(body: &Value) -> Result<ApplicationPage, IamError> {
+fn collection_request(realm: &str, id: Uuid, resource: &str) -> Result<ApiRequest, IamError> {
+    let request = get_request(realm, id)?;
+
+    Ok(ApiRequest::new(
+        Method::GET,
+        format!("{}/{resource}", request.path),
+    ))
+}
+
+async fn read_application<C: Caller>(
+    caller: &C,
+    realm: &str,
+    id: Uuid,
+) -> Result<ApplicationDetail, IamError> {
+    let body = send(caller, get_request(realm, id)?)
+        .await
+        .map_err(into_error)?;
+    let client = if body["data"].is_object() {
+        &body["data"]
+    } else {
+        &body
+    };
+    summary_of(client).ok_or_else(malformed)?;
+    let redirects = send(caller, collection_request(realm, id, "redirects")?)
+        .await
+        .map_err(into_error)?;
+    let post_logout_redirects = send(
+        caller,
+        collection_request(realm, id, "post-logout-redirects")?,
+    )
+    .await
+    .map_err(into_error)?;
+    let web_origins = send(caller, collection_request(realm, id, "web-origins")?)
+        .await
+        .map_err(into_error)?;
+
+    detail_of(
+        client,
+        &Collections {
+            redirects: &redirects,
+            post_logout_redirects: &post_logout_redirects,
+            web_origins: &web_origins,
+        },
+    )
+    .ok_or_else(malformed)
+}
+
+pub fn page_of(realm: &str, body: &Value) -> Result<ApplicationPage, IamError> {
     let items = body["data"].as_array().ok_or_else(malformed)?;
 
     Ok(ApplicationPage {
         items: items
             .iter()
+            .filter(|item| !ferriskey_application::is_built_in(realm, item))
             .map(|item| summary_of(item).ok_or_else(malformed))
             .collect::<Result<_, _>>()?,
         next_page: next_page(body),
@@ -140,21 +216,11 @@ async fn run<C: Caller>(
         } => {
             let request = list_request(realm, *page, *limit, search.as_ref())?;
             let body = send(caller, request).await.map_err(into_error)?;
-            page_of(&body).map(IamResult::Applications)
+            page_of(realm, &body).map(IamResult::Applications)
         }
-        IamOperation::ApplicationsGet { id } => {
-            let body = send(caller, get_request(realm, *id)?)
-                .await
-                .map_err(into_error)?;
-            let client = if body["data"].is_object() {
-                &body["data"]
-            } else {
-                &body
-            };
-            detail_of(client)
-                .map(|detail| IamResult::Application(Box::new(detail)))
-                .ok_or_else(malformed)
-        }
+        IamOperation::ApplicationsGet { id } => read_application(caller, realm, *id)
+            .await
+            .map(|detail| IamResult::Application(Box::new(detail))),
         IamOperation::AdminAccessIssue => ferriskey_admin_access::issue(caller, realm)
             .await
             .map(IamResult::AdminAccess)
@@ -179,6 +245,12 @@ async fn run<C: Caller>(
         | IamOperation::UsersUnlock { .. }
         | IamOperation::UsersRevokeSessions { .. }
         | IamOperation::UsersDelete { .. } => ferriskey_user::run(caller, realm, operation).await,
+        IamOperation::ApplicationsCreate { .. }
+        | IamOperation::ApplicationsUpdate { .. }
+        | IamOperation::ApplicationsDelete { .. }
+        | IamOperation::ApplicationsRevealSecret { .. } => {
+            ferriskey_application::run(caller, realm, operation, chrono::Utc::now()).await
+        }
     }
 }
 
@@ -264,13 +336,11 @@ mod tests {
             "oauth_device_code_grant_enabled": false,
             "require_pkce": true,
             "token_exchange_enabled": false,
-            "backchannel_logout_uri": null,
+            "backchannel_logout_uri": "https://a.example.com/logout",
             "client_type": "confidential",
             "name": "Billing",
-            "redirect_uris": [
-                { "id": "u1", "client_id": id, "value": "https://a.example.com/cb", "enabled": true },
-                { "id": "u2", "client_id": id, "value": "https://b.example.com/cb", "enabled": false }
-            ],
+            "backchannel_logout_session_required": true,
+            "temporary_token_lifetime": 120,
             "access_token_lifetime": 300,
             "refresh_token_lifetime": null,
             "id_token_lifetime": 60,
@@ -403,23 +473,123 @@ mod tests {
         assert!(summary.service_account_enabled);
     }
 
+    fn redirects() -> Value {
+        json!({ "data": [
+            { "id": "u1", "client_id": APP, "value": "https://a.example.com/cb", "enabled": true },
+            { "id": "u2", "client_id": APP, "value": "https://b.example.com/cb", "enabled": false }
+        ] })
+    }
+
+    fn post_logout() -> Value {
+        json!([{ "id": "p1", "client_id": APP, "value": "https://a.example.com/bye", "enabled": true }])
+    }
+
+    fn origins() -> Value {
+        json!({ "data": [{ "id": "w1", "client_id": APP, "value": "https://a.example.com" }] })
+    }
+
+    fn answer_application(request: &ApiRequest) -> Result<Value, ApiFailure> {
+        Ok(match request.path.rsplit('/').next() {
+            Some("redirects") => redirects(),
+            Some("post-logout-redirects") => post_logout(),
+            Some("web-origins") => origins(),
+            _ => json!({ "data": client(APP) }),
+        })
+    }
+
     #[test]
-    fn spec_iam_3_a_read_client_loses_its_secret_and_flattens_its_redirect_uris() {
-        let detail = detail_of(&client(APP)).expect("mapped");
+    fn spec_iam_application_detail_4_a_read_client_loses_its_secret_and_gets_its_lists() {
+        let detail = detail_of(
+            &client(APP),
+            &Collections {
+                redirects: &redirects(),
+                post_logout_redirects: &post_logout(),
+                web_origins: &origins(),
+            },
+        )
+        .expect("mapped");
 
         let shown = serde_json::to_string(&detail).unwrap();
 
         assert!(!shown.contains(SECRET));
-        assert!(!shown.contains("secret"));
+        assert!(!shown.contains("\"secret\""));
+        let value = serde_json::to_value(&detail).unwrap();
         assert_eq!(
-            detail.redirect_uris,
-            ["https://a.example.com/cb", "https://b.example.com/cb"]
+            value["redirect_uris"],
+            json!([
+                { "id": "u1", "value": "https://a.example.com/cb", "enabled": true },
+                { "id": "u2", "value": "https://b.example.com/cb", "enabled": false }
+            ])
+        );
+        assert_eq!(
+            value["post_logout_redirect_uris"],
+            json!([{ "id": "p1", "value": "https://a.example.com/bye", "enabled": true }])
+        );
+        assert_eq!(
+            value["web_origins"],
+            json!([{ "id": "w1", "value": "https://a.example.com" }])
         );
         assert_eq!(detail.access_token_lifetime, Some(300));
         assert_eq!(detail.refresh_token_lifetime, None);
         assert_eq!(detail.id_token_lifetime, Some(60));
+        assert_eq!(detail.temporary_token_lifetime, Some(120));
+        assert_eq!(
+            detail.backchannel_logout_uri.as_deref(),
+            Some("https://a.example.com/logout")
+        );
+        assert!(detail.backchannel_logout_session_required);
+        assert!(!detail.oauth_device_code_grant_enabled);
         assert!(detail.require_pkce);
         assert_eq!(detail.updated_at, "2026-10-24T10:00:00Z");
+    }
+
+    #[test]
+    fn spec_iam_application_detail_4_unset_values_are_left_out_of_the_answer() {
+        let mut bare = client(APP);
+        bare["temporary_token_lifetime"] = Value::Null;
+        bare["backchannel_logout_uri"] = Value::Null;
+        let empty = json!({ "data": [] });
+
+        let detail = detail_of(
+            &bare,
+            &Collections {
+                redirects: &empty,
+                post_logout_redirects: &empty,
+                web_origins: &empty,
+            },
+        )
+        .expect("mapped");
+
+        let value = serde_json::to_value(&detail).unwrap();
+        assert!(value.get("temporary_token_lifetime").is_none());
+        assert!(value.get("backchannel_logout_uri").is_none());
+        assert_eq!(value["redirect_uris"], json!([]));
+        assert_eq!(value["web_origins"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn spec_iam_application_detail_4_a_get_reads_the_client_then_its_three_lists() {
+        let caller = Recorded::answering(answer_application);
+
+        let IamResult::Application(detail) = run(&caller, "acme", &get_operation()).await.unwrap()
+        else {
+            panic!("a detail");
+        };
+
+        let base = format!("/realms/acme/clients/{APP}");
+        let paths: Vec<String> = caller.calls().into_iter().map(|call| call.1).collect();
+        assert_eq!(
+            paths,
+            [
+                base.clone(),
+                format!("{base}/redirects"),
+                format!("{base}/post-logout-redirects"),
+                format!("{base}/web-origins"),
+            ]
+        );
+        assert_eq!(detail.redirect_uris.len(), 2);
+        assert_eq!(detail.post_logout_redirect_uris.len(), 1);
+        assert_eq!(detail.web_origins.len(), 1);
     }
 
     #[test]
@@ -450,6 +620,65 @@ mod tests {
         assert!(!serde_json::to_string(&page).unwrap().contains(SECRET));
     }
 
+    fn named(client_id: &str, client_type: &str) -> Value {
+        let mut value = client(client_id);
+        value["client_id"] = json!(client_id);
+        value["client_type"] = json!(client_type);
+        value
+    }
+
+    async fn listed(realm: &str, data: Vec<Value>) -> Vec<String> {
+        let caller = Recorded::answering(move |_| {
+            Ok(json!({ "data": data, "metadata": { "page": 1, "next_page": 2 } }))
+        });
+        let IamResult::Applications(page) = run(&caller, realm, &page_operation(1, 25, None))
+            .await
+            .unwrap()
+        else {
+            panic!("a page");
+        };
+        assert_eq!(page.next_page, Some(2));
+        page.items.into_iter().map(|item| item.client_id).collect()
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_14_a_master_realm_list_drops_the_built_in_clients() {
+        let seen = listed(
+            "master",
+            vec![
+                named("admin-cli", "public"),
+                named("master-realm", "system"),
+                named("security-admin-console", "public"),
+                named("billing", "confidential"),
+            ],
+        )
+        .await;
+
+        assert_eq!(seen, ["billing"]);
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_14_a_system_client_is_dropped_whatever_its_name() {
+        let seen = listed(
+            "acme",
+            vec![named("odd", "system"), named("billing", "confidential")],
+        )
+        .await;
+
+        assert_eq!(seen, ["billing"]);
+    }
+
+    #[tokio::test]
+    async fn spec_iam_applications_14_the_realm_client_of_another_realm_is_kept() {
+        let data = vec![
+            named("master-realm", "confidential"),
+            named("acme-realm", "confidential"),
+        ];
+
+        assert_eq!(listed("acme", data.clone()).await, ["master-realm"]);
+        assert_eq!(listed("master", data).await, ["acme-realm"]);
+    }
+
     #[tokio::test]
     async fn the_last_page_has_no_next_page() {
         let caller = Recorded::answering(|_| {
@@ -468,7 +697,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_application_is_read_from_the_data_envelope() {
-        let caller = Recorded::answering(|_| Ok(json!({ "data": client(APP) })));
+        let caller = Recorded::answering(answer_application);
 
         let IamResult::Application(detail) = run(&caller, "acme", &get_operation()).await.unwrap()
         else {

@@ -69,6 +69,8 @@ spec:
               value: {{ .Values.objectStore.region | quote }}
             - name: OBJECT_STORE_BUCKET
               value: {{ .Values.objectStore.bucket | quote }}
+            - name: ANNOUNCEMENT_IMAGE_BUCKET
+              value: {{ .Values.objectStore.announcementImageBucket | quote }}
             - name: OBJECT_STORE_PATH_STYLE
               value: {{ .Values.objectStore.forcePathStyle | quote }}
             - name: OBJECT_STORE_ENCRYPTION
