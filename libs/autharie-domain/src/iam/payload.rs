@@ -5,8 +5,10 @@ use uuid::Uuid;
 
 use super::IamError;
 use super::operation::{
-    ApplicationName, BackchannelLogoutUri, IamOperation, Permission, RedirectEntry, RedirectUri,
-    RoleDescription, RoleName, Setting, TemplateBody, TokenLifetime, WebOrigin,
+    ApplicationName, BackchannelLogoutUri, IamOperation, OrganisationAlias,
+    OrganisationDescription, OrganisationDomain, OrganisationName, Permission, RedirectEntry,
+    RedirectUri, RedirectUrl, RoleDescription, RoleName, Setting, TemplateBody, TokenLifetime,
+    WebOrigin,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,6 +139,45 @@ enum OperationPayload<'a> {
     },
     #[serde(rename = "roles.delete")]
     RolesDelete { id: Uuid },
+    #[serde(rename = "organisations.list")]
+    OrganisationsList {
+        page: u32,
+        limit: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search: Option<&'a str>,
+    },
+    #[serde(rename = "organisations.get")]
+    OrganisationsGet { id: Uuid },
+    #[serde(rename = "organisations.create")]
+    OrganisationsCreate {
+        name: &'a str,
+        alias: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        domain: Option<&'a str>,
+        enabled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        redirect_url: Option<&'a str>,
+    },
+    #[serde(rename = "organisations.update")]
+    OrganisationsUpdate {
+        id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        alias: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<Option<&'a str>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        domain: Option<Option<&'a str>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        redirect_url: Option<Option<&'a str>>,
+    },
+    #[serde(rename = "organisations.delete")]
+    OrganisationsDelete { id: Uuid },
     #[serde(rename = "email_templates.list")]
     EmailTemplatesList {
         page: u32,
@@ -193,6 +234,13 @@ fn lifetime(setting: &Option<Setting<TokenLifetime>>) -> Option<Option<u32>> {
 fn description(setting: &Option<Setting<RoleDescription>>) -> Option<Option<&str>> {
     setting.as_ref().map(|setting| match setting {
         Setting::Set(text) => Some(text.as_str()),
+        Setting::Clear => None,
+    })
+}
+
+fn cleared<T>(setting: &Option<Setting<T>>, text: impl Fn(&T) -> &str) -> Option<Option<&str>> {
+    setting.as_ref().map(|setting| match setting {
+        Setting::Set(value) => Some(text(value)),
         Setting::Clear => None,
     })
 }
@@ -353,6 +401,49 @@ impl<'a> OperationPayload<'a> {
                     .map(|set| set.iter().map(Permission::as_str).collect()),
             },
             IamOperation::RolesDelete { id } => Self::RolesDelete { id: *id },
+            IamOperation::OrganisationsList {
+                page,
+                limit,
+                search,
+            } => Self::OrganisationsList {
+                page: page.value(),
+                limit: limit.value(),
+                search: search.as_ref().map(|term| term.as_str()),
+            },
+            IamOperation::OrganisationsGet { id } => Self::OrganisationsGet { id: *id },
+            IamOperation::OrganisationsCreate {
+                name,
+                alias,
+                description,
+                domain,
+                enabled,
+                redirect_url,
+            } => Self::OrganisationsCreate {
+                name: name.as_str(),
+                alias: alias.as_str(),
+                description: description.as_ref().map(OrganisationDescription::as_str),
+                domain: domain.as_ref().map(OrganisationDomain::as_str),
+                enabled: *enabled,
+                redirect_url: redirect_url.as_ref().map(RedirectUrl::as_str),
+            },
+            IamOperation::OrganisationsUpdate {
+                id,
+                name,
+                alias,
+                description,
+                domain,
+                enabled,
+                redirect_url,
+            } => Self::OrganisationsUpdate {
+                id: *id,
+                name: name.as_ref().map(OrganisationName::as_str),
+                alias: alias.as_ref().map(OrganisationAlias::as_str),
+                description: cleared(description, OrganisationDescription::as_str),
+                domain: cleared(domain, OrganisationDomain::as_str),
+                enabled: *enabled,
+                redirect_url: cleared(redirect_url, RedirectUrl::as_str),
+            },
+            IamOperation::OrganisationsDelete { id } => Self::OrganisationsDelete { id: *id },
             IamOperation::EmailTemplatesList {
                 page,
                 limit,
@@ -818,6 +909,92 @@ mod tests {
             (
                 IamOperation::RolesDelete { id },
                 json!({ "type": "roles.delete", "id": id }),
+            ),
+        ];
+
+        for (operation, expected) in cases {
+            assert_eq!(payload(&operation)["operation"], expected);
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_2_each_operation_serializes_as_its_contract_body() {
+        use crate::iam::operation::OrganisationUpdateInput;
+
+        let id = Uuid::from_u128(5);
+        let cases = [
+            (
+                IamOperation::organisations_list(None, None, None).unwrap(),
+                json!({ "type": "organisations.list", "page": 1, "limit": 25 }),
+            ),
+            (
+                IamOperation::organisations_list(Some(2), Some(10), Some("ac")).unwrap(),
+                json!({ "type": "organisations.list", "page": 2, "limit": 10, "search": "ac" }),
+            ),
+            (
+                IamOperation::OrganisationsGet { id },
+                json!({ "type": "organisations.get", "id": id }),
+            ),
+            (
+                IamOperation::organisations_create(
+                    " Acme ",
+                    "acme",
+                    Some("Customer"),
+                    Some("Acme.COM"),
+                    Some(false),
+                    Some("https://acme.com/cb"),
+                )
+                .unwrap(),
+                json!({
+                    "type": "organisations.create",
+                    "name": "Acme",
+                    "alias": "acme",
+                    "description": "Customer",
+                    "domain": "acme.com",
+                    "enabled": false,
+                    "redirect_url": "https://acme.com/cb"
+                }),
+            ),
+            (
+                IamOperation::organisations_create("Acme", "acme", None, None, None, None).unwrap(),
+                json!({
+                    "type": "organisations.create", "name": "Acme", "alias": "acme",
+                    "enabled": true
+                }),
+            ),
+            (
+                IamOperation::organisations_update(
+                    id,
+                    OrganisationUpdateInput {
+                        name: Some("New"),
+                        alias: Some("new"),
+                        description: Some(None),
+                        domain: Some(None),
+                        enabled: Some(true),
+                        redirect_url: Some(None),
+                    },
+                )
+                .unwrap(),
+                json!({
+                    "type": "organisations.update", "id": id, "name": "New", "alias": "new",
+                    "description": null, "domain": null, "enabled": true,
+                    "redirect_url": null
+                }),
+            ),
+            (
+                IamOperation::organisations_update(
+                    id,
+                    OrganisationUpdateInput {
+                        domain: Some(Some("acme.com")),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+                json!({ "type": "organisations.update", "id": id, "domain": "acme.com" }),
+            ),
+            (
+                IamOperation::OrganisationsDelete { id },
+                json!({ "type": "organisations.delete", "id": id }),
             ),
         ];
 
