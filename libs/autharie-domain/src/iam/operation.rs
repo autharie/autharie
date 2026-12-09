@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{IamError, IamRealm};
@@ -22,6 +23,8 @@ pub const MAX_ROLE_NAME_CHARS: usize = 100;
 pub const MAX_ROLE_DESCRIPTION_CHARS: usize = 500;
 pub const MAX_PERMISSIONS: usize = 100;
 pub const MAX_PERMISSION_CHARS: usize = 64;
+pub const MAX_TEMPLATE_NAME_CHARS: usize = 100;
+pub const MAX_TEMPLATE_BODY_BYTES: usize = 256 * 1024;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,10 +57,17 @@ pub enum IamOperationKind {
     RolesCreate,
     RolesUpdate,
     RolesDelete,
+    EmailTemplatesList,
+    EmailTemplatesGet,
+    EmailTemplatesVariables,
+    EmailTemplatesExport,
+    EmailTemplatesCreate,
+    EmailTemplatesRename,
+    EmailTemplatesDelete,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 29] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -80,6 +90,13 @@ impl IamOperationKind {
         Self::RolesCreate,
         Self::RolesUpdate,
         Self::RolesDelete,
+        Self::EmailTemplatesList,
+        Self::EmailTemplatesGet,
+        Self::EmailTemplatesVariables,
+        Self::EmailTemplatesExport,
+        Self::EmailTemplatesCreate,
+        Self::EmailTemplatesRename,
+        Self::EmailTemplatesDelete,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -106,6 +123,13 @@ impl IamOperationKind {
             Self::RolesCreate => "roles.create",
             Self::RolesUpdate => "roles.update",
             Self::RolesDelete => "roles.delete",
+            Self::EmailTemplatesList => "email_templates.list",
+            Self::EmailTemplatesGet => "email_templates.get",
+            Self::EmailTemplatesVariables => "email_templates.variables",
+            Self::EmailTemplatesExport => "email_templates.export",
+            Self::EmailTemplatesCreate => "email_templates.create",
+            Self::EmailTemplatesRename => "email_templates.rename",
+            Self::EmailTemplatesDelete => "email_templates.delete",
         }
     }
 
@@ -133,6 +157,13 @@ impl IamOperationKind {
             "roles.create" => Some(Self::RolesCreate),
             "roles.update" => Some(Self::RolesUpdate),
             "roles.delete" => Some(Self::RolesDelete),
+            "email_templates.list" => Some(Self::EmailTemplatesList),
+            "email_templates.get" => Some(Self::EmailTemplatesGet),
+            "email_templates.variables" => Some(Self::EmailTemplatesVariables),
+            "email_templates.export" => Some(Self::EmailTemplatesExport),
+            "email_templates.create" => Some(Self::EmailTemplatesCreate),
+            "email_templates.rename" => Some(Self::EmailTemplatesRename),
+            "email_templates.delete" => Some(Self::EmailTemplatesDelete),
             _ => None,
         }
     }
@@ -144,7 +175,11 @@ impl IamOperationKind {
             | Self::UsersList
             | Self::UsersGet
             | Self::RolesList
-            | Self::RolesGet => IamAccess::Read,
+            | Self::RolesGet
+            | Self::EmailTemplatesList
+            | Self::EmailTemplatesGet
+            | Self::EmailTemplatesVariables
+            | Self::EmailTemplatesExport => IamAccess::Read,
             Self::AdminAccessIssue
             | Self::AdminUserIssue
             | Self::RealmsCreate
@@ -160,7 +195,10 @@ impl IamOperationKind {
             | Self::ApplicationsRevealSecret
             | Self::RolesCreate
             | Self::RolesUpdate
-            | Self::RolesDelete => IamAccess::Write,
+            | Self::RolesDelete
+            | Self::EmailTemplatesCreate
+            | Self::EmailTemplatesRename
+            | Self::EmailTemplatesDelete => IamAccess::Write,
         }
     }
 }
@@ -787,6 +825,134 @@ pub struct RoleUpdateInput<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateName(String);
+
+impl TemplateName {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("a template name is required"));
+        }
+        if value.chars().count() > MAX_TEMPLATE_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "a template name is at most {MAX_TEMPLATE_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a template name may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailType {
+    ResetPassword,
+    MagicLink,
+    EmailVerification,
+}
+
+impl EmailType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ResetPassword => "reset_password",
+            Self::MagicLink => "magic_link",
+            Self::EmailVerification => "email_verification",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        match value {
+            "reset_password" => Ok(Self::ResetPassword),
+            "magic_link" => Ok(Self::MagicLink),
+            "email_verification" => Ok(Self::EmailVerification),
+            _ => Err(IamError::invalid(
+                "an email type is reset_password, magic_link or email_verification",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Json,
+    Mjml,
+}
+
+impl ExportFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Mjml => "mjml",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        match value {
+            "json" => Ok(Self::Json),
+            "mjml" => Ok(Self::Mjml),
+            _ => Err(IamError::invalid("an export format is json or mjml")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplateBody {
+    Mjml(String),
+    Structure(Value),
+}
+
+impl TemplateBody {
+    pub fn parse(mjml: Option<&str>, structure: Option<&Value>) -> Result<Self, IamError> {
+        match (mjml, structure) {
+            (Some(_), Some(_)) => Err(IamError::invalid(
+                "a template takes either mjml or a structure, not both",
+            )),
+            (None, None) => Err(IamError::invalid(
+                "a template needs either mjml or a structure",
+            )),
+            (Some(mjml), None) => {
+                if mjml.trim().is_empty() {
+                    return Err(IamError::invalid("the mjml is empty"));
+                }
+                if mjml.len() > MAX_TEMPLATE_BODY_BYTES {
+                    return Err(IamError::invalid(format!(
+                        "the mjml is at most {} KiB",
+                        MAX_TEMPLATE_BODY_BYTES / 1024
+                    )));
+                }
+
+                Ok(Self::Mjml(mjml.to_string()))
+            }
+            (None, Some(structure)) => {
+                if !structure.is_object() {
+                    return Err(IamError::invalid("a structure is a JSON object"));
+                }
+                let size = serde_json::to_vec(structure)
+                    .map_err(|_| IamError::invalid("the structure is not valid JSON"))?
+                    .len();
+                if size > MAX_TEMPLATE_BODY_BYTES {
+                    return Err(IamError::invalid(format!(
+                        "the structure is at most {} KiB",
+                        MAX_TEMPLATE_BODY_BYTES / 1024
+                    )));
+                }
+
+                Ok(Self::Structure(structure.clone()))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
         page: Page,
@@ -883,6 +1049,34 @@ pub enum IamOperation {
         permissions: Option<Vec<Permission>>,
     },
     RolesDelete {
+        id: Uuid,
+    },
+    EmailTemplatesList {
+        page: Page,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+        email_type: Option<EmailType>,
+    },
+    EmailTemplatesGet {
+        id: Uuid,
+    },
+    EmailTemplatesVariables {
+        email_type: EmailType,
+    },
+    EmailTemplatesExport {
+        id: Uuid,
+        format: ExportFormat,
+    },
+    EmailTemplatesCreate {
+        name: TemplateName,
+        email_type: EmailType,
+        body: TemplateBody,
+    },
+    EmailTemplatesRename {
+        id: Uuid,
+        name: TemplateName,
+    },
+    EmailTemplatesDelete {
         id: Uuid,
     },
 }
@@ -1073,6 +1267,53 @@ impl IamOperation {
         })
     }
 
+    pub fn email_templates_list(
+        page: Option<u32>,
+        limit: Option<u32>,
+        search: Option<&str>,
+        email_type: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesList {
+            page: page.map_or(Ok(Page::first()), Page::parse)?,
+            limit: limit.map_or(Ok(PageSize::default()), PageSize::parse)?,
+            search: search.map(SearchTerm::parse).transpose()?.flatten(),
+            email_type: email_type.map(EmailType::parse).transpose()?,
+        })
+    }
+
+    pub fn email_templates_variables(email_type: &str) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesVariables {
+            email_type: EmailType::parse(email_type)?,
+        })
+    }
+
+    pub fn email_templates_export(id: Uuid, format: &str) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesExport {
+            id,
+            format: ExportFormat::parse(format)?,
+        })
+    }
+
+    pub fn email_templates_create(
+        name: &str,
+        email_type: &str,
+        mjml: Option<&str>,
+        structure: Option<&Value>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesCreate {
+            name: TemplateName::parse(name)?,
+            email_type: EmailType::parse(email_type)?,
+            body: TemplateBody::parse(mjml, structure)?,
+        })
+    }
+
+    pub fn email_templates_rename(id: Uuid, name: &str) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesRename {
+            id,
+            name: TemplateName::parse(name)?,
+        })
+    }
+
     pub fn realms_create(name: &str, display_name: Option<&str>) -> Result<Self, IamError> {
         Ok(Self::RealmsCreate {
             name: IamRealm::parse(name).map_err(|error| IamError::invalid(error.to_string()))?,
@@ -1104,6 +1345,13 @@ impl IamOperation {
             Self::RolesCreate { .. } => IamOperationKind::RolesCreate,
             Self::RolesUpdate { .. } => IamOperationKind::RolesUpdate,
             Self::RolesDelete { .. } => IamOperationKind::RolesDelete,
+            Self::EmailTemplatesList { .. } => IamOperationKind::EmailTemplatesList,
+            Self::EmailTemplatesGet { .. } => IamOperationKind::EmailTemplatesGet,
+            Self::EmailTemplatesVariables { .. } => IamOperationKind::EmailTemplatesVariables,
+            Self::EmailTemplatesExport { .. } => IamOperationKind::EmailTemplatesExport,
+            Self::EmailTemplatesCreate { .. } => IamOperationKind::EmailTemplatesCreate,
+            Self::EmailTemplatesRename { .. } => IamOperationKind::EmailTemplatesRename,
+            Self::EmailTemplatesDelete { .. } => IamOperationKind::EmailTemplatesDelete,
         }
     }
 
@@ -1239,7 +1487,14 @@ mod tests {
                 | IamOperationKind::RolesGet
                 | IamOperationKind::RolesCreate
                 | IamOperationKind::RolesUpdate
-                | IamOperationKind::RolesDelete => kind,
+                | IamOperationKind::RolesDelete
+                | IamOperationKind::EmailTemplatesList
+                | IamOperationKind::EmailTemplatesGet
+                | IamOperationKind::EmailTemplatesVariables
+                | IamOperationKind::EmailTemplatesExport
+                | IamOperationKind::EmailTemplatesCreate
+                | IamOperationKind::EmailTemplatesRename
+                | IamOperationKind::EmailTemplatesDelete => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -2107,6 +2362,150 @@ mod tests {
         assert_eq!(
             description,
             Some(Setting::Set(RoleDescription::parse("Reads").unwrap()))
+        );
+    }
+
+    #[test]
+    fn spec_iam_email_templates_3_four_operations_read_and_three_write() {
+        let id = Uuid::nil();
+        let operations = [
+            IamOperation::email_templates_list(None, None, None, None).unwrap(),
+            IamOperation::EmailTemplatesGet { id },
+            IamOperation::email_templates_variables("magic_link").unwrap(),
+            IamOperation::email_templates_export(id, "mjml").unwrap(),
+            IamOperation::email_templates_create("Welcome", "magic_link", Some("<mjml/>"), None)
+                .unwrap(),
+            IamOperation::email_templates_rename(id, "Welcome").unwrap(),
+            IamOperation::EmailTemplatesDelete { id },
+        ];
+        let expected = [
+            ("email_templates.list", IamAccess::Read),
+            ("email_templates.get", IamAccess::Read),
+            ("email_templates.variables", IamAccess::Read),
+            ("email_templates.export", IamAccess::Read),
+            ("email_templates.create", IamAccess::Write),
+            ("email_templates.rename", IamAccess::Write),
+            ("email_templates.delete", IamAccess::Write),
+        ];
+
+        for (operation, (name, access)) in operations.iter().zip(expected) {
+            assert_eq!(operation.kind().as_str(), name);
+            assert_eq!(operation.access(), access);
+            assert_eq!(operation.kind().access(), access);
+            assert_eq!(IamOperationKind::parse(name), Some(operation.kind()));
+            assert!(IamOperationKind::ALL.contains(&operation.kind()));
+            assert!(operation.check_realm("customers").is_ok());
+        }
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_list_defaults_and_filters_on_a_known_type() {
+        assert_eq!(
+            IamOperation::email_templates_list(None, None, None, None).unwrap(),
+            IamOperation::EmailTemplatesList {
+                page: Page::first(),
+                limit: PageSize::parse(25).unwrap(),
+                search: None,
+                email_type: None,
+            }
+        );
+        assert!(matches!(
+            IamOperation::email_templates_list(Some(2), Some(50), Some(" a "), Some("magic_link"))
+                .unwrap(),
+            IamOperation::EmailTemplatesList {
+                email_type: Some(EmailType::MagicLink),
+                ..
+            }
+        ));
+        assert!(IamOperation::email_templates_list(Some(0), None, None, None).is_err());
+        assert!(IamOperation::email_templates_list(None, Some(51), None, None).is_err());
+        assert!(IamOperation::email_templates_list(None, None, Some("a\nb"), None).is_err());
+        assert!(IamOperation::email_templates_list(None, None, None, Some("welcome")).is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_name_is_trimmed_bounded_and_holds_no_control_character() {
+        assert_eq!(
+            TemplateName::parse("  Welcome ").unwrap().as_str(),
+            "Welcome"
+        );
+        assert!(TemplateName::parse(&"é".repeat(MAX_TEMPLATE_NAME_CHARS)).is_ok());
+        assert!(TemplateName::parse(&"a".repeat(MAX_TEMPLATE_NAME_CHARS + 1)).is_err());
+        assert!(TemplateName::parse("").is_err());
+        assert!(TemplateName::parse(" \t ").is_err());
+        assert!(TemplateName::parse("a\nb").is_err());
+        assert!(IamOperation::email_templates_rename(Uuid::nil(), " ").is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_the_email_type_and_the_format_are_closed_sets() {
+        for (text, kind) in [
+            ("reset_password", EmailType::ResetPassword),
+            ("magic_link", EmailType::MagicLink),
+            ("email_verification", EmailType::EmailVerification),
+        ] {
+            assert_eq!(EmailType::parse(text).unwrap(), kind);
+            assert_eq!(kind.as_str(), text);
+        }
+        for (text, format) in [("json", ExportFormat::Json), ("mjml", ExportFormat::Mjml)] {
+            assert_eq!(ExportFormat::parse(text).unwrap(), format);
+            assert_eq!(format.as_str(), text);
+        }
+        assert!(EmailType::parse("Magic_Link").is_err());
+        assert!(EmailType::parse("").is_err());
+        assert!(ExportFormat::parse("html").is_err());
+        assert!(IamOperation::email_templates_variables("x").is_err());
+        assert!(IamOperation::email_templates_export(Uuid::nil(), "pdf").is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_body_is_exactly_one_of_mjml_or_a_structure() {
+        let structure = serde_json::json!({ "children": [] });
+
+        assert_eq!(
+            TemplateBody::parse(Some("<mjml/>"), None).unwrap(),
+            TemplateBody::Mjml("<mjml/>".to_string())
+        );
+        assert_eq!(
+            TemplateBody::parse(None, Some(&structure)).unwrap(),
+            TemplateBody::Structure(structure.clone())
+        );
+        assert!(TemplateBody::parse(Some("<mjml/>"), Some(&structure)).is_err());
+        assert!(TemplateBody::parse(None, None).is_err());
+        assert!(TemplateBody::parse(Some("  "), None).is_err());
+        assert!(TemplateBody::parse(None, Some(&serde_json::json!([]))).is_err());
+        assert!(TemplateBody::parse(None, Some(&serde_json::json!("text"))).is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_body_is_at_most_256_kib() {
+        let exact = "a".repeat(MAX_TEMPLATE_BODY_BYTES);
+        let over = "a".repeat(MAX_TEMPLATE_BODY_BYTES + 1);
+        let wrapper = serde_json::to_vec(&serde_json::json!({ "k": "" }))
+            .unwrap()
+            .len();
+        let fits = serde_json::json!({ "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES - wrapper) });
+        let too_big = serde_json::json!({ "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES - wrapper + 1) });
+
+        assert!(TemplateBody::parse(Some(&exact), None).is_ok());
+        assert!(TemplateBody::parse(Some(&over), None).is_err());
+        assert!(TemplateBody::parse(None, Some(&fits)).is_ok());
+        assert!(TemplateBody::parse(None, Some(&too_big)).is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_create_refuses_a_bad_name_type_or_body() {
+        let structure = serde_json::json!({});
+
+        assert!(IamOperation::email_templates_create(" ", "magic_link", Some("m"), None).is_err());
+        assert!(IamOperation::email_templates_create("N", "other", Some("m"), None).is_err());
+        assert!(IamOperation::email_templates_create("N", "magic_link", None, None).is_err());
+        assert!(
+            IamOperation::email_templates_create("N", "magic_link", Some("m"), Some(&structure))
+                .is_err()
+        );
+        assert!(
+            IamOperation::email_templates_create("N", "magic_link", None, Some(&structure)).is_ok()
         );
     }
 }

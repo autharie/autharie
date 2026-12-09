@@ -299,6 +299,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spec_iam_email_templates_2_each_body_is_written_as_is() {
+        for operation in [
+            json!({ "type": "email_templates.list", "page": 1, "limit": 25 }),
+            json!({ "type": "email_templates.get", "id": REQUEST }),
+            json!({ "type": "email_templates.variables", "email_type": "magic_link" }),
+            json!({ "type": "email_templates.export", "id": REQUEST, "format": "mjml" }),
+            json!({
+                "type": "email_templates.create", "name": "Welcome",
+                "email_type": "reset_password", "mjml": "<mjml/>"
+            }),
+            json!({
+                "type": "email_templates.create", "name": "Welcome",
+                "email_type": "reset_password", "structure": { "children": [] }
+            }),
+            json!({ "type": "email_templates.rename", "id": REQUEST, "name": "New" }),
+            json!({ "type": "email_templates.delete", "id": REQUEST }),
+        ] {
+            let port = Arc::new(FakeInstance::default());
+            let mut good = payload("2026-10-24T12:05:00Z");
+            good["operation"] = operation.clone();
+
+            handler(&port).handle(event(good)).await.expect("written");
+
+            let requests = port.requests.lock().expect("not poisoned");
+            assert_eq!(requests.len(), 1);
+            let stored: Value = serde_json::from_str(&requests[0].1.operation).unwrap();
+            assert_eq!(stored, operation);
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_iam_email_templates_2_an_invalid_body_never_reaches_the_port() {
+        for operation in [
+            json!({ "type": "email_templates.create", "name": "", "email_type": "magic_link", "mjml": "<m/>" }),
+            json!({ "type": "email_templates.create", "name": "N", "email_type": "magic_link" }),
+            json!({
+                "type": "email_templates.create", "name": "N", "email_type": "magic_link",
+                "mjml": "<m/>", "structure": {}
+            }),
+            json!({ "type": "email_templates.export", "id": REQUEST, "format": "pdf" }),
+            json!({ "type": "email_templates.delete", "id": "nope" }),
+        ] {
+            let port = Arc::new(FakeInstance::default());
+            let mut bad = payload("2026-10-24T12:05:00Z");
+            bad["operation"] = operation;
+
+            let error = handler(&port)
+                .handle(event(bad))
+                .await
+                .expect_err("invalid");
+
+            assert!(matches!(error, GenesisError::InvalidPayload { .. }));
+            assert!(port.requests.lock().expect("not poisoned").is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn a_failing_write_is_an_error_so_the_action_is_retried_without_leaking_the_search() {
         let port = Arc::new(FakeInstance::default());
         *port.fail.lock().expect("not poisoned") = true;
