@@ -5,7 +5,11 @@
 //! and on nothing else that matters here, so all three are configuration
 //! rather than code paths.
 
+mod announcement_images;
+
 use std::time::Duration;
+
+pub use announcement_images::S3AnnouncementImageStore;
 
 /// The mode lives in the domain -- it is what the platform asks for -- and is
 /// re-exported here because this adapter is the one that acts on it.
@@ -278,35 +282,40 @@ impl BackupStore for S3ObjectStore {
 
 impl BackupStoreAdmin for S3ObjectStore {
     async fn ensure_bucket(&self, bucket: &BucketName) -> Result<(), ObjectStoreError> {
-        let name = bucket.as_str();
-
-        match self.client.head_bucket().bucket(name).send().await {
-            Ok(_) => info!(bucket = name, "the archive bucket is there"),
-            Err(_) => {
-                // Racing another instance starting at the same moment is
-                // normal and not worth failing over: whoever lost the race
-                // gets an already-owned error and the bucket it wanted.
-                match self.client.create_bucket().bucket(name).send().await {
-                    Ok(_) => info!(bucket = name, "created the archive bucket"),
-                    Err(error) => {
-                        if self.client.head_bucket().bucket(name).send().await.is_err() {
-                            return Err(classify("create_bucket", name, error));
-                        }
-                        info!(
-                            bucket = name,
-                            "the archive bucket appeared while we were creating it"
-                        );
-                    }
-                }
-            }
-        }
-
+        self.create_bucket_if_absent(bucket).await?;
         self.apply_incomplete_upload_rule(bucket).await;
         Ok(())
     }
 }
 
 impl S3ObjectStore {
+    async fn create_bucket_if_absent(&self, bucket: &BucketName) -> Result<(), ObjectStoreError> {
+        let name = bucket.as_str();
+
+        match self.client.head_bucket().bucket(name).send().await {
+            Ok(_) => info!(bucket = name, "the bucket is there"),
+            Err(_) => {
+                // Racing another instance starting at the same moment is
+                // normal and not worth failing over: whoever lost the race
+                // gets an already-owned error and the bucket it wanted.
+                match self.client.create_bucket().bucket(name).send().await {
+                    Ok(_) => info!(bucket = name, "created the bucket"),
+                    Err(error) => {
+                        if self.client.head_bucket().bucket(name).send().await.is_err() {
+                            return Err(classify("create_bucket", name, error));
+                        }
+                        info!(
+                            bucket = name,
+                            "the bucket appeared while we were creating it"
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     /// Discards the parts of uploads that never completed.
     ///
     /// Failing to apply this does not stop the platform from starting. A local

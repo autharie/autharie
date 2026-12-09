@@ -89,7 +89,7 @@ fn placed_deployment(
         kind: DeploymentKind::Ferriskey,
         version: Version::new(26, 0, 1),
         status: DeploymentStatus::Successful,
-        namespace: "deployment-count-bound-test".to_string(),
+        namespace: format!("deployment-count-bound-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,

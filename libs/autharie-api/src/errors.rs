@@ -55,6 +55,12 @@ pub enum ApiError {
 
     #[error("{reason}")]
     ServiceUnavailable { reason: String },
+
+    #[error("{reason}")]
+    PayloadTooLarge { reason: String },
+
+    #[error("{reason}")]
+    UnsupportedMediaType { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -199,6 +205,24 @@ impl IntoResponse for ApiError {
                 )),
             )
                 .into_response(),
+            ApiError::PayloadTooLarge { reason } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ApiErrorResponse::new(
+                    "E_PAYLOAD_TOO_LARGE",
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::UnsupportedMediaType { reason } => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(ApiErrorResponse::new(
+                    "E_UNSUPPORTED_MEDIA_TYPE",
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    reason,
+                )),
+            )
+                .into_response(),
         }
     }
 }
@@ -308,7 +332,9 @@ impl From<CoreError> for ApiError {
 
             // The caller sent a role id; which one was wrong is the only
             // thing they need, and it is in the message.
-            CoreError::RoleNotInOrganisation { .. } | CoreError::NotAnEmail { .. } => {
+            CoreError::RoleNotInOrganisation { .. }
+            | CoreError::UnknownPermissions { .. }
+            | CoreError::NotAnEmail { .. } => {
                 ApiError::BadRequest {
                     reason: value.to_string(),
                 }
@@ -537,14 +563,31 @@ impl From<CoreError> for ApiError {
             CoreError::Announcement(AnnouncementError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
-            CoreError::Announcement(AnnouncementError::NotFound { .. }) => ApiError::NotFound {
+            CoreError::Announcement(
+                AnnouncementError::NotFound { .. } | AnnouncementError::ImageNotFound,
+            ) => ApiError::NotFound {
                 reason: value.to_string(),
             },
-            CoreError::Announcement(AnnouncementError::AlreadyPublished { .. }) => {
-                ApiError::Conflict {
+            CoreError::Announcement(AnnouncementError::ImageTooLarge { .. }) => {
+                ApiError::PayloadTooLarge {
                     reason: value.to_string(),
                 }
             }
+            CoreError::Announcement(AnnouncementError::UnsupportedImage) => {
+                ApiError::UnsupportedMediaType {
+                    reason: value.to_string(),
+                }
+            }
+            CoreError::Announcement(AnnouncementError::ImagesUnavailable) => {
+                ApiError::ServiceUnavailable {
+                    reason: value.to_string(),
+                }
+            }
+            CoreError::Announcement(
+                AnnouncementError::AlreadyPublished { .. } | AnnouncementError::NotPublished { .. },
+            ) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
             CoreError::Support(SupportError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
@@ -779,6 +822,26 @@ mod tests {
         assert_eq!(
             status_of(AnnouncementError::AlreadyPublished { id }),
             StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status_of(AnnouncementError::NotPublished { id }),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status_of(AnnouncementError::ImageNotFound),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status_of(AnnouncementError::ImageTooLarge { max: 2_097_152 }),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            status_of(AnnouncementError::UnsupportedImage),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            status_of(AnnouncementError::ImagesUnavailable),
+            StatusCode::SERVICE_UNAVAILABLE
         );
     }
 

@@ -99,6 +99,26 @@ where
 
         PolicyContext::new(permissions).require_permission(permission)
     }
+
+    async fn require_grant(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        granted: Permissions,
+    ) -> Result<(), CoreError> {
+        let held = self
+            .role_permission_provider
+            .permissions_for_organisation(identity, organisation_id)
+            .await?;
+
+        if held.can(granted) {
+            Ok(())
+        } else {
+            Err(CoreError::PermissionDenied {
+                reason: "a member cannot grant a permission it does not hold".to_string(),
+            })
+        }
+    }
 }
 
 impl<R> autharie_domain::upgrades::ports::UpgradePolicy for AuthariePolicy<R>
@@ -266,6 +286,15 @@ where
         self.require(identity, organisation_id, Permissions::INVITE_MEMBERS)
             .await
     }
+
+    async fn can_grant(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        granted: Permissions,
+    ) -> Result<(), CoreError> {
+        self.require_grant(identity, organisation_id, granted).await
+    }
 }
 
 impl<R> autharie_domain::organisation::ports::MemberPolicy for AuthariePolicy<R>
@@ -300,6 +329,15 @@ where
     ) -> Result<(), CoreError> {
         self.require(identity, organisation_id, Permissions::KICK_MEMBERS)
             .await
+    }
+
+    async fn can_grant(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        granted: Permissions,
+    ) -> Result<(), CoreError> {
+        self.require_grant(identity, organisation_id, granted).await
     }
 }
 
@@ -369,6 +407,15 @@ where
 
         let context = PolicyContext::new(permissions);
         context.require_any(&[Permissions::MANAGE_ROLES, Permissions::MANAGE_ORGANISATION])
+    }
+
+    async fn can_grant(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        granted: Permissions,
+    ) -> Result<(), CoreError> {
+        self.require_grant(identity, organisation_id, granted).await
     }
 }
 
@@ -447,6 +494,64 @@ mod tests {
         assert!(
             ctx.require_all(&[Permissions::VIEW_ROLES, Permissions::MANAGE_ROLES])
                 .is_err()
+        );
+    }
+
+    fn somebody() -> Identity {
+        Identity::User(autharie_auth::User {
+            scopes: Vec::new(),
+            act: None,
+            id: "user-1".to_string(),
+            username: "user".to_string(),
+            email: None,
+            name: None,
+            roles: vec![],
+        })
+    }
+
+    async fn grant(held: Permissions, granted: Permissions) -> Result<(), CoreError> {
+        let policy = AuthariePolicy::new(StaticPermissionProvider { permissions: held });
+
+        RolePolicy::can_grant(&policy, somebody(), OrganisationId(Uuid::new_v4()), granted).await
+    }
+
+    #[tokio::test]
+    async fn a_right_to_manage_roles_does_not_grant_administrator() {
+        for held in [
+            Permissions::MANAGE_ROLES,
+            Permissions::INVITE_MEMBERS,
+            Permissions::MANAGE_MEMBERS,
+        ] {
+            assert!(matches!(
+                grant(held, Permissions::ADMINISTRATOR).await,
+                Err(CoreError::PermissionDenied { .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_grants_what_it_holds_and_nothing_beyond() {
+        let held = Permissions::MANAGE_ROLES | Permissions::VIEW_INSTANCES;
+
+        assert!(grant(held, Permissions::VIEW_INSTANCES).await.is_ok());
+        assert!(grant(held, held).await.is_ok());
+        assert!(grant(held, Permissions::empty()).await.is_ok());
+        assert!(
+            grant(
+                held,
+                Permissions::VIEW_INSTANCES | Permissions::MANAGE_BILLING
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_administrator_grants_anything() {
+        assert!(
+            grant(Permissions::ADMINISTRATOR, Permissions::all())
+                .await
+                .is_ok()
         );
     }
 

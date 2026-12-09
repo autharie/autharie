@@ -125,7 +125,7 @@ async fn insert_fixture(pool: &PgPool) -> Result<Fixture, String> {
              (id, organisation_id, dataplane_id, name, kind, status, namespace, version, \
               created_by, cpu_millis, memory_mib, storage_gib, hostname_slug, offer, \
               deleted_at) \
-             VALUES ($1, $2, $3, $4, 'ferriskey', 'successful', 'migration-test', '26.0.1', \
+             VALUES ($1, $2, $3, $4, 'ferriskey', 'successful', $4, '26.0.1', \
                      $5, 250, 512, 1, $4, $6, CASE WHEN $7 THEN now() END)",
         )
         .bind(id)

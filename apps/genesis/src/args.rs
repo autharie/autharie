@@ -33,6 +33,21 @@ impl Display for Environment {
 pub struct Args {
     #[command(flatten)]
     pub(crate) bus: BusArgs,
+
+    #[command(flatten)]
+    pub(crate) tenants: TenantArgs,
+}
+
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct TenantArgs {
+    #[arg(
+        long = "tenant-ingress-namespaces",
+        env = "TENANT_INGRESS_NAMESPACES",
+        value_delimiter = ',',
+        name = "Tenant ingress namespaces",
+        help = "The namespaces allowed to reach a tenant's pods, comma-separated; unset, tenant namespaces get no network policy"
+    )]
+    pub ingress_namespaces: Vec<String>,
 }
 
 #[derive(clap::Args, Debug, Clone)]

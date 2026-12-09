@@ -732,7 +732,7 @@ mod tests {
     async fn an_operation_that_does_not_exist_fails_the_request_before_any_call() {
         let h = harness(FakeFerriskey::default());
         let mut unknown = request(FIRST);
-        unknown.operation = json!({ "type": "applications.delete", "id": APP }).to_string();
+        unknown.operation = json!({ "type": "applications.remove", "id": APP }).to_string();
 
         h.reconciler
             .reconcile_at(&instance(vec![unknown]), now())

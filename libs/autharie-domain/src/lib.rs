@@ -483,6 +483,9 @@ pub enum CoreError {
     #[error("role {role} does not belong to organisation {organisation}")]
     RoleNotInOrganisation { organisation: Uuid, role: Uuid },
 
+    #[error("permissions {bits:#x} name a bit no permission declares")]
+    UnknownPermissions { bits: u64 },
+
     #[error("'{value}' is not an email address")]
     NotAnEmail { value: String },
 

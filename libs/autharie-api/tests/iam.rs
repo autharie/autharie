@@ -543,7 +543,7 @@ async fn spec_iam_5_an_operation_that_does_not_exist_is_a_400_and_nothing_is_rec
     let mut refused = Vec::new();
 
     for operation in [
-        json!({ "type": "applications.delete", "id": Uuid::new_v4() }),
+        json!({ "type": "applications.remove", "id": Uuid::new_v4() }),
         json!({ "type": "GET /realms/master/clients" }),
         json!({ "type": "applications.get" }),
         json!({ "type": "applications.list", "limit": 51 }),

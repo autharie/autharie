@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT announcement_id,\n                   count(*) AS \"views!\",\n                   count(clicked_at) AS \"clicks!\"\n            FROM announcement_reads\n            WHERE announcement_id = ANY($1)\n            GROUP BY announcement_id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "announcement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "views!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "clicks!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "f7f9394c4628be85289a5284f5ccc453ce1901709136e8cddfbac0ca0186f11a"
+}

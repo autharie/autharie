@@ -95,6 +95,7 @@ test-objectstore: ## Lancer les tests qui ont besoin d'un vrai object store
 		exit 1; \
 	}
 	cargo test -p autharie-s3 --test object_store
+	cargo test -p autharie-s3 --test announcement_images
 	cargo test -p autharie-api --test archive_bucket
 
 test-keys: ## Lancer les tests qui ont besoin d'un vrai gestionnaire de clefs
