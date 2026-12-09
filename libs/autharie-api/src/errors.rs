@@ -1,8 +1,8 @@
 use autharie_core::{
     CoreError, agents::AgentError, announcements::AnnouncementError, backups::keys::KeyError,
     billing::BillingError, dataplane::credential::CredentialError, exit_surveys::ExitSurveyError,
-    iam::IamError, smtp::SmtpError, support::SupportError, themes::ThemeError,
-    webhooks::WebhookError,
+    iam::IamError, revenue::RevenueError, smtp::SmtpError, support::SupportError,
+    themes::ThemeError, webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -559,6 +559,9 @@ impl From<CoreError> for ApiError {
                 | ThemeError::ActiveTheme
                 | ThemeError::UnsupportedKind,
             ) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+            CoreError::Revenue(RevenueError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
             CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {

@@ -16341,6 +16341,87 @@
         ]
       }
     },
+    "/platform/revenue": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read the platform revenue figures",
+        "description": "Monthly and annual recurring revenue, paying customers and average revenue per account at the time of the request and at the start of the window, the revenue of every offer, one point per day of the window, the movement of the recurring revenue (new, expansion, contraction, churn) and the 20 latest events. Amounts are integer euro cents. Requires view_estate.",
+        "operationId": "platform_revenue_handler",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Window length in days: 30 (default), 90 or 365.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 30
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The figures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevenueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "days is not 30, 90 or 365",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/rights": {
       "get": {
         "tags": [
@@ -21841,6 +21922,15 @@
           }
         }
       },
+      "EventKind": {
+        "type": "string",
+        "enum": [
+          "new",
+          "changed",
+          "ended",
+          "payment_failed"
+        ]
+      },
       "Every": {
         "type": "string",
         "enum": [
@@ -21970,6 +22060,24 @@
             "items": {
               "$ref": "#/components/schemas/FeatureView"
             }
+          }
+        }
+      },
+      "Figures": {
+        "type": "object",
+        "required": [
+          "mrr_minor",
+          "customers"
+        ],
+        "properties": {
+          "customers": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mrr_minor": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -24685,6 +24793,33 @@
           }
         }
       },
+      "Movement": {
+        "type": "object",
+        "required": [
+          "new_minor",
+          "expansion_minor",
+          "contraction_minor",
+          "churn_minor"
+        ],
+        "properties": {
+          "churn_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "contraction_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expansion_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "new_minor": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "MyPermissions": {
         "type": "object",
         "required": [
@@ -24864,6 +24999,47 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/OfferView"
+          }
+        }
+      },
+      "OfferRevenue": {
+        "type": "object",
+        "required": [
+          "tier_code",
+          "name",
+          "offer",
+          "monthly_price_minor",
+          "subscriptions",
+          "customers",
+          "mrr_minor"
+        ],
+        "properties": {
+          "customers": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "monthly_price_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mrr_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "offer": {
+            "type": "string"
+          },
+          "subscriptions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tier_code": {
+            "type": "string"
           }
         }
       },
@@ -26410,6 +26586,132 @@
           }
         }
       },
+      "Revenue": {
+        "type": "object",
+        "required": [
+          "as_of",
+          "days",
+          "mrr_minor",
+          "arr_minor",
+          "customers",
+          "arpa_minor",
+          "previous",
+          "offers",
+          "series",
+          "movement",
+          "events"
+        ],
+        "properties": {
+          "arpa_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "arr_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customers": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "days": {
+            "$ref": "#/components/schemas/RevenueWindow"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevenueEvent"
+            }
+          },
+          "movement": {
+            "$ref": "#/components/schemas/Movement"
+          },
+          "mrr_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferRevenue"
+            }
+          },
+          "previous": {
+            "$ref": "#/components/schemas/Figures"
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesPoint"
+            }
+          }
+        }
+      },
+      "RevenueEvent": {
+        "type": "object",
+        "required": [
+          "kind",
+          "organisation_id",
+          "organisation_name",
+          "amount_minor",
+          "at"
+        ],
+        "properties": {
+          "amount_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EventKind"
+          },
+          "organisation_id": {
+            "$ref": "#/components/schemas/OrganisationId"
+          },
+          "organisation_name": {
+            "type": "string"
+          },
+          "tier_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RevenueResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Revenue"
+          }
+        }
+      },
+      "RevenueWindow": {
+        "type": "integer",
+        "enum": [
+          30,
+          90,
+          365
+        ]
+      },
       "ReviseReleaseRequest": {
         "type": "object",
         "required": [
@@ -26624,6 +26926,29 @@
           },
           "n": {
             "type": "string"
+          }
+        }
+      },
+      "SeriesPoint": {
+        "type": "object",
+        "required": [
+          "date",
+          "mrr_minor",
+          "customers"
+        ],
+        "properties": {
+          "customers": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "mrr_minor": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },

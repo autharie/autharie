@@ -49,6 +49,7 @@ mod organisation;
 mod platform;
 mod quotas;
 mod reachability;
+mod revenue;
 mod role;
 mod signals;
 pub mod smtp;

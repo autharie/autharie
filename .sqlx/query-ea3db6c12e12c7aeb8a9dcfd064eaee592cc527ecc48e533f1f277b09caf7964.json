@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT\n                    b.organisation_id,\n                    COALESCE(o.name, '') AS \"organisation_name!\",\n                    b.total_minor,\n                    b.updated_at\n                FROM billing_statements b\n                LEFT JOIN organisations o ON o.id = b.organisation_id AND o.deleted_at IS NULL\n                WHERE b.status = 'payment_failed'\n                  AND b.updated_at > $1 AND b.updated_at <= $2\n                ORDER BY b.updated_at DESC, b.id\n                LIMIT $3\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "organisation_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "organisation_name!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "total_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "ea3db6c12e12c7aeb8a9dcfd064eaee592cc527ecc48e533f1f277b09caf7964"
+}
