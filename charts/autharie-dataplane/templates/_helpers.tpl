@@ -61,4 +61,11 @@ does nothing -- which looks like a bug in Herald rather than a missing value.
 {{- if and .Values.controlPlane.token .Values.controlPlane.existingSecret -}}
 {{- fail "set controlPlane.token or controlPlane.existingSecret, not both" -}}
 {{- end -}}
+{{- $bundledIggy := and .Values.iggy.enabled (not .Values.iggy.externalUrl) -}}
+{{- if and $bundledIggy (not .Values.iggy.auth.password) -}}
+{{- fail "iggy.auth.password is required for the bundled broker: generate one, for example with `openssl rand -hex 24`" -}}
+{{- end -}}
+{{- if and $bundledIggy (eq (toString .Values.iggy.auth.password) "autharie") -}}
+{{- fail "iggy.auth.password is `autharie`, the default this chart used to ship: set another one. On a data plane already installed with it, the broker keeps the old password on its volume until that volume is emptied" -}}
+{{- end -}}
 {{- end }}

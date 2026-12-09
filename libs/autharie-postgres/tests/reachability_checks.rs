@@ -103,7 +103,7 @@ fn deployment(
         kind: DeploymentKind::Ferriskey,
         version: Version::new(26, 0, 1),
         status: DeploymentStatus::InProgress,
-        namespace: "reachability-checks-test".to_string(),
+        namespace: format!("reachability-checks-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,

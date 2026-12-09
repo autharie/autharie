@@ -148,6 +148,7 @@ async fn settings_given_at_insert_are_stored_as_the_wire_shape() {
             let mut deployment = seed(&tx).await?;
             deployment.id = DeploymentId(Uuid::new_v4());
             deployment.name = DeploymentName("iamsettings-two".to_string());
+            deployment.namespace = format!("iamsettings-two-{}", deployment.id.0);
             deployment.iam_settings = settings();
             deployments.insert(deployment.clone()).await?;
 
@@ -280,7 +281,7 @@ async fn seed(tx: &autharie_persistence::SharedTx<'_>) -> Result<Deployment, Cor
         kind: DeploymentKind::Ferriskey,
         version: Version::new(0, 5, 0),
         status: DeploymentStatus::Successful,
-        namespace: "iamsettings-test".to_string(),
+        namespace: format!("iamsettings-test-{}", Uuid::new_v4()),
         environment: autharie_domain::deployments::environment::Environment::Development,
         offer: None,
         restored_from: None,

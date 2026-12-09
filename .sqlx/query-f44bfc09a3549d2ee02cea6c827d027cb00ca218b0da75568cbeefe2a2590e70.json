@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO announcement_reads (announcement_id, user_id, seen_at)\n            SELECT a.id, $1, $2\n            FROM announcements a\n            WHERE announcement_reaches(a, $1, $2)\n            ON CONFLICT DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f44bfc09a3549d2ee02cea6c827d027cb00ca218b0da75568cbeefe2a2590e70"
+}

@@ -14,7 +14,10 @@ use crate::{
         auth::{set_auth_audiences, set_auth_issuer, set_auth_token_issuers},
         cloud_credentials::ClusterResizers,
     },
-    infrastructure::{credentials::CloudProviders, logs::InProcessLogRelay},
+    infrastructure::{
+        announcement_images::AnnouncementImages, credentials::CloudProviders,
+        logs::InProcessLogRelay,
+    },
 };
 
 mod action;
@@ -96,6 +99,8 @@ pub struct AutharieService {
     credential_keys: Option<Arc<TransitKeyProvider>>,
 
     platform_labels: Vec<String>,
+
+    announcement_images: AnnouncementImages,
 }
 
 /// How long a data plane may go without reporting before placement stops
@@ -141,6 +146,7 @@ impl AutharieService {
             resizers: ClusterResizers::default(),
             credential_keys: None,
             platform_labels: Vec::new(),
+            announcement_images: AnnouncementImages::default(),
         }
     }
 
@@ -167,6 +173,15 @@ impl AutharieService {
 
     pub(crate) fn platform_labels(&self) -> &[String] {
         &self.platform_labels
+    }
+
+    pub fn with_announcement_images(mut self, images: AnnouncementImages) -> Self {
+        self.announcement_images = images;
+        self
+    }
+
+    pub(crate) fn announcement_images(&self) -> &AnnouncementImages {
+        &self.announcement_images
     }
 
     pub fn with_cloud_providers(mut self, cloud: CloudProviders) -> Self {

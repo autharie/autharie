@@ -59,11 +59,9 @@ pub trait MetricsReadRepository: Send + Sync {
     ) -> impl Future<Output = Result<MetricSeries, CoreError>> + Send;
 }
 
-/// Recording is un-gated by design, the same reasoning the audit trail's own
-/// `record` uses: Herald's report reaches this service already
-/// authenticated as the data plane's own identity at the API boundary, and a
-/// permission check here would just be a second, divergent copy of a
-/// decision already made once.
+/// Recording is for the data plane that hosts the deployment, and nobody
+/// else: the caller's token has to name a data plane this installation
+/// knows, and the deployment has to run there.
 ///
 /// Reading is scoped to one organisation's deployment and gated on
 /// `VIEW_INSTANCES`, because a usage graph is read directly by whoever asks,
@@ -71,6 +69,7 @@ pub trait MetricsReadRepository: Send + Sync {
 pub trait MetricsService: Send + Sync {
     fn record_bucket(
         &self,
+        identity: Identity,
         command: RecordMetricBucketCommand,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 

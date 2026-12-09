@@ -51,7 +51,7 @@ note() { printf '  %s\n' "$1"; }
 die()  { printf '\n\033[1;31m✗ %s\033[0m\n' "$1" >&2; exit 1; }
 warn() { printf '\n\033[1;33m! %s\033[0m\n' "$1"; }
 
-for tool in docker k3d helm kubectl terraform jq curl; do
+for tool in docker k3d helm kubectl terraform jq curl openssl; do
     command -v "${tool}" >/dev/null 2>&1 || die "${tool} is required"
 done
 
@@ -393,8 +393,19 @@ kubectl -n "${NAMESPACE}" create secret tls autharie-gateway-tls \
 rm -rf "${CERT_DIR}"
 note "local CA trusted, *.autharie.local certificate installed"
 
+IGGY_PASSWORD=$(kubectl -n "${NAMESPACE}" get secret \
+    -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=iggy" \
+    -o jsonpath='{.items[0].data.password}' 2>/dev/null | base64 -d 2>/dev/null || true)
+if [ "${IGGY_PASSWORD}" = "autharie" ]; then
+    die "this cluster's broker was installed with the default password the chart now refuses: run 'k3d cluster delete ${CLUSTER}', then this script again"
+fi
+if [ -z "${IGGY_PASSWORD}" ]; then
+    IGGY_PASSWORD=$(openssl rand -hex 24)
+fi
+
 helm upgrade --install "${RELEASE}" charts/autharie-dataplane \
     --namespace "${NAMESPACE}" --create-namespace \
+    --set "iggy.auth.password=${IGGY_PASSWORD}" \
     --set "objectStore.enabled=true" \
     --set "objectStore.endpoint=http://host.k3d.internal:${RUSTFS_PORT}" \
     --set "image.registry=${IMAGE_REGISTRY}" \

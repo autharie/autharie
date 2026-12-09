@@ -1,6 +1,7 @@
 use std::future::Future;
 
 use autharie_auth::Identity;
+use autharie_permission::Permissions;
 
 use crate::{
     CoreError,
@@ -218,6 +219,13 @@ pub trait MemberPolicy: Send + Sync {
         identity: Identity,
         organisation_id: OrganisationId,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn can_grant(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        granted: Permissions,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
 pub trait InvitationPolicy: Send + Sync {
@@ -231,6 +239,13 @@ pub trait InvitationPolicy: Send + Sync {
         &self,
         identity: Identity,
         organisation_id: OrganisationId,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn can_grant(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        granted: Permissions,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
