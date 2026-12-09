@@ -15,6 +15,9 @@ const MAX_CLIENT_ID: usize = 63;
 const MAX_LIST: usize = 10;
 const MAX_URI: usize = 2048;
 const MAX_LIFETIME: i64 = 2_592_000;
+const MAX_ROLE_DESCRIPTION: usize = 500;
+const MAX_PERMISSIONS: usize = 100;
+const MAX_PERMISSION: usize = 64;
 const KEY_TYPE: &str = "RSA";
 const KEY_ALGORITHM: &str = "RSA-OAEP-256";
 
@@ -79,6 +82,83 @@ enum Operation {
     DeleteApplication(DeleteApplication),
     #[serde(rename = "applications.reveal_secret")]
     RevealApplicationSecret(RevealApplicationSecret),
+    #[serde(rename = "roles.list")]
+    ListRoles(ListRoles),
+    #[serde(rename = "roles.get")]
+    GetRole(RoleRef),
+    #[serde(rename = "roles.create")]
+    CreateRole(CreateRole),
+    #[serde(rename = "roles.update")]
+    UpdateRole(UpdateRole),
+    #[serde(rename = "roles.delete")]
+    DeleteRole(RoleRef),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRoles {
+    #[serde(default = "first_page")]
+    page: u32,
+    #[serde(default = "default_limit")]
+    limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    search: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleRef {
+    id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRole {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    permissions: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRole {
+    id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    description: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    require_mfa: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permissions: Option<Vec<String>>,
+}
+
+impl UpdateRole {
+    fn validate(&self) -> Result<(), GenesisError> {
+        if self.name.is_none()
+            && self.description.is_none()
+            && self.require_mfa.is_none()
+            && self.permissions.is_none()
+        {
+            return Err(invalid("the update changes nothing"));
+        }
+        if let Some(name) = &self.name {
+            check_role_name(name)?;
+        }
+        if let Some(Some(description)) = &self.description {
+            check_role_description(description)?;
+        }
+        if let Some(permissions) = &self.permissions {
+            check_permissions(permissions)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -263,6 +343,18 @@ impl Operation {
                 Ok(())
             }
             Self::UpdateApplication(update) => update.validate(),
+            Self::CreateRole(CreateRole {
+                name,
+                description,
+                permissions,
+            }) => {
+                check_role_name(name)?;
+                if let Some(description) = description {
+                    check_role_description(description)?;
+                }
+                check_permissions(permissions)
+            }
+            Self::UpdateRole(update) => update.validate(),
             _ => Ok(()),
         }
     }
@@ -272,6 +364,36 @@ fn check_name(name: &str) -> Result<(), GenesisError> {
     let length = name.chars().count();
     if name.trim() != name || !(1..=MAX_NAME).contains(&length) || has_control(name) {
         return Err(invalid("the application name is not valid"));
+    }
+    Ok(())
+}
+
+fn check_role_name(name: &str) -> Result<(), GenesisError> {
+    let length = name.chars().count();
+    if name.trim() != name || !(1..=MAX_NAME).contains(&length) || has_control(name) {
+        return Err(invalid("the role name is not valid"));
+    }
+    Ok(())
+}
+
+fn check_role_description(description: &str) -> Result<(), GenesisError> {
+    if description.chars().count() > MAX_ROLE_DESCRIPTION || has_control(description) {
+        return Err(invalid("the role description is not valid"));
+    }
+    Ok(())
+}
+
+fn check_permissions(permissions: &[String]) -> Result<(), GenesisError> {
+    let valid = permissions.len() <= MAX_PERMISSIONS
+        && permissions.iter().enumerate().all(|(index, permission)| {
+            (1..=MAX_PERMISSION).contains(&permission.len())
+                && permission.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-')
+                })
+                && !permissions[..index].contains(permission)
+        });
+    if !valid {
+        return Err(invalid("the permissions are not valid"));
     }
     Ok(())
 }
@@ -922,6 +1044,128 @@ mod tests {
             update(json!({ "backchannel_logout_uri": "http://[::1]:8080/logout" })),
         ] {
             assert!(parse(&payload(good.clone())).is_ok(), "{good}");
+        }
+    }
+
+    fn role_bodies() -> Vec<Value> {
+        vec![
+            json!({ "type": "roles.list", "page": 2, "limit": 50, "search": "aud" }),
+            json!({ "type": "roles.get", "id": APP }),
+            json!({ "type": "roles.create", "name": "Auditor" }),
+            json!({
+                "type": "roles.create", "name": "Auditor", "description": "Reads",
+                "permissions": ["audit:read", "a.b-c_d"]
+            }),
+            json!({ "type": "roles.create", "name": "Auditor", "description": "" }),
+            json!({
+                "type": "roles.update", "id": APP, "name": "New", "description": null,
+                "require_mfa": true, "permissions": []
+            }),
+            json!({ "type": "roles.update", "id": APP, "description": "Reads" }),
+            json!({ "type": "roles.update", "id": APP, "require_mfa": false }),
+            json!({ "type": "roles.update", "id": APP, "permissions": ["a", "b"] }),
+            json!({ "type": "roles.delete", "id": APP }),
+        ]
+    }
+
+    #[test]
+    fn spec_iam_roles_2_each_role_body_round_trips_unchanged() {
+        for body in role_bodies() {
+            let parsed = parse(&payload(body.clone())).expect("valid");
+            let stored: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+            assert_eq!(stored, body);
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_2_a_list_takes_the_defaults_and_an_empty_permission_list_is_omitted() {
+        let list = parse(&payload(json!({ "type": "roles.list" }))).expect("valid");
+        let create = parse(&payload(
+            json!({ "type": "roles.create", "name": "R", "permissions": [] }),
+        ))
+        .expect("valid");
+
+        assert_eq!(
+            list.entry.operation,
+            r#"{"type":"roles.list","page":1,"limit":25}"#
+        );
+        assert_eq!(
+            create.entry.operation,
+            r#"{"type":"roles.create","name":"R"}"#
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_2_the_update_keeps_the_domain_field_order() {
+        let parsed = parse(&payload(json!({
+            "type": "roles.update", "id": APP, "name": "New", "description": null,
+            "require_mfa": true, "permissions": ["a"]
+        })))
+        .expect("valid");
+
+        assert_eq!(
+            parsed.entry.operation,
+            format!(
+                concat!(
+                    r#"{{"type":"roles.update","id":"{app}","name":"New","description":null,"#,
+                    r#""require_mfa":true,"permissions":["a"]}}"#
+                ),
+                app = APP
+            )
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_2_an_invalid_role_body_is_refused() {
+        let create = |extra: Value| {
+            let mut body = json!({ "type": "roles.create", "name": "Auditor" });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        let update = |extra: Value| {
+            let mut body = json!({ "type": "roles.update", "id": APP });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        let many: Vec<String> = (0..101).map(|i| format!("p{i}")).collect();
+        let bad = vec![
+            create(json!({ "extra": 1 })),
+            create(json!({ "name": "" })),
+            create(json!({ "name": " x " })),
+            create(json!({ "name": "x".repeat(101) })),
+            create(json!({ "name": "a\nb" })),
+            create(json!({ "description": "x".repeat(501) })),
+            create(json!({ "description": "a\tb" })),
+            create(json!({ "permissions": ["a b"] })),
+            create(json!({ "permissions": [""] })),
+            create(json!({ "permissions": ["x".repeat(65)] })),
+            create(json!({ "permissions": many })),
+            create(json!({ "permissions": ["a", "a"] })),
+            create(json!({ "require_mfa": true })),
+            json!({ "type": "roles.create" }),
+            update(json!({})),
+            update(json!({ "name": "" })),
+            update(json!({ "description": "x".repeat(501) })),
+            update(json!({ "permissions": ["a/b"] })),
+            update(json!({ "client_id": "x" })),
+            json!({ "type": "roles.update", "id": "../../admin", "name": "A" }),
+            json!({ "type": "roles.get" }),
+            json!({ "type": "roles.get", "id": "../../admin" }),
+            json!({ "type": "roles.delete" }),
+            json!({ "type": "roles.delete", "id": APP, "force": true }),
+        ];
+        for body in bad {
+            assert!(
+                matches!(
+                    parse(&payload(body.clone())),
+                    Err(GenesisError::InvalidPayload { .. })
+                ),
+                "{body}"
+            );
         }
     }
 }

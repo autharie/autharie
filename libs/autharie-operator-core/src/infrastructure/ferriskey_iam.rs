@@ -21,6 +21,7 @@ use super::ferriskey_agents::{Caller, KubeFerriskeyAgents, items, segment, send,
 use super::ferriskey_application;
 use super::ferriskey_clients::next_page;
 use super::ferriskey_realm;
+use super::ferriskey_role;
 use super::ferriskey_user;
 use super::ferriskey_webhooks::ApiRequest;
 
@@ -245,6 +246,11 @@ async fn run<C: Caller>(
         | IamOperation::UsersUnlock { .. }
         | IamOperation::UsersRevokeSessions { .. }
         | IamOperation::UsersDelete { .. } => ferriskey_user::run(caller, realm, operation).await,
+        IamOperation::RolesList { .. }
+        | IamOperation::RolesGet { .. }
+        | IamOperation::RolesCreate { .. }
+        | IamOperation::RolesUpdate { .. }
+        | IamOperation::RolesDelete { .. } => ferriskey_role::run(caller, realm, operation).await,
         IamOperation::ApplicationsCreate { .. }
         | IamOperation::ApplicationsUpdate { .. }
         | IamOperation::ApplicationsDelete { .. }

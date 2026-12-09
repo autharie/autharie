@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::IamError;
 use super::operation::{
-    ApplicationName, BackchannelLogoutUri, IamOperation, RedirectEntry, RedirectUri, Setting,
-    TokenLifetime, WebOrigin,
+    ApplicationName, BackchannelLogoutUri, IamOperation, Permission, RedirectEntry, RedirectUri,
+    RoleDescription, RoleName, Setting, TokenLifetime, WebOrigin,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -106,6 +106,37 @@ enum OperationPayload<'a> {
     ApplicationsDelete { id: Uuid },
     #[serde(rename = "applications.reveal_secret")]
     ApplicationsRevealSecret { id: Uuid },
+    #[serde(rename = "roles.list")]
+    RolesList {
+        page: u32,
+        limit: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search: Option<&'a str>,
+    },
+    #[serde(rename = "roles.get")]
+    RolesGet { id: Uuid },
+    #[serde(rename = "roles.create")]
+    RolesCreate {
+        name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<&'a str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        permissions: Vec<&'a str>,
+    },
+    #[serde(rename = "roles.update")]
+    RolesUpdate {
+        id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<Option<&'a str>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        require_mfa: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        permissions: Option<Vec<&'a str>>,
+    },
+    #[serde(rename = "roles.delete")]
+    RolesDelete { id: Uuid },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -127,6 +158,13 @@ fn entries(entries: &[RedirectEntry]) -> Vec<EntryPayload<'_>> {
 fn lifetime(setting: &Option<Setting<TokenLifetime>>) -> Option<Option<u32>> {
     setting.as_ref().map(|setting| match setting {
         Setting::Set(lifetime) => Some(lifetime.seconds()),
+        Setting::Clear => None,
+    })
+}
+
+fn description(setting: &Option<Setting<RoleDescription>>) -> Option<Option<&str>> {
+    setting.as_ref().map(|setting| match setting {
+        Setting::Set(text) => Some(text.as_str()),
         Setting::Clear => None,
     })
 }
@@ -252,6 +290,41 @@ impl<'a> OperationPayload<'a> {
             IamOperation::ApplicationsRevealSecret { id } => {
                 Self::ApplicationsRevealSecret { id: *id }
             }
+            IamOperation::RolesList {
+                page,
+                limit,
+                search,
+            } => Self::RolesList {
+                page: page.value(),
+                limit: limit.value(),
+                search: search.as_ref().map(|term| term.as_str()),
+            },
+            IamOperation::RolesGet { id } => Self::RolesGet { id: *id },
+            IamOperation::RolesCreate {
+                name,
+                description,
+                permissions,
+            } => Self::RolesCreate {
+                name: name.as_str(),
+                description: description.as_ref().map(RoleDescription::as_str),
+                permissions: permissions.iter().map(Permission::as_str).collect(),
+            },
+            IamOperation::RolesUpdate {
+                id,
+                name,
+                description: new_description,
+                require_mfa,
+                permissions,
+            } => Self::RolesUpdate {
+                id: *id,
+                name: name.as_ref().map(RoleName::as_str),
+                description: description(new_description),
+                require_mfa: *require_mfa,
+                permissions: permissions
+                    .as_ref()
+                    .map(|set| set.iter().map(Permission::as_str).collect()),
+            },
+            IamOperation::RolesDelete { id } => Self::RolesDelete { id: *id },
         })
     }
 }
@@ -607,6 +680,76 @@ mod tests {
             (
                 IamOperation::ApplicationsDelete { id },
                 json!({ "type": "applications.delete", "id": id }),
+            ),
+        ];
+
+        for (operation, expected) in cases {
+            assert_eq!(payload(&operation)["operation"], expected);
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_2_each_operation_serializes_as_its_contract_body() {
+        use crate::iam::operation::RoleUpdateInput;
+
+        let id = Uuid::from_u128(5);
+        let cases = [
+            (
+                IamOperation::roles_list(None, None, None).unwrap(),
+                json!({ "type": "roles.list", "page": 1, "limit": 25 }),
+            ),
+            (
+                IamOperation::roles_list(Some(2), Some(10), Some("aud")).unwrap(),
+                json!({ "type": "roles.list", "page": 2, "limit": 10, "search": "aud" }),
+            ),
+            (
+                IamOperation::RolesGet { id },
+                json!({ "type": "roles.get", "id": id }),
+            ),
+            (
+                IamOperation::roles_create(" Auditor ", Some("Reads"), Some(&["a:read", "b"]))
+                    .unwrap(),
+                json!({
+                    "type": "roles.create",
+                    "name": "Auditor",
+                    "description": "Reads",
+                    "permissions": ["a:read", "b"]
+                }),
+            ),
+            (
+                IamOperation::roles_create("Auditor", None, None).unwrap(),
+                json!({ "type": "roles.create", "name": "Auditor" }),
+            ),
+            (
+                IamOperation::roles_update(
+                    id,
+                    RoleUpdateInput {
+                        name: Some("New"),
+                        description: Some(None),
+                        require_mfa: Some(true),
+                        permissions: Some(&[]),
+                    },
+                )
+                .unwrap(),
+                json!({
+                    "type": "roles.update", "id": id, "name": "New", "description": null,
+                    "require_mfa": true, "permissions": []
+                }),
+            ),
+            (
+                IamOperation::roles_update(
+                    id,
+                    RoleUpdateInput {
+                        description: Some(Some("Reads")),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+                json!({ "type": "roles.update", "id": id, "description": "Reads" }),
+            ),
+            (
+                IamOperation::RolesDelete { id },
+                json!({ "type": "roles.delete", "id": id }),
             ),
         ];
 

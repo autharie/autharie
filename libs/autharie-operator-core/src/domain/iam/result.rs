@@ -261,6 +261,49 @@ pub struct SessionsRevoked {
     pub revoked: u32,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct RoleSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub permissions: Vec<String>,
+    pub require_mfa: bool,
+    pub created_at: String,
+}
+
+impl fmt::Debug for RoleSummary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RoleSummary")
+            .field("id", &self.id)
+            .field("name", &"<redacted>")
+            .field("description", &"<redacted>")
+            .field("permissions", &"<redacted>")
+            .field("require_mfa", &self.require_mfa)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleDetail {
+    #[serde(flatten)]
+    pub summary: RoleSummary,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RolePage {
+    pub items: Vec<RoleSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleRef {
+    pub id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum IamResult {
@@ -278,6 +321,9 @@ pub enum IamResult {
     ApplicationCreated(ApplicationCreated),
     ApplicationRef(ApplicationRef),
     SecretRevealed(SecretRevealed),
+    Roles(RolePage),
+    Role(Box<RoleDetail>),
+    RoleRef(RoleRef),
 }
 
 impl IamResult {
@@ -702,5 +748,66 @@ mod tests {
             let text = String::from_utf8(result.to_json().unwrap()).unwrap();
             assert!(!text.contains("secret"), "{text}");
         }
+    }
+
+    #[test]
+    fn spec_iam_roles_4_a_role_summary_and_detail_carry_exactly_the_contract_fields() {
+        let summary = RoleSummary {
+            id: "r1".to_string(),
+            name: "Auditor".to_string(),
+            description: String::new(),
+            permissions: vec!["audit:read".to_string()],
+            require_mfa: true,
+            created_at: "2026-10-23T10:00:00Z".to_string(),
+        };
+        let detail = RoleDetail {
+            summary: summary.clone(),
+            updated_at: "2026-10-24T10:00:00Z".to_string(),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            json!({
+                "id": "r1", "name": "Auditor", "description": "",
+                "permissions": ["audit:read"], "require_mfa": true,
+                "created_at": "2026-10-23T10:00:00Z"
+            })
+        );
+        assert_eq!(
+            keys(&serde_json::to_value(&detail).unwrap()),
+            [
+                "created_at",
+                "description",
+                "id",
+                "name",
+                "permissions",
+                "require_mfa",
+                "updated_at"
+            ]
+        );
+        assert!(!format!("{detail:?}").contains("Auditor"));
+        assert!(!format!("{detail:?}").contains("audit:read"));
+    }
+
+    #[test]
+    fn spec_iam_roles_4_a_page_and_a_reference_are_sealed_in_their_shapes() {
+        let page = IamResult::Roles(RolePage {
+            items: Vec::new(),
+            next_page: Some(2),
+        });
+        let last = IamResult::Roles(RolePage {
+            items: Vec::new(),
+            next_page: None,
+        });
+        let reference = IamResult::RoleRef(RoleRef {
+            id: "r1".to_string(),
+        });
+
+        let json = |result: &IamResult| {
+            serde_json::from_slice::<Value>(&result.to_json().unwrap()).unwrap()
+        };
+        assert_eq!(json(&page), json!({ "items": [], "next_page": 2 }));
+        assert_eq!(json(&last), json!({ "items": [] }));
+        assert_eq!(json(&reference), json!({ "id": "r1" }));
     }
 }
