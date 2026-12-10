@@ -52,6 +52,7 @@ pub mod support;
 pub mod support_worker;
 
 pub mod token_scope;
+pub mod upgrade_deadline;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {

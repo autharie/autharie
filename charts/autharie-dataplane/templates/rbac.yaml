@@ -55,11 +55,14 @@ rules:
     resources: ["secrets"]
     verbs: ["get", "create", "patch"]
   # Genesis creates the upgrade and reads back the one already there to decide
-  # whether a redelivery is a no-op or a conflict. It never writes status:
-  # that is the operator's, and the two writing it would fight.
+  # whether a redelivery is a no-op or a conflict. An upgrade that failed or
+  # was rolled back is never removed by the operator, so a request for another
+  # attempt replaces it: Genesis may delete it, and only once it is concluded.
+  # It never writes status: that is the operator's, and the two writing it
+  # would fight.
   - apiGroups: ["autharie.fr"]
     resources: ["identityinstanceupgrades"]
-    verbs: ["get", "list", "watch", "create"]
+    verbs: ["get", "list", "watch", "create", "delete"]
   # A data plane has one upgrade at a time, named after it. Once that upgrade
   # has finished (completed, failed or rolled back) a request for another
   # version replaces it, so Genesis is allowed to delete this one resource,

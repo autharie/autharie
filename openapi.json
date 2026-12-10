@@ -27719,6 +27719,14 @@
             },
             "description": "What the data plane discovered on each customer MCP server. Only with `kind: deployment.agents`."
           },
+          "upgrade_run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The upgrade run a `rolled_back` outcome concerns, as the\n`deployment.upgrade` action carried it. Without it, or with a run that\nis concluded or not this deployment's, the report changes nothing."
+          },
           "version": {
             "type": [
               "string",

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use autharie_crds::v1alpha::identity_instance::{
     IdentityInstance, IdentityInstanceStatus, Settled,
 };
+use autharie_crds::v1alpha::identity_instance_upgrade::IdentityInstanceUpgrade;
 use k8s_openapi::api::core::v1::Secret;
 use kube::runtime::watcher;
 use kube::runtime::watcher::Event;
@@ -14,7 +15,9 @@ use tokio_stream::StreamExt;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::domain::entities::identity_instance::IdentityInstanceRef;
+use crate::domain::entities::identity_instance::{
+    IdentityInstanceRef, InFlightUpgrade, UpgradeConclusion,
+};
 use crate::domain::entities::outcome::DeploymentOutcomeReport;
 use crate::domain::error::GenesisError;
 use crate::domain::ports::{
@@ -25,6 +28,7 @@ use crate::infrastructure::kubernetes::agents_status::{
     AgentsTracker, Observation as AgentsObservation, build_report as build_agents_report,
 };
 use crate::infrastructure::kubernetes::iam_status::{IamTracker, finished, settle};
+use crate::infrastructure::kubernetes::identity_instance_upgrade::observed as observed_upgrade;
 use crate::infrastructure::kubernetes::portal_theme_status::{
     Observation as PortalThemeObservation, PortalThemeTracker,
     build_report as build_portal_theme_report,
@@ -263,6 +267,23 @@ impl<
         }
     }
 
+    async fn read_upgrade(
+        &self,
+        instance: &IdentityInstance,
+        deployment_id: Uuid,
+    ) -> Option<InFlightUpgrade> {
+        let namespace = instance.metadata.namespace.as_deref()?;
+        let api: Api<IdentityInstanceUpgrade> = Api::namespaced(self.client.clone(), namespace);
+
+        match api.get_opt(&format!("upgrade-{deployment_id}")).await {
+            Ok(found) => found.as_ref().map(observed_upgrade),
+            Err(err) => {
+                warn!(%err, %deployment_id, "failed to read the upgrade; reporting without it");
+                None
+            }
+        }
+    }
+
     async fn read_secrets(&self, instance: &str, namespace: &str) -> BTreeMap<String, String> {
         let api: Api<Secret> = Api::namespaced(self.client.clone(), namespace);
 
@@ -339,10 +360,21 @@ impl<
                 .await;
             self.report_iam(&instance, deployment_id, &mut iam).await;
 
-            let Some(outcome) = outcome_for(instance.status.as_ref()) else {
+            let Some(settled) = outcome_for(instance.status.as_ref()) else {
                 forget_unsettled(&mut reported, deployment_id);
                 continue;
             };
+
+            let upgrade = if settled == "running" {
+                self.read_upgrade(&instance, deployment_id).await
+            } else {
+                None
+            };
+            let Some(verdict) = verdict_for(instance.status.as_ref(), upgrade.as_ref()) else {
+                forget_unsettled(&mut reported, deployment_id);
+                continue;
+            };
+            let outcome = verdict.outcome;
 
             // Read from the spec rather than the status: the spec is what the
             // operator was told to run, and it patches it before the rollout
@@ -362,7 +394,8 @@ impl<
                 outcome: outcome.to_string(),
                 version: Some(version.clone()),
                 duration_seconds: None,
-                reason: None,
+                reason: verdict.reason,
+                upgrade_run_id: verdict.run_id,
             };
 
             match self.outcomes.publish(report).await {
@@ -429,6 +462,45 @@ fn outcome_for(status: Option<&IdentityInstanceStatus>) -> Option<&'static str> 
     match status?.settled()? {
         Settled::Serving => Some("running"),
         Settled::Failed => Some("failed"),
+    }
+}
+
+/// What a settled instance is reported as, once the upgrade resource beside it
+/// has been read.
+///
+/// A rolled-back upgrade leaves the instance `Running` and ready on the
+/// version it had before, which on its own is indistinguishable from an
+/// upgrade that has not started. The operator records the difference on the
+/// upgrade resource, and only there.
+#[derive(Debug, PartialEq, Eq)]
+struct Verdict {
+    outcome: &'static str,
+    reason: Option<String>,
+    run_id: Option<Uuid>,
+}
+
+fn verdict_for(
+    status: Option<&IdentityInstanceStatus>,
+    upgrade: Option<&InFlightUpgrade>,
+) -> Option<Verdict> {
+    let outcome = outcome_for(status)?;
+
+    match upgrade {
+        Some(upgrade)
+            if outcome == "running"
+                && upgrade.conclusion == Some(UpgradeConclusion::RolledBack) =>
+        {
+            Some(Verdict {
+                outcome: "rolled_back",
+                reason: upgrade.reason.clone(),
+                run_id: upgrade.run_id,
+            })
+        }
+        _ => Some(Verdict {
+            outcome,
+            reason: None,
+            run_id: None,
+        }),
     }
 }
 
@@ -600,6 +672,108 @@ mod tests {
     #[test]
     fn an_instance_with_no_status_yet_is_not_reported() {
         assert_eq!(outcome_for(None), None);
+    }
+
+    fn upgrade(conclusion: Option<UpgradeConclusion>) -> InFlightUpgrade {
+        InFlightUpgrade {
+            target_version: "26.0.1".to_string(),
+            conclusion,
+            reason: Some("the message".to_string()),
+            run_id: Some(Uuid::from_u128(3)),
+        }
+    }
+
+    #[test]
+    fn a_rolled_back_upgrade_on_a_serving_instance_is_reported_as_rolled_back() {
+        let status = status(Phase::Running, true);
+        let rolled_back = InFlightUpgrade {
+            reason: Some("image pull failed".to_string()),
+            ..upgrade(Some(UpgradeConclusion::RolledBack))
+        };
+
+        assert_eq!(
+            verdict_for(Some(&status), Some(&rolled_back)),
+            Some(Verdict {
+                outcome: "rolled_back",
+                reason: Some("image pull failed".to_string()),
+                run_id: Some(Uuid::from_u128(3)),
+            })
+        );
+    }
+
+    #[test]
+    fn a_rolled_back_upgrade_without_a_run_id_reports_none() {
+        let status = status(Phase::Running, true);
+        let rolled_back = InFlightUpgrade {
+            run_id: None,
+            ..upgrade(Some(UpgradeConclusion::RolledBack))
+        };
+
+        let verdict = verdict_for(Some(&status), Some(&rolled_back)).expect("settled");
+
+        assert_eq!(verdict.outcome, "rolled_back");
+        assert_eq!(verdict.run_id, None);
+    }
+
+    #[test]
+    fn without_a_rolled_back_upgrade_a_serving_instance_is_just_running() {
+        let status = status(Phase::Running, true);
+        let plain = Verdict {
+            outcome: "running",
+            reason: None,
+            run_id: None,
+        };
+
+        assert_eq!(verdict_for(Some(&status), None), Some(plain));
+        for conclusion in [None, Some(UpgradeConclusion::Failed)] {
+            assert_eq!(
+                verdict_for(Some(&status), Some(&upgrade(conclusion))),
+                Some(Verdict {
+                    outcome: "running",
+                    reason: None,
+                    run_id: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_instance_stays_failed_whatever_the_upgrade_says() {
+        let status = status(Phase::Failed, false);
+
+        assert_eq!(
+            verdict_for(
+                Some(&status),
+                Some(&upgrade(Some(UpgradeConclusion::RolledBack)))
+            ),
+            Some(Verdict {
+                outcome: "failed",
+                reason: None,
+                run_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn an_unsettled_instance_has_no_verdict() {
+        let status = status(Phase::Upgrading, true);
+
+        assert_eq!(
+            verdict_for(
+                Some(&status),
+                Some(&upgrade(Some(UpgradeConclusion::RolledBack)))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn running_to_rolled_back_is_a_change_worth_reporting() {
+        assert!(should_report(
+            Some(("running", Some("26.0.0"), Duration::from_secs(1))),
+            "rolled_back",
+            Some("26.0.0")
+        ));
     }
 
     #[test]

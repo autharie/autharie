@@ -452,6 +452,8 @@ where
         // and nothing else.
         speaking.is(deployment.dataplane_id)?;
 
+        // A rollback is settled by the upgrade it belongs to, which needs the
+        // run: this only establishes that the caller may speak for it.
         let now = Utc::now();
         let changed = match command.outcome {
             DeploymentOutcome::Deleted => deployment.confirm_deletion(now),
@@ -459,6 +461,10 @@ where
                 deployment.confirm_running(now, command.observed_version.clone())
             }
             DeploymentOutcome::Failed => deployment.confirm_failed(now, command.reason.clone()),
+            DeploymentOutcome::RolledBack => {
+                deployment.status != DeploymentStatus::Upgrading
+                    && deployment.confirm_running(now, command.observed_version.clone())
+            }
         };
 
         if changed {
@@ -1480,6 +1486,7 @@ mod tests {
             deployment_id: deployment.id,
             outcome: DeploymentOutcome::Deleted,
             reason: None,
+            upgrade_run_id: None,
         };
         let service = outcome_service(Some(deployment), 1);
 
@@ -1503,6 +1510,7 @@ mod tests {
             deployment_id: deployment.id,
             outcome: DeploymentOutcome::Deleted,
             reason: None,
+            upgrade_run_id: None,
         };
         let service = outcome_service_speaking_elsewhere(Some(deployment));
 
@@ -1523,6 +1531,7 @@ mod tests {
             deployment_id: deployment.id,
             outcome: DeploymentOutcome::Deleted,
             reason: None,
+            upgrade_run_id: None,
         };
         let service = outcome_service_speaking_elsewhere(Some(deployment));
 
@@ -1531,6 +1540,54 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(CoreError::PermissionDenied { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_rollback_report_is_checked_against_the_credential_and_changes_nothing_here() {
+        let dataplane_id = DataPlaneId(Uuid::new_v4());
+        let mut deployment = deleting_deployment(dataplane_id);
+        deployment.status = crate::deployments::DeploymentStatus::Upgrading;
+        let command = ReportDeploymentOutcomeCommand {
+            observed_version: None,
+            dataplane_id,
+            deployment_id: deployment.id,
+            outcome: DeploymentOutcome::RolledBack,
+            reason: None,
+            upgrade_run_id: None,
+        };
+
+        let refused = outcome_service_speaking_elsewhere(Some(deployment.clone()))
+            .report_outcome(identity("console"), command.clone())
+            .await;
+        assert!(matches!(refused, Err(CoreError::PermissionDenied { .. })));
+
+        let accepted = outcome_service(Some(deployment), 0)
+            .report_outcome(identity("service-account-herald-service"), command)
+            .await
+            .expect("herald may report");
+        assert!(!accepted);
+    }
+
+    #[tokio::test]
+    async fn a_rollback_report_outside_an_upgrade_counts_as_the_instance_serving() {
+        let dataplane_id = DataPlaneId(Uuid::new_v4());
+        let mut deployment = deleting_deployment(dataplane_id);
+        deployment.status = crate::deployments::DeploymentStatus::Failed;
+        let command = ReportDeploymentOutcomeCommand {
+            observed_version: None,
+            dataplane_id,
+            deployment_id: deployment.id,
+            outcome: DeploymentOutcome::RolledBack,
+            reason: None,
+            upgrade_run_id: None,
+        };
+
+        let healed = outcome_service(Some(deployment), 1)
+            .report_outcome(identity("service-account-herald-service"), command)
+            .await
+            .expect("herald may report");
+
+        assert!(healed);
     }
 
     /// Reports are at-least-once and can outlive the row they describe.
@@ -1543,6 +1600,7 @@ mod tests {
             deployment_id: crate::deployments::DeploymentId(Uuid::new_v4()),
             outcome: DeploymentOutcome::Deleted,
             reason: None,
+            upgrade_run_id: None,
         };
         let service = outcome_service(None, 0);
 
