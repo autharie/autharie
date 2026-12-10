@@ -138,6 +138,13 @@ impl HttpControlPlaneRepository {
         )
     }
 
+    fn dump_restore_url(&self, dataplane_id: &DataPlaneId, deployment_id: &uuid::Uuid) -> String {
+        format!(
+            "{}/dataplanes/{}/deployments/{}/dump-restore",
+            self.base_url, dataplane_id, deployment_id
+        )
+    }
+
     fn archive_url(&self, dataplane_id: &DataPlaneId, deployment_id: &DeploymentId) -> String {
         format!(
             "{}/dataplanes/{}/deployments/{}/archive",
@@ -454,6 +461,31 @@ impl ControlPlaneRepository for HttpControlPlaneRepository {
         Ok(())
     }
 
+    async fn report_dump_restore(
+        &self,
+        dp_id: &DataPlaneId,
+        report: &DeploymentOutcomeReport,
+    ) -> Result<(), HeraldError> {
+        let response = self
+            .client
+            .post(self.dump_restore_url(dp_id, &report.deployment_id))
+            .bearer_auth(self.auth.bearer().await?)
+            .json(&serde_json::json!({
+                "outcome": report.outcome,
+                "reason": report.reason,
+                "restore_id": report.restore_id,
+            }))
+            .send()
+            .await
+            .map_err(|e| HeraldError::ControlPlane {
+                message: format!("report_dump_restore request failed: {e}"),
+            })?;
+
+        Self::ensure_success(response, "report_dump_restore").await?;
+
+        Ok(())
+    }
+
     async fn report_archive(
         &self,
         dp_id: &DataPlaneId,
@@ -618,6 +650,67 @@ mod tests {
             !deployments[0].log_shipping_enabled,
             "absent on the wire must mean off, not a decode failure"
         );
+    }
+
+    #[tokio::test]
+    async fn a_dump_restore_outcome_is_posted_with_its_outcome_and_reason_only() {
+        let server = MockServer::start();
+        let dataplane_id = DataPlaneId::new("dp-1");
+        let deployment_id = uuid::Uuid::from_u128(9);
+
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!(
+                    "/dataplanes/dp-1/deployments/{deployment_id}/dump-restore"
+                ))
+                .header("authorization", "Bearer herald-service-token")
+                .json_body(json!({
+                    "outcome": "dump_restore_failed",
+                    "reason": "the restore job failed",
+                    "restore_id": "r-1",
+                }));
+            then.status(204);
+        });
+        let succeeded = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!(
+                    "/dataplanes/dp-1/deployments/{deployment_id}/dump-restore"
+                ))
+                .json_body(json!({
+                    "outcome": "dump_restore_succeeded",
+                    "reason": null,
+                    "restore_id": "r-2",
+                }));
+            then.status(204);
+        });
+
+        let report =
+            |outcome: &str, restore_id: &str, reason: Option<&str>| DeploymentOutcomeReport {
+                deployment_id,
+                outcome: outcome.to_string(),
+                version: None,
+                duration_seconds: Some(30),
+                reason: reason.map(str::to_string),
+                restore_id: Some(restore_id.to_string()),
+            };
+
+        repo(&server)
+            .report_dump_restore(
+                &dataplane_id,
+                &report("dump_restore_failed", "r-1", Some("the restore job failed")),
+            )
+            .await
+            .expect("posted");
+        repo(&server)
+            .report_dump_restore(
+                &dataplane_id,
+                &report("dump_restore_succeeded", "r-2", None),
+            )
+            .await
+            .expect("posted");
+
+        mock.assert();
+        succeeded.assert();
     }
 
     #[tokio::test]

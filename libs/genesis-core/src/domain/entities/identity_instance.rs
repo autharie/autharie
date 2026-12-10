@@ -252,6 +252,7 @@ mod tests {
             database_instances: None,
             database: DatabasePlacement::Managed,
             stopped: false,
+            dump_restore: None,
         }
     }
 

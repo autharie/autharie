@@ -75,6 +75,16 @@ pub struct DeploymentPayloadV1 {
     /// what a control plane that cannot stop one means.
     #[serde(default)]
     pub stopped: bool,
+
+    #[serde(default)]
+    pub dump_restore: Option<DumpRestorePayloadV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DumpRestorePayloadV1 {
+    pub id: String,
+    pub key: String,
+    pub requested_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

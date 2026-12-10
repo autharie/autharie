@@ -5,6 +5,7 @@ use genesis_core::application::handlers::backup::BackupEventHandler;
 use genesis_core::application::handlers::dataplane_upgrade::DataplaneUpgradeEventHandler;
 use genesis_core::application::handlers::deployment::DeploymentEventHandler;
 use genesis_core::application::handlers::drill::DrillEventHandler;
+use genesis_core::application::handlers::dump_restore::DumpRestoreEventHandler;
 use genesis_core::application::handlers::iam_request::IamRequestEventHandler;
 use genesis_core::application::handlers::iam_settings::IamSettingsEventHandler;
 use genesis_core::application::handlers::network_access::NetworkAccessEventHandler;
@@ -132,6 +133,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             database,
             outcomes.clone(),
         )),
+        Arc::new(DumpRestoreEventHandler::new(
+            identity_instances.clone(),
+            outcomes.clone(),
+        )),
     ];
 
     let dispatcher = Arc::new(EventDispatcher::new(handlers));
@@ -140,7 +145,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Watching what the operator decided is the other half of Genesis's job,
     // and it is independent of the queue: a broker outage must not stop status
     // being observed, and an empty queue must not mean nothing is watched.
-    let watcher = IdentityInstanceStatusWatcher::new(kube, outcomes, publisher, iam_port);
+    let watcher =
+        IdentityInstanceStatusWatcher::new(kube, outcomes, publisher, iam_port, identity_instances);
 
     // Either ending is a Genesis that has stopped doing half its work, so
     // neither is survived: the pod exits and Kubernetes restarts it, which is

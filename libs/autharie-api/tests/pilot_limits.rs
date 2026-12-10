@@ -144,6 +144,7 @@ fn app(pool: &PgPool, person: &Person) -> Router {
             billing: None,
             support: None,
             dataplane_releases: None,
+            dump_store: None,
         })
 }
 

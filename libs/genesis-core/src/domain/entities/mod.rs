@@ -5,6 +5,7 @@ pub mod dataplane_upgrade;
 pub mod dataplane_upgrade_payload;
 pub mod deployment_payload;
 pub mod drill_payload;
+pub mod dump_restore;
 pub mod iam_outcome;
 pub mod iam_payload;
 pub mod iam_settings_payload;

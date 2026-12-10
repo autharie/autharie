@@ -295,6 +295,7 @@ mod tests {
                 smtp: Vec::new(),
                 portal_themes: Vec::new(),
                 iam_requests: Vec::new(),
+                dump_restore: None,
                 restore: None,
                 organisation_id: "org-1".to_string(),
                 provider: IdentityProvider::Keycloak,
@@ -1127,5 +1128,29 @@ mod tests {
             status.conditions[0].reason.as_deref(),
             Some("SharedDatabaseUnreachable")
         );
+    }
+
+    #[test]
+    fn a_rebuilt_status_keeps_the_restore_result() {
+        use autharie_crds::v1alpha::identity_instance::{DumpRestorePhase, DumpRestoreStatus};
+
+        let restore = DumpRestoreStatus {
+            id: "restore-1".to_string(),
+            phase: DumpRestorePhase::Failed,
+            message: Some("nope".to_string()),
+        };
+        let instance = instance_with_status(Some(IdentityInstanceStatus {
+            dump_restore: Some(restore.clone()),
+            ..Default::default()
+        }));
+        let service = IdentityInstanceServiceImpl::new(
+            Arc::new(MockIdentityInstanceRepository::new()),
+            Arc::new(MockIdentityInstanceDeployer::new()),
+            Arc::new(MockInstanceThemePort::new()),
+        );
+
+        let status = service.build_desired_status(&instance, true, true, true, false);
+
+        assert_eq!(status.dump_restore, Some(restore));
     }
 }

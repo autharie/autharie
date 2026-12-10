@@ -25,6 +25,9 @@ pub struct DeploymentOutcomeReport {
     /// Why a drill failed. Carried through untouched, same as `version`.
     #[serde(default)]
     pub reason: Option<String>,
+
+    #[serde(default)]
+    pub restore_id: Option<String>,
 }
 
 impl DeploymentOutcomeReport {
@@ -35,6 +38,7 @@ impl DeploymentOutcomeReport {
             version,
             duration_seconds: None,
             reason: None,
+            restore_id: None,
         }
     }
 }

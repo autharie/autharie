@@ -155,6 +155,7 @@ fn app_in_zone(pool: PgPool, owner: Uuid, zone: &str) -> Router {
         billing: None,
         support: None,
         dataplane_releases: None,
+        dump_store: None,
     };
 
     Router::new()

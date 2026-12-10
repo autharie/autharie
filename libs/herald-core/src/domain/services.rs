@@ -318,6 +318,10 @@ where
                 self.control_plane
                     .report_drill_outcome(&self.dataplane_id, &report)
                     .await
+            } else if report.outcome.starts_with("dump_restore_") {
+                self.control_plane
+                    .report_dump_restore(&self.dataplane_id, &report)
+                    .await
             } else {
                 self.control_plane
                     .report_outcome(&self.dataplane_id, &report)
@@ -1011,6 +1015,7 @@ mod tests {
                         outcome: "deleted".to_string(),
                         duration_seconds: None,
                         reason: None,
+                        restore_id: None,
                     }
                     .into(),
                 ])
@@ -1070,6 +1075,7 @@ mod tests {
                         outcome: "drill_succeeded".to_string(),
                         duration_seconds: Some(212),
                         reason: None,
+                        restore_id: None,
                     }
                     .into(),
                 ])
@@ -1087,6 +1093,134 @@ mod tests {
             .withf(move |_, report| {
                 report.deployment_id == deployment_id && report.duration_seconds == Some(212)
             })
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        control_plane
+            .expect_list_deployments()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        control_plane
+            .expect_claim_actions()
+            .withf(|_, ids| ids.is_empty())
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+
+        let service = HeraldServiceImpl::new(
+            Arc::new(control_plane),
+            Arc::new(MockMessageBusRepository::new()),
+            Arc::new(outcomes),
+            unused_usage_source(),
+            unused_pod_logs(),
+            unused_instances(),
+            dataplane_id,
+            ShardConfig::new(0, 1),
+        );
+
+        service
+            .sync_all_deployments()
+            .await
+            .expect("cycle succeeds");
+    }
+
+    #[tokio::test]
+    async fn a_dump_restore_outcome_goes_to_its_own_endpoint_and_nowhere_else() {
+        let dataplane_id = DataPlaneId::new(Uuid::new_v4());
+        let deployment_id = Uuid::new_v4();
+
+        let mut outcomes = MockOutcomeInboxRepository::new();
+        outcomes.expect_drain().times(1).returning(move |_| {
+            Box::pin(async move {
+                Ok(vec![
+                    DeploymentOutcomeReport {
+                        version: None,
+                        deployment_id,
+                        outcome: "dump_restore_succeeded".to_string(),
+                        duration_seconds: Some(12),
+                        reason: None,
+                        restore_id: None,
+                    }
+                    .into(),
+                    DeploymentOutcomeReport {
+                        version: None,
+                        deployment_id,
+                        outcome: "dump_restore_failed".to_string(),
+                        duration_seconds: None,
+                        reason: Some("the restore job failed".to_string()),
+                        restore_id: None,
+                    }
+                    .into(),
+                ])
+            })
+        });
+
+        let mut control_plane = MockControlPlaneRepository::new();
+        control_plane
+            .expect_send_heartbeat()
+            .returning(|_, _| Box::pin(async { Ok(HeartbeatOutcome::default()) }));
+        control_plane.expect_report_outcome().never();
+        control_plane.expect_report_drill_outcome().never();
+        control_plane
+            .expect_report_dump_restore()
+            .times(2)
+            .withf(move |_, report| {
+                report.deployment_id == deployment_id && report.outcome.starts_with("dump_restore_")
+            })
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        control_plane
+            .expect_list_deployments()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        control_plane
+            .expect_claim_actions()
+            .withf(|_, ids| ids.is_empty())
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+
+        let service = HeraldServiceImpl::new(
+            Arc::new(control_plane),
+            Arc::new(MockMessageBusRepository::new()),
+            Arc::new(outcomes),
+            unused_usage_source(),
+            unused_pod_logs(),
+            unused_instances(),
+            dataplane_id,
+            ShardConfig::new(0, 1),
+        );
+
+        service
+            .sync_all_deployments()
+            .await
+            .expect("cycle succeeds");
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_outcome_still_goes_to_the_lifecycle_endpoint() {
+        let dataplane_id = DataPlaneId::new(Uuid::new_v4());
+        let deployment_id = Uuid::new_v4();
+
+        let mut outcomes = MockOutcomeInboxRepository::new();
+        outcomes.expect_drain().times(1).returning(move |_| {
+            Box::pin(async move {
+                Ok(vec![
+                    DeploymentOutcomeReport {
+                        version: None,
+                        deployment_id,
+                        outcome: "running".to_string(),
+                        duration_seconds: None,
+                        reason: None,
+                        restore_id: None,
+                    }
+                    .into(),
+                ])
+            })
+        });
+
+        let mut control_plane = MockControlPlaneRepository::new();
+        control_plane
+            .expect_send_heartbeat()
+            .returning(|_, _| Box::pin(async { Ok(HeartbeatOutcome::default()) }));
+        control_plane.expect_report_drill_outcome().never();
+        control_plane.expect_report_dump_restore().never();
+        control_plane
+            .expect_report_outcome()
+            .times(1)
             .returning(|_, _| Box::pin(async { Ok(()) }));
         control_plane
             .expect_list_deployments()
@@ -1563,6 +1697,7 @@ mod tests {
                         outcome: "deleted".to_string(),
                         duration_seconds: None,
                         reason: None,
+                        restore_id: None,
                     }
                     .into(),
                 ])

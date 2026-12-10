@@ -28,7 +28,7 @@ pub const KEPT_DUMPS: usize = 7;
 pub const UPLOAD_IMAGE: &str = "amazon/aws-cli:2.27.50";
 
 const INSTANCE_PREFIX: &str = "deployment-";
-const DUMP_FILE: &str = "/dump/database.dump";
+pub(crate) const DUMP_FILE: &str = "/dump/database.dump";
 const DEFAULT_ENCRYPTION: &str = "AES256";
 
 /// uid and gid of `postgres` in the CloudNativePG image. Both containers run as
@@ -132,19 +132,75 @@ done
     )
 }
 
-fn secret_env(name: &str, secret: &str, key: &str) -> Value {
+pub(crate) fn secret_env(name: &str, secret: &str, key: &str) -> Value {
     json!({
         "name": name,
         "valueFrom": { "secretKeyRef": { "name": secret, "key": key } },
     })
 }
 
-fn security_context() -> Value {
+pub(crate) fn security_context() -> Value {
     json!({
         "allowPrivilegeEscalation": false,
         "readOnlyRootFilesystem": true,
         "capabilities": { "drop": ["ALL"] },
     })
+}
+
+pub(crate) fn postgres_env(database_secret: &str) -> Vec<Value> {
+    vec![
+        secret_env("PGHOST", database_secret, "host"),
+        secret_env("PGPORT", database_secret, "port"),
+        secret_env("PGDATABASE", database_secret, "database"),
+        secret_env("PGUSER", database_secret, "user"),
+        secret_env("PGPASSWORD", database_secret, "password"),
+    ]
+}
+
+pub(crate) fn store_env(
+    backup: &BackupConfig,
+    region: &str,
+    bucket: &str,
+    sse: &str,
+) -> Vec<Value> {
+    let credentials = &backup.credentials_secret;
+    let mut env = vec![
+        secret_env("AWS_ACCESS_KEY_ID", credentials, ACCESS_KEY_ID),
+        secret_env("AWS_SECRET_ACCESS_KEY", credentials, ACCESS_SECRET_KEY),
+        json!({ "name": "AWS_DEFAULT_REGION", "value": region }),
+        json!({ "name": "AWS_CONFIG_FILE", "value": "/tmp/aws-config" }),
+        json!({ "name": "AWS_EC2_METADATA_DISABLED", "value": "true" }),
+        json!({ "name": "AWS_REQUEST_CHECKSUM_CALCULATION", "value": "when_required" }),
+        json!({ "name": "AWS_RESPONSE_CHECKSUM_VALIDATION", "value": "when_required" }),
+        json!({ "name": "HOME", "value": "/tmp" }),
+        json!({ "name": "BUCKET", "value": bucket }),
+        json!({ "name": "SSE", "value": sse }),
+    ];
+    if let Some(endpoint) = &backup.endpoint_url {
+        env.push(json!({ "name": "ENDPOINT", "value": endpoint }));
+    }
+    env
+}
+
+pub(crate) fn encryption_of(backup: &BackupConfig) -> &str {
+    backup.encryption.as_deref().unwrap_or(DEFAULT_ENCRYPTION)
+}
+
+pub(crate) fn pod_security_context() -> Value {
+    json!({
+        "runAsNonRoot": true,
+        "runAsUser": RUN_AS,
+        "runAsGroup": RUN_AS,
+        "fsGroup": RUN_AS,
+        "seccompProfile": { "type": "RuntimeDefault" },
+    })
+}
+
+pub(crate) fn pod_volumes() -> Value {
+    json!([
+        { "name": "dump", "emptyDir": { "sizeLimit": "2Gi" } },
+        { "name": "tmp", "emptyDir": { "sizeLimit": "64Mi" } },
+    ])
 }
 
 pub fn build_dump_cronjob(
@@ -161,12 +217,7 @@ pub fn build_dump_cronjob(
         }
     })?;
     let name = cronjob_name(target.instance_name);
-    let sse = target
-        .backup
-        .encryption
-        .as_deref()
-        .unwrap_or(DEFAULT_ENCRYPTION);
-    let credentials = &target.backup.credentials_secret;
+    let sse = encryption_of(target.backup);
     let labels = json!({
         "app.kubernetes.io/name": "database-dump",
         "app.kubernetes.io/managed-by": "autharie",
@@ -177,13 +228,7 @@ pub fn build_dump_cronjob(
         "name": "pg-dump",
         "image": target.postgres_image,
         "command": ["pg_dump", "-Fc", "--no-owner", "--no-acl", "--file", DUMP_FILE],
-        "env": [
-            secret_env("PGHOST", target.database_secret, "host"),
-            secret_env("PGPORT", target.database_secret, "port"),
-            secret_env("PGDATABASE", target.database_secret, "database"),
-            secret_env("PGUSER", target.database_secret, "user"),
-            secret_env("PGPASSWORD", target.database_secret, "password"),
-        ],
+        "env": postgres_env(target.database_secret),
         "volumeMounts": [{ "name": "dump", "mountPath": "/dump" }],
         "resources": {
             "requests": { "cpu": "50m", "memory": "64Mi" },
@@ -192,22 +237,8 @@ pub fn build_dump_cronjob(
         "securityContext": security_context(),
     });
 
-    let mut upload_env = vec![
-        secret_env("AWS_ACCESS_KEY_ID", credentials, ACCESS_KEY_ID),
-        secret_env("AWS_SECRET_ACCESS_KEY", credentials, ACCESS_SECRET_KEY),
-        json!({ "name": "AWS_DEFAULT_REGION", "value": target.region }),
-        json!({ "name": "AWS_CONFIG_FILE", "value": "/tmp/aws-config" }),
-        json!({ "name": "AWS_EC2_METADATA_DISABLED", "value": "true" }),
-        json!({ "name": "AWS_REQUEST_CHECKSUM_CALCULATION", "value": "when_required" }),
-        json!({ "name": "AWS_RESPONSE_CHECKSUM_VALIDATION", "value": "when_required" }),
-        json!({ "name": "HOME", "value": "/tmp" }),
-        json!({ "name": "BUCKET", "value": bucket }),
-        json!({ "name": "PREFIX", "value": prefix(deployment) }),
-        json!({ "name": "SSE", "value": sse }),
-    ];
-    if let Some(endpoint) = &target.backup.endpoint_url {
-        upload_env.push(json!({ "name": "ENDPOINT", "value": endpoint }));
-    }
+    let mut upload_env = store_env(target.backup, target.region, bucket, sse);
+    upload_env.push(json!({ "name": "PREFIX", "value": prefix(deployment) }));
 
     let upload = json!({
         "name": "upload",
@@ -253,22 +284,10 @@ pub fn build_dump_cronjob(
                         "spec": {
                             "restartPolicy": "Never",
                             "automountServiceAccountToken": false,
-                            "securityContext": {
-                                "runAsNonRoot": true,
-                                "runAsUser": RUN_AS,
-                                "runAsGroup": RUN_AS,
-                                "fsGroup": RUN_AS,
-                                "seccompProfile": { "type": "RuntimeDefault" },
-                            },
+                            "securityContext": pod_security_context(),
                             "initContainers": [dump],
                             "containers": [upload],
-                            "volumes": [
-                                {
-                                    "name": "dump",
-                                    "emptyDir": { "sizeLimit": "2Gi" },
-                                },
-                                { "name": "tmp", "emptyDir": { "sizeLimit": "64Mi" } },
-                            ],
+                            "volumes": pod_volumes(),
                         },
                     },
                 },

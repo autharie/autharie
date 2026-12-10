@@ -396,6 +396,24 @@ pub enum CoreError {
     #[error("backup {backup} cannot be restored here: {reason}")]
     BackupNotRestorable { backup: Uuid, reason: String },
 
+    #[error("'{value}' is not the name of a dump")]
+    InvalidDumpName { value: String },
+
+    #[error("deployment {deployment} has no dump named {name}")]
+    DumpNotFound { deployment: Uuid, name: String },
+
+    #[error("deployment {deployment} is not on the shared database and has no nightly dumps")]
+    DeploymentNotOnSharedDatabase { deployment: Uuid },
+
+    #[error("deployment {deployment} is {status}, a dump can only be restored while it is running")]
+    DeploymentNotRunning { deployment: Uuid, status: String },
+
+    #[error("a dump restore is already in flight for deployment {deployment}")]
+    DumpRestoreInFlight { deployment: Uuid },
+
+    #[error("this installation has no archive bucket, so there are no dumps to restore")]
+    NoArchiveBucket,
+
     #[error("cutover refused: {reason}")]
     CutoverRefused { reason: String },
 

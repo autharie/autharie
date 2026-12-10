@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE dump_restores\n            SET status = 'failed', reason = $2, finished_at = now()\n            WHERE status = 'requested' AND requested_at < $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7a22cb1b267db1d115158db0971e41ecbc0723cdcf6cb3bf7cbc185222e9e766"
+}

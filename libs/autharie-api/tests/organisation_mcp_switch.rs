@@ -226,6 +226,7 @@ fn app(pool: &PgPool, person: &Person, delegated: bool) -> Router {
             billing: None,
             support: None,
             dataplane_releases: None,
+            dump_store: None,
         })
 }
 

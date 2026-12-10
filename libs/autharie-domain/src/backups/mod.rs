@@ -23,6 +23,7 @@ pub mod backup;
 pub mod commands;
 pub mod destination;
 pub mod drill_schedule;
+pub mod dumps;
 pub mod keys;
 pub mod ports;
 pub mod restore;

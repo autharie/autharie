@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use autharie_crds::common::types::Phase;
 use autharie_crds::v1alpha::identity_instance::{
-    DatabaseMode, IdentityInstance, IdentityProvider, ManagedClusterConfig,
+    DatabaseMode, DumpRestorePhase, DumpRestoreStatus, IdentityInstance, IdentityProvider,
+    ManagedClusterConfig,
 };
 use autharie_crds::v1alpha::identity_instance_upgrade::IdentityInstanceUpgrade;
 use futures::StreamExt;
@@ -50,7 +51,14 @@ use crate::domain::{OperatorError, ReconcileOutcome};
 use crate::infrastructure::archive::{
     ArchiveStore, cluster_backup_section, cluster_recovery_section,
 };
-use crate::infrastructure::dumps::{DumpTarget, build_dump_cronjob, cluster_image, cronjob_name};
+use crate::infrastructure::dump_restore::{
+    EXPIRED_BEFORE_START, NOT_A_DUMP_OF_THIS_DEPLOYMENT, RestoreJobState, RestoreTarget,
+    build_restore_job, failed_message, key_belongs_to, restore_in_progress, restore_job_name,
+    restore_job_state, start_window_passed,
+};
+use crate::infrastructure::dumps::{
+    DumpTarget, build_dump_cronjob, cluster_image, cronjob_name, deployment_id,
+};
 use crate::infrastructure::edge::{
     Backend, Edge, allowed_ranges, build_route, build_security_policy, exposed,
     httproute_api_resource, route_is_ready, security_policy_api_resource,
@@ -104,6 +112,9 @@ fn status_merge_patch(
             iam.entry(field).or_insert(Value::Null);
         }
         iam.remove("requests");
+    }
+    if let Some(top) = patch["status"].as_object_mut() {
+        top.remove("dumpRestore");
     }
     patch
 }
@@ -1425,6 +1436,285 @@ impl FerriskeyProviderHandler {
         Ok(())
     }
 
+    async fn shared_postgres_image(
+        &self,
+        instance: &IdentityInstance,
+    ) -> Result<Option<String>, OperatorError> {
+        let name = instance
+            .metadata
+            .name
+            .clone()
+            .ok_or(OperatorError::MissingName)?;
+        let cluster =
+            self.shared_cluster_of(instance)?
+                .ok_or_else(|| OperatorError::Configuration {
+                    message: format!("instance `{name}` is not in shared mode"),
+                })?;
+        let clusters: Api<DynamicObject> = Api::namespaced_with(
+            self.client.clone(),
+            &cluster.namespace,
+            &ApiResource::from_gvk(&GroupVersionKind::gvk(
+                "postgresql.cnpg.io",
+                "v1",
+                "Cluster",
+            )),
+        );
+        let shared =
+            clusters
+                .get_opt(&cluster.name)
+                .await
+                .map_err(|error| OperatorError::Kube {
+                    message: error.to_string(),
+                })?;
+        Ok(shared
+            .as_ref()
+            .and_then(|shared| cluster_image(&shared.data))
+            .map(str::to_string))
+    }
+
+    async fn write_dump_restore_status(
+        &self,
+        instance: &IdentityInstance,
+        namespace: &str,
+        status: DumpRestoreStatus,
+    ) -> Result<(), OperatorError> {
+        let name = instance
+            .metadata
+            .name
+            .clone()
+            .ok_or(OperatorError::MissingName)?;
+        let current = instance
+            .status
+            .as_ref()
+            .and_then(|status| status.dump_restore.as_ref());
+        if current == Some(&status) {
+            return Ok(());
+        }
+        let patch = json!({
+            "status": {
+                "dumpRestore": {
+                    "id": status.id,
+                    "phase": status.phase,
+                    "message": status.message,
+                },
+            },
+        });
+        let instances: Api<IdentityInstance> = Api::namespaced(self.client.clone(), namespace);
+        instances
+            .patch_status(
+                &name,
+                &kube::api::PatchParams::default(),
+                &kube::api::Patch::Merge(&patch),
+            )
+            .await
+            .map_err(|error| OperatorError::Kube {
+                message: error.to_string(),
+            })?;
+        Ok(())
+    }
+
+    async fn delete_migration_job(
+        &self,
+        instance: &IdentityInstance,
+        namespace: &str,
+    ) -> Result<(), OperatorError> {
+        let jobs: Api<Job> = Api::namespaced(self.client.clone(), namespace);
+        match jobs
+            .delete(
+                &ferriskey_migration_job_name(instance),
+                &kube::api::DeleteParams {
+                    propagation_policy: Some(kube::api::PropagationPolicy::Background),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Err(error) if !is_not_found(&error) => Err(OperatorError::Kube {
+                message: error.to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    async fn api_has_no_replicas(
+        &self,
+        instance_name: &str,
+        namespace: &str,
+    ) -> Result<bool, OperatorError> {
+        let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
+        let deployment = deployments
+            .get_opt(&ferriskey_api_name(instance_name))
+            .await
+            .map_err(|error| OperatorError::Kube {
+                message: error.to_string(),
+            })?;
+        Ok(deployment
+            .and_then(|deployment| deployment.status)
+            .is_none_or(|status| {
+                status.replicas.unwrap_or(0) + status.terminating_replicas.unwrap_or(0) == 0
+            }))
+    }
+
+    async fn ensure_dump_restore(
+        &self,
+        instance: &IdentityInstance,
+        namespace: &str,
+        owner_reference: Option<OwnerReference>,
+    ) -> Result<(), OperatorError> {
+        let Some(request) = instance.spec.dump_restore.as_ref() else {
+            return Ok(());
+        };
+        let name = instance
+            .metadata
+            .name
+            .clone()
+            .ok_or(OperatorError::MissingName)?;
+        if instance.spec.database.mode != DatabaseMode::Shared {
+            info!(
+                name = %name,
+                restore = %request.id,
+                "ignoring spec.dumpRestore: only a shared database has dumps to restore"
+            );
+            return Ok(());
+        }
+        if !restore_in_progress(instance) {
+            return Ok(());
+        }
+        let failed = |message: String| DumpRestoreStatus {
+            id: request.id.clone(),
+            phase: DumpRestorePhase::Failed,
+            message: Some(message),
+        };
+        let running = DumpRestoreStatus {
+            id: request.id.clone(),
+            phase: DumpRestorePhase::Running,
+            message: None,
+        };
+
+        let deployment = deployment_id(&name)?;
+        if !key_belongs_to(deployment, &request.key) {
+            warn!(
+                name = %name,
+                restore = %request.id,
+                key = %request.key,
+                "refusing to restore a dump that is not this deployment's"
+            );
+            return self
+                .write_dump_restore_status(
+                    instance,
+                    namespace,
+                    failed(NOT_A_DUMP_OF_THIS_DEPLOYMENT.to_string()),
+                )
+                .await;
+        }
+        let Some(backup) = instance.spec.backup.as_ref() else {
+            return self
+                .write_dump_restore_status(
+                    instance,
+                    namespace,
+                    failed("this deployment has no object store configured, so there is no dump to restore".to_string()),
+                )
+                .await;
+        };
+        let Some(store) = ArchiveStore::from_env() else {
+            return self
+                .write_dump_restore_status(
+                    instance,
+                    namespace,
+                    failed("this data plane has no object store credentials".to_string()),
+                )
+                .await;
+        };
+        let Some(postgres_image) = self.shared_postgres_image(instance).await? else {
+            return self
+                .write_dump_restore_status(
+                    instance,
+                    namespace,
+                    failed("the shared database cluster does not report its image yet".to_string()),
+                )
+                .await;
+        };
+
+        let jobs: Api<Job> = Api::namespaced(self.client.clone(), namespace);
+        let job_name = restore_job_name(&name, &request.id);
+        let existing = jobs
+            .get_opt(&job_name)
+            .await
+            .map_err(|error| OperatorError::Kube {
+                message: error.to_string(),
+            })?;
+
+        let status = match existing.as_ref().map(restore_job_state) {
+            Some(RestoreJobState::Succeeded) => {
+                self.delete_migration_job(instance, namespace).await?;
+                DumpRestoreStatus {
+                    id: request.id.clone(),
+                    phase: DumpRestorePhase::Succeeded,
+                    message: None,
+                }
+            }
+            Some(RestoreJobState::Failed) => failed(failed_message(&job_name)),
+            Some(RestoreJobState::Running) => running,
+            None => {
+                if start_window_passed(&request.requested_at, chrono::Utc::now()) {
+                    warn!(
+                        name = %name,
+                        restore = %request.id,
+                        "the restore request expired before it could start"
+                    );
+                    return self
+                        .write_dump_restore_status(
+                            instance,
+                            namespace,
+                            failed(EXPIRED_BEFORE_START.to_string()),
+                        )
+                        .await;
+                }
+                if !self.api_has_no_replicas(&name, namespace).await? {
+                    info!(
+                        name = %name,
+                        restore = %request.id,
+                        "waiting for the API to stop before restoring its database"
+                    );
+                    return Ok(());
+                }
+                ensure_archive_credentials(&self.client, instance, namespace).await?;
+                let owner = owner_reference
+                    .map(serde_json::to_value)
+                    .transpose()
+                    .map_err(|error| OperatorError::Internal {
+                        message: error.to_string(),
+                    })?;
+                let job = build_restore_job(
+                    &RestoreTarget {
+                        instance_name: &name,
+                        namespace,
+                        database_secret: &ferriskey_db_credentials_secret_name(&name),
+                        backup,
+                        region: &store.region,
+                        postgres_image: &postgres_image,
+                        id: &request.id,
+                        key: &request.key,
+                    },
+                    owner,
+                )?;
+                let job: Job =
+                    serde_json::from_value(job).map_err(|error| OperatorError::Internal {
+                        message: error.to_string(),
+                    })?;
+                jobs.create(&kube::api::PostParams::default(), &job)
+                    .await
+                    .map_err(|error| OperatorError::Kube {
+                        message: error.to_string(),
+                    })?;
+                info!(name = %name, restore = %request.id, job = %job_name, "restore job created");
+                running
+            }
+        };
+        self.write_dump_restore_status(instance, namespace, status)
+            .await
+    }
+
     /// The daily dump of a shared database, or nothing when the instance names
     /// no destination.
     ///
@@ -1477,35 +1767,10 @@ impl FerriskeyProviderHandler {
         // rather than a quiet return, because the error is what requeues; a
         // quiet return from a finished reconcile would leave the tenant
         // undumped until something else happened to touch it.
-        let cluster =
-            self.shared_cluster_of(instance)?
-                .ok_or_else(|| OperatorError::Configuration {
-                    message: format!("instance `{name}` is not in shared mode"),
-                })?;
-        let clusters: Api<DynamicObject> = Api::namespaced_with(
-            self.client.clone(),
-            &cluster.namespace,
-            &ApiResource::from_gvk(&GroupVersionKind::gvk(
-                "postgresql.cnpg.io",
-                "v1",
-                "Cluster",
-            )),
-        );
-        let shared =
-            clusters
-                .get_opt(&cluster.name)
-                .await
-                .map_err(|error| OperatorError::Kube {
-                    message: error.to_string(),
-                })?;
-        let Some(postgres_image) = shared
-            .as_ref()
-            .and_then(|shared| cluster_image(&shared.data))
-        else {
+        let Some(postgres_image) = self.shared_postgres_image(instance).await? else {
             return Err(OperatorError::Internal {
                 message: format!(
-                    "the shared cluster `{}` does not report its image yet, so `{name}` has no dump job",
-                    cluster.name
+                    "the shared cluster does not report its image yet, so `{name}` has no dump job"
                 ),
             });
         };
@@ -1523,7 +1788,7 @@ impl FerriskeyProviderHandler {
                 database_secret: &ferriskey_db_credentials_secret_name(&name),
                 backup,
                 region: &store.region,
-                postgres_image,
+                postgres_image: &postgres_image,
             },
             owner,
         )?;
@@ -1673,13 +1938,16 @@ impl FerriskeyProviderHandler {
         let api_ready =
             deployment_ready(&deployments, &api_name, desired_replicas(instance)).await?;
         let web_ready =
-            deployment_ready(&deployments, &web_name, desired_replicas(instance)).await?;
+            deployment_ready(&deployments, &web_name, workload_replicas(instance)).await?;
         if instance.spec.stopped {
             let jobs = self.migration_jobs(instance, &namespace).await?;
             let now = chrono::Utc::now();
             return Ok(api_ready
                 && web_ready
                 && !jobs.iter().any(|job| migration_holds_hibernation(job, now)));
+        }
+        if restore_in_progress(instance) {
+            return Ok(false);
         }
         let migration_done = self.ferriskey_migration_completed(instance).await?;
 
@@ -1778,6 +2046,8 @@ impl IdentityProviderHandler for FerriskeyProviderHandler {
             self.ensure_ferriskey_runtime_resources(instance, &namespace, owner_reference)
                 .await?;
             self.ensure_ferriskey_route(instance, &namespace, instance.controller_owner_ref(&()))
+                .await?;
+            self.ensure_dump_restore(instance, &namespace, instance.controller_owner_ref(&()))
                 .await?;
             // Last, so a destination that cannot be reached costs a tenant its
             // dumps and not its sign-in page.
@@ -3088,6 +3358,13 @@ async fn deployment_ready(
 ///
 /// A stopped instance runs none, whichever provider it is.
 pub(crate) fn desired_replicas(instance: &IdentityInstance) -> i32 {
+    if restore_in_progress(instance) {
+        return 0;
+    }
+    workload_replicas(instance)
+}
+
+fn workload_replicas(instance: &IdentityInstance) -> i32 {
     if instance.spec.stopped {
         return 0;
     }
@@ -3584,7 +3861,7 @@ fn build_ferriskey_runtime(
         &web_labels,
         &web_image,
         &api_base_url,
-        desired_replicas(instance),
+        workload_replicas(instance),
         owner_reference.clone(),
     )?;
     let webapp_service =
@@ -4387,7 +4664,8 @@ mod tests {
     use super::*;
     use autharie_crds::common::types::ResourceRequirements;
     use autharie_crds::v1alpha::identity_instance::{
-        DatabaseConfig, DatabaseMode, FerriskeyConfig, IdentityInstance, IdentityInstanceSpec,
+        DatabaseConfig, DatabaseMode, DumpRestorePhase, DumpRestoreRequest, DumpRestoreStatus,
+        FerriskeyConfig, IdentityInstance, IdentityInstanceSpec, IdentityInstanceStatus,
         IdentityProvider, ManagedClusterConfig, ManagedClusterStorage,
     };
     use kube::core::ObjectMeta;
@@ -4408,6 +4686,7 @@ mod tests {
                 smtp: Vec::new(),
                 portal_themes: Vec::new(),
                 iam_requests: Vec::new(),
+                dump_restore: None,
                 restore: None,
                 organisation_id: "org-1".to_string(),
                 provider: IdentityProvider::Keycloak,
@@ -4838,6 +5117,79 @@ mod tests {
 
         assert!(affinity_of(&api_deployment_with(1)).is_none());
         assert!(affinity_of(&webapp_deployment_with(&labels, 1)).is_none());
+    }
+
+    fn restoring() -> IdentityInstance {
+        let mut instance = instance();
+        instance.spec.provider = IdentityProvider::Ferriskey;
+        instance.spec.replicas = 3;
+        instance.spec.database.mode = DatabaseMode::Shared;
+        instance.spec.dump_restore = Some(DumpRestoreRequest {
+            id: "restore-1".to_string(),
+            key: "dumps/x/a.dump".to_string(),
+            requested_at: "2026-01-01T00:00:00Z".to_string(),
+        });
+        instance
+    }
+
+    fn restore_status(id: &str, phase: DumpRestorePhase) -> IdentityInstanceStatus {
+        IdentityInstanceStatus {
+            dump_restore: Some(DumpRestoreStatus {
+                id: id.to_string(),
+                phase,
+                message: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_api_runs_no_replica_while_a_restore_is_in_progress() {
+        let mut instance = restoring();
+        assert_eq!(desired_replicas(&instance), 0);
+
+        instance.status = Some(restore_status("other", DumpRestorePhase::Succeeded));
+        assert_eq!(desired_replicas(&instance), 0);
+
+        instance.status = Some(restore_status("restore-1", DumpRestorePhase::Running));
+        assert_eq!(desired_replicas(&instance), 0);
+    }
+
+    #[test]
+    fn the_api_gets_its_replicas_back_once_the_restore_is_over() {
+        for phase in [DumpRestorePhase::Succeeded, DumpRestorePhase::Failed] {
+            let mut instance = restoring();
+            instance.status = Some(restore_status("restore-1", phase));
+
+            assert_eq!(desired_replicas(&instance), 3);
+        }
+    }
+
+    #[test]
+    fn the_webapp_stays_up_during_a_restore() {
+        assert_eq!(workload_replicas(&restoring()), 3);
+    }
+
+    #[test]
+    fn a_managed_cluster_instance_ignores_a_restore_request() {
+        let mut instance = restoring();
+        instance.spec.database.mode = DatabaseMode::ManagedCluster;
+
+        assert_eq!(desired_replicas(&instance), 3);
+    }
+
+    #[test]
+    fn the_regular_status_patch_never_carries_the_restore_status() {
+        let status = restore_status("restore-1", DumpRestorePhase::Succeeded);
+
+        let patch = status_merge_patch(&status);
+
+        assert!(
+            !patch["status"]
+                .as_object()
+                .unwrap()
+                .contains_key("dumpRestore")
+        );
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub struct DeploymentOutcomeReport {
     /// for every outcome that is not a failed drill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_id: Option<String>,
 }
 
 impl DeploymentOutcomeReport {
@@ -54,6 +57,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: None,
             reason: None,
+            restore_id: None,
         }
     }
 
@@ -69,6 +73,7 @@ impl DeploymentOutcomeReport {
             version: Some(version.into()),
             duration_seconds: None,
             reason: None,
+            restore_id: None,
         }
     }
 
@@ -79,6 +84,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: None,
             reason: None,
+            restore_id: None,
         }
     }
 
@@ -96,6 +102,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: None,
             reason: None,
+            restore_id: None,
         }
     }
 
@@ -109,6 +116,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: Some(duration_seconds),
             reason: None,
+            restore_id: None,
         }
     }
 
@@ -126,6 +134,33 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds,
             reason: Some(reason.into()),
+            restore_id: None,
+        }
+    }
+
+    pub fn dump_restore_succeeded(deployment_id: Uuid, restore_id: impl Into<String>) -> Self {
+        Self {
+            deployment_id,
+            outcome: "dump_restore_succeeded".to_string(),
+            version: None,
+            duration_seconds: None,
+            reason: None,
+            restore_id: Some(restore_id.into()),
+        }
+    }
+
+    pub fn dump_restore_failed(
+        deployment_id: Uuid,
+        restore_id: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            deployment_id,
+            outcome: "dump_restore_failed".to_string(),
+            version: None,
+            duration_seconds: None,
+            reason: Some(reason.into()),
+            restore_id: Some(restore_id.into()),
         }
     }
 }
@@ -169,6 +204,33 @@ mod tests {
     /// Every existing outcome stays untouched by the two new fields: a
     /// control plane reading a `running`/`failed`/`deleted` report sees
     /// exactly what it always has, once the optional fields are skipped.
+    #[test]
+    fn a_dump_restore_outcome_names_the_restore_it_answers() {
+        let succeeded = DeploymentOutcomeReport::dump_restore_succeeded(DEPLOYMENT, "r-1");
+        let failed = DeploymentOutcomeReport::dump_restore_failed(DEPLOYMENT, "r-2", "nope");
+
+        assert_eq!(succeeded.outcome, "dump_restore_succeeded");
+        assert_eq!(succeeded.restore_id.as_deref(), Some("r-1"));
+        assert_eq!(succeeded.reason, None);
+        assert_eq!(succeeded.duration_seconds, None);
+        assert_eq!(failed.outcome, "dump_restore_failed");
+        assert_eq!(failed.restore_id.as_deref(), Some("r-2"));
+        assert_eq!(failed.reason.as_deref(), Some("nope"));
+    }
+
+    #[test]
+    fn ordinary_outcomes_name_no_restore() {
+        let report = DeploymentOutcomeReport::running(DEPLOYMENT, "1");
+
+        assert_eq!(report.restore_id, None);
+        assert!(
+            serde_json::to_value(&report)
+                .unwrap()
+                .get("restore_id")
+                .is_none()
+        );
+    }
+
     #[test]
     fn ordinary_outcomes_carry_neither_new_field() {
         for report in [

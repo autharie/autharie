@@ -78,6 +78,7 @@ pub(crate) mod test_helpers {
             billing: None,
             support: None,
             dataplane_releases: None,
+            dump_store: None,
         }
     }
 

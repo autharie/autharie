@@ -117,6 +117,7 @@ impl Fixture {
                 billing: provider.map(|server| Arc::new(runtime(server))),
                 support: None,
                 dataplane_releases: None,
+                dump_store: None,
             })
     }
 

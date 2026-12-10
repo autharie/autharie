@@ -327,6 +327,7 @@ mod tests {
                 smtp: Vec::new(),
                 portal_themes: Vec::new(),
                 iam_requests: requests,
+                dump_restore: None,
             },
             status: Some(IdentityInstanceStatus {
                 phase: Some(Phase::Running),

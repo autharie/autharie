@@ -16,8 +16,10 @@ pub use announcement_images::S3AnnouncementImageStore;
 pub use autharie_domain::backups::StoreEncryption;
 use autharie_domain::backups::{
     ArchivePrefix, BucketName, INCOMPLETE_UPLOAD_GRACE_DAYS, ObjectLocation, ObjectStoreError,
+    dumps::{Dump, DumpStore, dump_name_of_key, dump_prefix},
     ports::{BackupStore, BackupStoreAdmin},
 };
+use autharie_domain::deployments::DeploymentId;
 use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::Credentials;
 use aws_sdk_s3::{
@@ -277,6 +279,38 @@ impl BackupStore for S3ObjectStore {
             .map_err(|error| classify("delete", &path, error))?;
 
         Ok(())
+    }
+}
+
+impl DumpStore for S3ObjectStore {
+    async fn list_dumps(&self, deployment: &DeploymentId) -> Result<Vec<Dump>, ObjectStoreError> {
+        let prefix = dump_prefix(deployment);
+        let mut dumps = Vec::new();
+        let mut pages = self
+            .client
+            .list_objects_v2()
+            .bucket(self.bucket.as_str())
+            .prefix(&prefix)
+            .into_paginator()
+            .send();
+
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|error| classify("list", &prefix, error))?;
+
+            dumps.extend(page.contents().iter().filter_map(|object| {
+                let name = dump_name_of_key(deployment, object.key()?)?;
+                Some(Dump {
+                    taken_at: name.taken_at(),
+                    name,
+                    size_bytes: u64::try_from(object.size().unwrap_or_default())
+                        .unwrap_or_default(),
+                })
+            }));
+        }
+
+        dumps.sort_by_key(|dump| std::cmp::Reverse(dump.taken_at));
+
+        Ok(dumps)
     }
 }
 

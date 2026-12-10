@@ -1364,6 +1364,111 @@
         ]
       }
     },
+    "/dataplanes/{dataplane_id}/deployments/{deployment_id}/dump-restore": {
+      "post": {
+        "tags": [
+          "dataplanes"
+        ],
+        "summary": "report how a dump restore ended",
+        "description": "Settles the named restore if it is still in flight. Reporting again, or reporting a restore that is already settled or unknown, is a success that changes nothing.",
+        "operationId": "report_dump_restore_handler",
+        "parameters": [
+          {
+            "name": "dataplane_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DataPlaneId"
+            }
+          },
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DeploymentId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportDumpRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Outcome recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportDumpRestoreResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is not herald, or speaks for another data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/dataplanes/{dataplane_id}/deployments/{deployment_id}/logs/{session_id}": {
       "post": {
         "tags": [
@@ -9266,6 +9371,208 @@
           },
           "429": {
             "description": "The domain was checked less than 10 seconds ago",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/organisations/{organisation_id}/deployments/{deployment_id}/dumps": {
+      "get": {
+        "tags": [
+          "deployments"
+        ],
+        "summary": "list the nightly dumps of a free deployment",
+        "description": "Empty for a deployment that is not on the shared database and for an installation with no archive bucket. The most recent restore is returned beside the list, whatever became of it.",
+        "operationId": "list_dumps_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The dumps, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListDumpsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not view this organisation's backups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/organisations/{organisation_id}/deployments/{deployment_id}/dumps/{dump}/restore": {
+      "post": {
+        "tags": [
+          "deployments"
+        ],
+        "summary": "put a nightly dump back in place",
+        "description": "Replaces the deployment's data with the dump. Answers when the data plane has been told, not when the restore is done: the outcome appears as the restore of the dumps list once the data plane reports it.",
+        "operationId": "restore_dump_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "dump",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The data plane has been told to restore it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DumpRestoreResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not the name of a dump",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not restore this deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment, or no such dump",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not on the shared database, not running, a restore already in flight, or no archive bucket",
             "content": {
               "application/json": {
                 "schema": {
@@ -23037,6 +23344,86 @@
           }
         }
       },
+      "Dump": {
+        "type": "object",
+        "required": [
+          "name",
+          "taken_at",
+          "size_bytes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The moment the dump was taken, as written in its file name: `20261020T023117Z`."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "taken_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DumpRestore": {
+        "type": "object",
+        "required": [
+          "id",
+          "dump",
+          "status",
+          "requested_at"
+        ],
+        "properties": {
+          "dump": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DumpRestoreStatus"
+          }
+        }
+      },
+      "DumpRestoreResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DumpRestore"
+          }
+        }
+      },
+      "DumpRestoreStatus": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "succeeded",
+          "failed"
+        ]
+      },
       "EnabledFeaturesResponse": {
         "type": "object",
         "required": [
@@ -25491,6 +25878,32 @@
           }
         }
       },
+      "ListDumpsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dump"
+            },
+            "description": "Newest first."
+          },
+          "restore": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DumpRestore",
+                "description": "The most recent restore of this deployment, if there ever was one."
+              }
+            ]
+          }
+        }
+      },
       "ListFleetAuditLogResponse": {
         "type": "object",
         "required": [
@@ -27579,6 +27992,45 @@
         }
       },
       "ReportDrillOutcomeResponseData": {
+        "type": "object"
+      },
+      "ReportDumpRestoreRequest": {
+        "type": "object",
+        "required": [
+          "outcome",
+          "restore_id"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "`dump_restore_succeeded` or `dump_restore_failed`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a restore failed."
+          },
+          "restore_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The restore this report answers, as the control plane named it when it asked."
+          }
+        }
+      },
+      "ReportDumpRestoreResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ReportDumpRestoreResponseData"
+          }
+        }
+      },
+      "ReportDumpRestoreResponseData": {
         "type": "object"
       },
       "ReportOutcomeRequest": {
