@@ -176,6 +176,6 @@ mod tests {
     async fn the_switch_reaches_the_service() {
         let (_, body) = patch(r#"{"mcp_enabled":true}"#).await;
 
-        assert_eq!(body["code"], "E_UNKNOWN");
+        assert_eq!(body["code"], "E_INTERNAL_SERVER_ERROR");
     }
 }
