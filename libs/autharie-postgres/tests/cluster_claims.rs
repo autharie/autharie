@@ -594,3 +594,134 @@ async fn a_released_plane_of_a_deleting_deployment_awaits_its_deleted_status_unt
     assert_eq!(awaiting(&pool).await, vec![failed]);
     wipe(&pool).await;
 }
+
+async fn bind(pool: &PgPool, id: DataPlaneId) {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .complete_provisioning(&built(&read_in(&tx, id).await?))
+            .await
+    })
+    .await
+    .expect("the plane was bound");
+}
+
+async fn set_lease(pool: &PgPool, id: DataPlaneId, seconds_from_now: Option<i32>) {
+    sqlx::query(
+        "UPDATE data_planes \
+         SET provisioning_claimed_until = now() + make_interval(secs => $2) \
+         WHERE id = $1",
+    )
+    .bind(id.0)
+    .bind(seconds_from_now.map(f64::from))
+    .execute(pool)
+    .await
+    .expect("the lease was set");
+}
+
+async fn age(pool: &PgPool, id: DataPlaneId, seconds: i32) {
+    sqlx::query(
+        "UPDATE data_planes SET updated_at = now() - make_interval(secs => $2) WHERE id = $1",
+    )
+    .bind(id.0)
+    .bind(f64::from(seconds))
+    .execute(pool)
+    .await
+    .expect("the plane was aged");
+}
+
+async fn fail_silent(pool: &PgPool, silent_for_seconds: f64) -> Vec<DataPlaneId> {
+    let failed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .fail_silent(silent_for_seconds, "no heartbeat")
+            .await
+    })
+    .await
+    .expect("the sweep ran");
+    mine(pool, failed).await
+}
+
+#[tokio::test]
+async fn a_bound_plane_whose_build_was_interrupted_is_claimed_again_issue_38() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _) = seed_customer_plane(&pool, &account).await;
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let mut bound = read_in(&tx, plane).await?;
+        bound.herald = Some(HeraldBinding {
+            client_id: "minted".to_string(),
+            subject: "minted-subject".to_string(),
+        });
+        PostgresDataPlaneRepository::new(&tx).save(&bound).await
+    })
+    .await
+    .expect("the binding was written");
+
+    assert!(
+        read(&pool, plane).await.herald.is_some(),
+        "the bind kept the lease"
+    );
+    assert!(claim(&pool, 3600.0, 10).await.is_empty());
+
+    set_lease(&pool, plane, Some(-60)).await;
+
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_bound_plane_with_a_live_lease_and_a_finished_plane_are_not_claimed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (building, _) = seed_customer_plane(&pool, &account).await;
+    let (finished, _) = seed_customer_plane(&pool, &account).await;
+    bind(&pool, building).await;
+    set_lease(&pool, building, Some(600)).await;
+    bind(&pool, finished).await;
+
+    assert!(claim(&pool, 3600.0, 10).await.is_empty());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_finished_plane_silent_past_the_deadline_is_failed_and_left_for_teardown() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (silent, _) = seed_customer_plane(&pool, &account).await;
+    let (young, _) = seed_customer_plane(&pool, &account).await;
+    let (unbound, _) = seed_customer_plane(&pool, &account).await;
+    let (leased, _) = seed_customer_plane(&pool, &account).await;
+    let (heartbeated, _) = seed_customer_plane(&pool, &account).await;
+    for id in [silent, young, leased, heartbeated] {
+        bind(&pool, id).await;
+    }
+    set_lease(&pool, leased, Some(600)).await;
+    sqlx::query("UPDATE data_planes SET last_seen_at = now() WHERE id = $1")
+        .bind(heartbeated.0)
+        .execute(&pool)
+        .await
+        .expect("the heartbeat was recorded");
+    record(&pool, silent, "silent-cluster").await;
+    for id in [silent, unbound, leased, heartbeated] {
+        age(&pool, id, 7200).await;
+    }
+    age(&pool, young, 60).await;
+
+    assert_eq!(fail_silent(&pool, 1800.0).await, vec![silent]);
+
+    let failed = read(&pool, silent).await;
+    assert_eq!(failed.status, DataPlaneStatus::Failed);
+    assert_eq!(failed.failure_reason.as_deref(), Some("no heartbeat"));
+    for untouched in [young, unbound, leased, heartbeated] {
+        assert_eq!(
+            read(&pool, untouched).await.status,
+            DataPlaneStatus::Provisioning
+        );
+    }
+    assert_eq!(candidates(&pool).await, vec![silent]);
+    assert!(fail_silent(&pool, 1800.0).await.is_empty());
+    wipe(&pool).await;
+}
