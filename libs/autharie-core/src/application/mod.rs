@@ -25,6 +25,7 @@ mod action;
 pub mod agents;
 mod announcements;
 mod api_tokens;
+pub mod archive_retention;
 mod audit;
 mod auth;
 mod auth_pages;

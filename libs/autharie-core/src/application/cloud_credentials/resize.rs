@@ -345,7 +345,18 @@ mod tests {
     }
 
     impl DeploymentRepository for &Deployments {
-        async fn purge_deleted(&self, _: DateTime<Utc>) -> Result<u64, CoreError> {
+        async fn list_purgeable(
+            &self,
+            _: DateTime<Utc>,
+        ) -> Result<Vec<autharie_domain::backups::ArchivePrefix>, CoreError> {
+            unreachable!()
+        }
+
+        async fn purge(
+            &self,
+            _: &autharie_domain::deployments::DeploymentId,
+            _: DateTime<Utc>,
+        ) -> Result<bool, CoreError> {
             unreachable!()
         }
 

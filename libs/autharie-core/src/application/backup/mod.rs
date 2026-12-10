@@ -9,7 +9,8 @@ use autharie_domain::{
         service::ActionServiceImpl,
     },
     backups::{
-        Backup, BackupSchedule,
+        ArchivePrefix, Backup, BackupId, BackupSchedule,
+        archive_sweep::RetentionVerdict,
         commands::{
             AskForBackupCommand, RecordArchiveCommand, RecordArchiveFailureCommand,
             RecordDrillOutcomeCommand, SetBackupScheduleCommand,
@@ -85,6 +86,43 @@ fn drill_payload(
             "backup_id": backup.id.0,
         },
     })
+}
+
+impl AutharieService {
+    #[transactional(backup)]
+    pub async fn deployments_with_archives(&self) -> Result<Vec<DeploymentId>, CoreError> {
+        backup_repository.deployments_with_archives().await
+    }
+
+    #[transactional(backup, backup_schedule)]
+    pub async fn retention_verdict(
+        &self,
+        deployment: &DeploymentId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<(ArchivePrefix, RetentionVerdict)>, CoreError> {
+        let backups = backup_repository.list_for_deployment(deployment).await?;
+        let Some(first) = backups.first() else {
+            return Ok(None);
+        };
+
+        let organisation = first.organisation_id;
+        let retention = match backup_schedule_repository.get(deployment).await? {
+            Some(schedule) => schedule.retention,
+            None => BackupSchedule::default_for(*deployment, organisation, now).retention,
+        };
+
+        Ok(RetentionVerdict::of(&retention, &backups, now)
+            .map(|verdict| (ArchivePrefix::new(organisation, *deployment), verdict)))
+    }
+
+    #[transactional(backup)]
+    pub async fn forget_archives(&self, ids: &[BackupId]) -> Result<(), CoreError> {
+        for id in ids {
+            backup_repository.forget(id).await?;
+        }
+
+        Ok(())
+    }
 }
 
 impl BackupService for AutharieService {

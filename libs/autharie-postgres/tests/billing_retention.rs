@@ -227,9 +227,14 @@ async fn purging_a_deleted_deployment_leaves_its_subscriptions_and_statement_lin
     let (purged, remaining, billed) = in_scratch_tx(&pool, map_err, async |tx| {
         let billed = billed_deleted_deployment(&tx).await?;
 
-        let purged = PostgresDeploymentRepository::new(&tx)
-            .purge_deleted(Utc::now() - Duration::days(30))
-            .await?;
+        let deployments = PostgresDeploymentRepository::new(&tx);
+        let before = Utc::now() - Duration::days(30);
+        let mut purged = 0;
+        for prefix in deployments.list_purgeable(before).await? {
+            if deployments.purge(prefix.deployment(), before).await? {
+                purged += 1;
+            }
+        }
 
         Ok((purged, what_remains(&tx, &billed).await?, billed))
     })

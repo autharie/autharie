@@ -113,8 +113,19 @@ impl InMemoryDeployments {
 }
 
 impl DeploymentRepository for InMemoryDeployments {
-    async fn purge_deleted(&self, _: chrono::DateTime<Utc>) -> Result<u64, CoreError> {
-        Ok(0)
+    async fn list_purgeable(
+        &self,
+        _: chrono::DateTime<Utc>,
+    ) -> Result<Vec<autharie_domain::backups::ArchivePrefix>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn purge(
+        &self,
+        _: &autharie_domain::deployments::DeploymentId,
+        _: chrono::DateTime<Utc>,
+    ) -> Result<bool, CoreError> {
+        Ok(false)
     }
 
     async fn insert(&self, _: Deployment) -> Result<(), CoreError> {

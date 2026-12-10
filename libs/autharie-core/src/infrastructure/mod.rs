@@ -1,4 +1,5 @@
 pub mod announcement_images;
+pub mod backup_store;
 pub mod bootstrap;
 pub mod credentials;
 pub mod herald_identity;

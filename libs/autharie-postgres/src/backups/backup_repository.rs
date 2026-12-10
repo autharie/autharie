@@ -334,4 +334,21 @@ impl BackupRepository for PostgresBackupRepository<'_> {
 
         Ok(())
     }
+
+    async fn deployments_with_archives(&self) -> Result<Vec<DeploymentId>, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        let rows =
+            sqlx::query!("SELECT DISTINCT deployment_id FROM backups ORDER BY deployment_id")
+                .fetch_all(&mut ***tx)
+                .await
+                .map_err(|error| CoreError::DatabaseError {
+                    message: error.to_string(),
+                })?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| DeploymentId(row.deployment_id))
+            .collect())
+    }
 }

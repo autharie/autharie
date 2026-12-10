@@ -5,6 +5,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::{
     CoreError,
+    backups::ArchivePrefix,
     dataplane::value_objects::DataPlaneId,
     deployments::{
         Deployment, DeploymentId, DeploymentKind,
@@ -124,12 +125,20 @@ pub trait DeploymentService: Send + Sync {
         command: UpdateDeploymentCommand,
     ) -> impl Future<Output = Result<Deployment, CoreError>> + Send;
 
-    /// Removes deployments whose tear-down was confirmed longer ago than the
-    /// retention window. Returns how many.
-    fn purge_deleted_deployments(
+    /// The deployments whose tear-down was confirmed longer ago than the
+    /// retention window, oldest first, addressed the way their archive is.
+    fn purgeable_deployments(
         &self,
         retention: Duration,
-    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
+    ) -> impl Future<Output = Result<Vec<ArchivePrefix>, CoreError>> + Send;
+
+    /// Removes one of them, unless it stopped being purgeable since it was
+    /// listed. Returns whether a row was removed.
+    fn purge_deployment(
+        &self,
+        id: &DeploymentId,
+        retention: Duration,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
     /// Deletes a deployment, and returns what was deleted.
     ///
@@ -166,13 +175,21 @@ pub trait DeploymentRepository: Send + Sync {
     /// tear-down to be confirmed is one that needs attention, and dropping it
     /// would erase the evidence that something is stuck.
     ///
-    /// Returns how many were removed. The `actions` rows go with them, which
-    /// is why this waits rather than running at confirmation time -- the
-    /// history is worth keeping for a while.
-    fn purge_deleted(
+    /// The `actions` rows go with them, which is why this waits rather than
+    /// running at confirmation time -- the history is worth keeping for a
+    /// while.
+    fn list_purgeable(
         &self,
         before: DateTime<Utc>,
-    ) -> impl Future<Output = Result<u64, CoreError>> + Send;
+    ) -> impl Future<Output = Result<Vec<ArchivePrefix>, CoreError>> + Send;
+
+    /// Removes one deployment that [`Self::list_purgeable`] would still list.
+    /// Returns whether it was removed.
+    fn purge(
+        &self,
+        id: &DeploymentId,
+        before: DateTime<Utc>,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
     fn insert(&self, deployment: Deployment) -> impl Future<Output = Result<(), CoreError>> + Send;
     fn get_by_id(
         &self,

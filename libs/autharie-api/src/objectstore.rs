@@ -163,6 +163,13 @@ where
     }
 }
 
+pub fn archive_store(args: &Args) -> Option<S3ObjectStore> {
+    match args.object_store.config() {
+        Some(Ok(config)) => Some(S3ObjectStore::new(config)),
+        _ => None,
+    }
+}
+
 /// Where announcement images are kept, as this installation was configured.
 ///
 /// Reports a bucket that is off or cannot be addressed once, here, and hands

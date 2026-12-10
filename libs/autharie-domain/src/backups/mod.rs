@@ -19,6 +19,7 @@ use utoipa::ToSchema;
 
 use crate::{deployments::DeploymentId, organisation::OrganisationId};
 
+pub mod archive_sweep;
 pub mod backup;
 pub mod commands;
 pub mod destination;
