@@ -411,7 +411,7 @@ mod tests {
         }))
         .await;
 
-        assert!(matches!(result, Err(ApiError::Unknown { .. })));
+        assert!(matches!(result, Err(ApiError::InternalServerError { .. })));
     }
 
     #[tokio::test]
@@ -423,7 +423,7 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(result, Err(ApiError::Unknown { .. })));
+        assert!(matches!(result, Err(ApiError::InternalServerError { .. })));
     }
 
     #[tokio::test]
@@ -435,7 +435,7 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(result, Err(ApiError::Unknown { .. })));
+        assert!(matches!(result, Err(ApiError::InternalServerError { .. })));
     }
 
     #[test]
