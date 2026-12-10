@@ -116,6 +116,77 @@ async fn a_schedule_survives_the_round_trip() {
 }
 
 #[tokio::test]
+async fn a_drill_is_claimed_once_until_the_retry_delay_has_passed() {
+    let pool = pool_or_skip!();
+
+    let claims: Result<[bool; 5], CoreError> = in_scratch_tx(
+        &pool,
+        |e| CoreError::DatabaseError {
+            message: e.to_string(),
+        },
+        async |tx| {
+            let deployment = seed(&tx).await?;
+            let schedules = PostgresBackupScheduleRepository::new(&tx);
+            let retry_after = chrono::Duration::hours(6);
+            let first = Utc.with_ymd_and_hms(2026, 9, 7, 0, 0, 0).unwrap();
+            let next_tick = first + chrono::Duration::minutes(5);
+            let after_the_delay = first + retry_after;
+
+            let without_a_schedule = schedules
+                .claim_drill(&deployment.id, first, first - retry_after)
+                .await?;
+
+            schedules
+                .save(BackupSchedule {
+                    deployment_id: deployment.id,
+                    organisation_id: deployment.organisation_id,
+                    cadence: Cadence::Weekly {
+                        day: Weekday::Sun,
+                        at: NaiveTime::from_hms_opt(3, 15, 0).expect("a time"),
+                    },
+                    zone: chrono_tz::UTC,
+                    retention: Retention::new(NonZeroU32::new(5).unwrap(), 45)?,
+                    method: BackupMethod::Logical,
+                    enabled: true,
+                    created_at: first,
+                    updated_at: first,
+                })
+                .await?;
+
+            Ok([
+                without_a_schedule,
+                schedules
+                    .claim_drill(&deployment.id, first, first - retry_after)
+                    .await?,
+                schedules
+                    .claim_drill(&deployment.id, next_tick, next_tick - retry_after)
+                    .await?,
+                schedules
+                    .claim_drill(
+                        &deployment.id,
+                        after_the_delay,
+                        after_the_delay - retry_after,
+                    )
+                    .await?,
+                schedules
+                    .claim_drill(
+                        &deployment.id,
+                        after_the_delay + chrono::Duration::minutes(5),
+                        after_the_delay + chrono::Duration::minutes(5) - retry_after,
+                    )
+                    .await?,
+            ])
+        },
+    )
+    .await;
+
+    assert_eq!(
+        claims.expect("the transaction"),
+        [false, true, false, true, false]
+    );
+}
+
+#[tokio::test]
 async fn saving_a_schedule_again_replaces_it() {
     let pool = pool_or_skip!();
 

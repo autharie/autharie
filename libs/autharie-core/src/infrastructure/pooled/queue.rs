@@ -112,6 +112,19 @@ impl CustomerClusterQueue for PostgresClusterQueue {
         .await
     }
 
+    async fn fail_silent(&self, silent_for: Duration) -> Result<Vec<DataPlaneId>, CoreError> {
+        let reason = format!(
+            "the cluster was built but its Herald did not call in within {} minutes",
+            silent_for.as_secs() / 60
+        );
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .fail_silent(silent_for.as_secs_f64(), &reason)
+                .await
+        })
+        .await
+    }
+
     async fn teardown_candidates(&self, limit: u32) -> Result<Vec<DataPlane>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
             let ids = PostgresClusterClaims::new(&tx)

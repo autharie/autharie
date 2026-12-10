@@ -1016,6 +1016,7 @@ mod tests {
                         duration_seconds: None,
                         reason: None,
                         restore_id: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])
@@ -1076,6 +1077,7 @@ mod tests {
                         duration_seconds: Some(212),
                         reason: None,
                         restore_id: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])
@@ -1136,6 +1138,7 @@ mod tests {
                         duration_seconds: Some(12),
                         reason: None,
                         restore_id: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                     DeploymentOutcomeReport {
@@ -1145,6 +1148,7 @@ mod tests {
                         duration_seconds: None,
                         reason: Some("the restore job failed".to_string()),
                         restore_id: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])
@@ -1206,6 +1210,7 @@ mod tests {
                         duration_seconds: None,
                         reason: None,
                         restore_id: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])
@@ -1698,6 +1703,7 @@ mod tests {
                         duration_seconds: None,
                         reason: None,
                         restore_id: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])

@@ -5,6 +5,7 @@ use crate::{
     deployments::{environment::Environment, topology::Topology},
     offers::{DatabasePlacement, Offer},
     organisation::OrganisationId,
+    upgrades::run::UpgradeRunId,
     user::UserId,
 };
 
@@ -586,6 +587,9 @@ pub enum DeploymentOutcome {
     Running,
     /// The operator gave up on it. An observation, not a timeout.
     Failed,
+    /// The operator undid an upgrade and the instance runs the version it had
+    /// before. Applies only when it names the run it concerns.
+    RolledBack,
 }
 
 #[derive(Debug, Clone)]
@@ -600,6 +604,7 @@ pub struct ReportDeploymentOutcomeCommand {
     pub deployment_id: super::DeploymentId,
     pub outcome: DeploymentOutcome,
     pub reason: Option<String>,
+    pub upgrade_run_id: Option<UpgradeRunId>,
 }
 
 impl ReportDeploymentOutcomeCommand {
@@ -618,9 +623,10 @@ impl ReportDeploymentOutcomeCommand {
             "deleted" => DeploymentOutcome::Deleted,
             "running" => DeploymentOutcome::Running,
             "failed" => DeploymentOutcome::Failed,
+            "rolled_back" => DeploymentOutcome::RolledBack,
             other => {
                 return Err(format!(
-                    "unknown deployment outcome '{other}', expected one of: deleted, running, failed"
+                    "unknown deployment outcome '{other}', expected one of: deleted, running, failed, rolled_back"
                 ));
             }
         };
@@ -631,7 +637,13 @@ impl ReportDeploymentOutcomeCommand {
             outcome,
             observed_version,
             reason: None,
+            upgrade_run_id: None,
         })
+    }
+
+    pub fn with_upgrade_run(mut self, upgrade_run_id: Option<UpgradeRunId>) -> Self {
+        self.upgrade_run_id = upgrade_run_id;
+        self
     }
 
     pub fn with_reason(mut self, reason: Option<&str>) -> Self {
@@ -644,3 +656,38 @@ impl ReportDeploymentOutcomeCommand {
 }
 
 const MAX_REASON_CHARS: usize = 500;
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn a_rolled_back_outcome_carries_the_run_it_names() {
+        let run = UpgradeRunId(Uuid::from_u128(7));
+
+        let command = ReportDeploymentOutcomeCommand::parse(
+            DataPlaneId(Uuid::from_u128(1)),
+            super::super::DeploymentId(Uuid::from_u128(2)),
+            "rolled_back",
+            Some("26.0.0"),
+        )
+        .expect("a known outcome")
+        .with_upgrade_run(Some(run));
+
+        assert_eq!(command.outcome, DeploymentOutcome::RolledBack);
+        assert_eq!(command.upgrade_run_id, Some(run));
+    }
+
+    #[test]
+    fn an_unknown_outcome_is_still_refused() {
+        let refused = ReportDeploymentOutcomeCommand::parse(
+            DataPlaneId(Uuid::from_u128(1)),
+            super::super::DeploymentId(Uuid::from_u128(2)),
+            "undone",
+            None,
+        );
+
+        assert!(refused.is_err());
+    }
+}

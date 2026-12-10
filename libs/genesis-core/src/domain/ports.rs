@@ -143,6 +143,11 @@ pub trait IdentityInstanceUpgradePort: Send + Sync {
 
     fn create<'a>(&'a self, desired: &'a DesiredUpgrade)
     -> BoxFuture<'a, Result<(), GenesisError>>;
+
+    fn replace<'a>(
+        &'a self,
+        desired: &'a DesiredUpgrade,
+    ) -> BoxFuture<'a, Result<(), GenesisError>>;
 }
 
 /// Creating, finding and replacing the data plane upgrade the operator

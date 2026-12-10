@@ -4,7 +4,7 @@ use autharie_api::{args::Args, state::AppState};
 use autharie_core::{
     FerrisKeyHeraldIdentities, HelmBootstrapper, PooledCredentialStore, PooledDataPlanes,
     PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
-    customer_clusters::{CustomerClusterWorker, ProvisionReport, TeardownReport},
+    customer_clusters::{CustomerClusterWorker, ProvisionReport, TeardownReport, WorkerSettings},
 };
 use autharie_transit::TransitKeyProvider;
 use tokio::time::{MissedTickBehavior, interval};
@@ -108,7 +108,16 @@ fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
         PostgresClusterQueue::new(pool),
         provisioner,
         FerrisKeyHeraldIdentities::new(realm),
-        args.customer_cloud.worker_settings(),
+        WorkerSettings {
+            heartbeat_deadline: Duration::from_secs(
+                args.dataplane
+                    .provisioning_timeout_minutes
+                    .max(1)
+                    .unsigned_abs()
+                    .saturating_mul(60),
+            ),
+            ..args.customer_cloud.worker_settings()
+        },
     ))
 }
 

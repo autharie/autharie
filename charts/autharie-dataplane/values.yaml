@@ -181,6 +181,12 @@ genesis:
 
 operator:
   enabled: true
+  # true keeps the operator able to read and write Secrets in every namespace.
+  # Set it to false once every tenant namespace carries the binding Genesis
+  # creates (`kubectl get rolebinding -A -l app.kubernetes.io/component=operator-secrets`):
+  # the operator then reaches Secrets only in the namespaces it works in.
+  # Needs `genesis.enabled`, which creates those bindings.
+  clusterWideSecrets: true
   replicaCount: 1
   logFilter: info
   resources:
@@ -217,16 +223,18 @@ sharedDatabase:
       memory: 1Gi
   postgresql:
     # What bounds how many free deployments one data plane carries.
-    # FerrisKey opens a pool of 5 to 100 connections, fixed in its code, so
-    # the operator caps each free role at 10 (CONNECTION LIMIT): no tenant
-    # can starve the others, and a burst past 10 fails that tenant's
-    # requests rather than everyone's.
+    # The operator caps each free role at 10 (CONNECTION LIMIT), so no tenant
+    # can starve the others. Of those 10 it gives FerrisKey 8: a main pool of
+    # 4 (DATABASE_MAX_CONNECTIONS) and the 4 of its async-commit pool. The
+    # other 2 stay free for the migration and dump Jobs, which connect with
+    # the same role and were refused when FerrisKey held all 10. A burst past
+    # the pool waits for a connection.
     #   300 max_connections
     #   - 3  superuser_reserved_connections (PostgreSQL default)
-    #   - 10 kept for CloudNativePG itself, the operator's role/database SQL,
-    #        and the migration and dump Jobs, which connect beside the API
+    #   - 10 kept for CloudNativePG itself and the operator's role/database
+    #        SQL
     #   = 287 usable, / 10 per role = 28 free deployments guaranteed their
-    #   cap; about 57 while they idle at FerrisKey's 5.
+    #   cap; about 140 while they idle at FerrisKey's 2.
     # Raise max_connections together with the memory limit above: every
     # connection costs a backend process, roughly 5-10 MiB.
     maxConnections: 300

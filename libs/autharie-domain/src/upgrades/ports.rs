@@ -57,6 +57,7 @@ pub enum UpgradeProgress {
     /// nothing: unboxed, every caller would pay that size for an answer that
     /// is usually "nothing happened".
     NextStep {
+        run_id: crate::upgrades::run::UpgradeRunId,
         deployment: Box<Deployment>,
         to: crate::version::Version,
     },
@@ -101,6 +102,14 @@ pub trait UpgradeService: Send + Sync {
         &self,
         deployment_id: DeploymentId,
     ) -> impl Future<Output = Result<UpgradeProgress, CoreError>> + Send;
+
+    /// Fails every upgrade the data plane has not settled within
+    /// [`crate::upgrades::UPGRADE_SETTLE_DEADLINE`], and returns how many.
+    ///
+    /// The operator has its own deadline and reports when it gives up, but a
+    /// report that never arrives would otherwise leave the deployment busy for
+    /// ever.
+    fn fail_overdue_upgrades(&self) -> impl Future<Output = Result<usize, CoreError>> + Send;
 
     /// The upgrade a deployment is in the middle of, if any.
     ///

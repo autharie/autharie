@@ -32,6 +32,17 @@ rules:
     resources: ["networkpolicies"]
     verbs: ["get", "create", "patch"]
   {{- end }}
+  {{- if .Values.operator.enabled }}
+  # One RoleBinding per tenant namespace, to the operator's secrets role.
+  # `bind` is limited to that role, so Genesis cannot hand out any other.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "create", "patch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: [{{ printf "%s-operator-secrets" (include "autharie-dataplane.fullname" .) | quote }}]
+    verbs: ["bind"]
+  {{- end }}
   - apiGroups: ["autharie.fr"]
     resources: ["identityinstances"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
@@ -55,11 +66,14 @@ rules:
     resources: ["secrets"]
     verbs: ["get", "create", "patch"]
   # Genesis creates the upgrade and reads back the one already there to decide
-  # whether a redelivery is a no-op or a conflict. It never writes status:
-  # that is the operator's, and the two writing it would fight.
+  # whether a redelivery is a no-op or a conflict. An upgrade that failed or
+  # was rolled back is never removed by the operator, so a request for another
+  # attempt replaces it: Genesis may delete it, and only once it is concluded.
+  # It never writes status: that is the operator's, and the two writing it
+  # would fight.
   - apiGroups: ["autharie.fr"]
     resources: ["identityinstanceupgrades"]
-    verbs: ["get", "list", "watch", "create"]
+    verbs: ["get", "list", "watch", "create", "delete"]
   # A data plane has one upgrade at a time, named after it. Once that upgrade
   # has finished (completed, failed or rolled back) a request for another
   # version replaces it, so Genesis is allowed to delete this one resource,
@@ -184,8 +198,13 @@ rules:
     resources: ["cronjobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
-    resources: ["services", "secrets"]
+    resources: ["services"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- if .Values.operator.clusterWideSecrets }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- end }}
   # The recent webhook deliveries of each instance, published for Herald in
   # the instance's own namespace and owned by the instance.
   - apiGroups: [""]
@@ -226,6 +245,38 @@ rules:
     resources: ["events"]
     verbs: ["create", "patch"]
 ---
+# Secrets in one namespace, for the operator. Never bound cluster-wide: Genesis
+# binds it in each tenant namespace, and the RoleBinding below binds it in this
+# one.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "autharie-dataplane.fullname" . }}-operator-secrets
+  labels:
+    {{- include "autharie-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator-secrets
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "autharie-dataplane.fullname" . }}-operator-secrets
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "autharie-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator-secrets
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "autharie-dataplane.fullname" . }}-operator-secrets
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "autharie-dataplane.fullname" . }}-operator
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -242,7 +293,8 @@ subjects:
     namespace: {{ .Release.Namespace }}
 {{- if .Values.sharedDatabase.enabled }}
 ---
-# The ClusterRole above already reads Secrets everywhere; this states what the
+# The operator reads Secrets here through the `-operator-secrets` binding, or
+# through the ClusterRole above while it still reads them everywhere; this states what the
 # shared database needs on its own, so narrowing that rule later cannot cut the
 # operator off from the one Secret that holds the superuser credentials. They
 # are created by CloudNativePG as `<cluster>-superuser`, and stay in this

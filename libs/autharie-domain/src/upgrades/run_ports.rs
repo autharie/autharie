@@ -1,5 +1,7 @@
 use std::future::Future;
 
+use chrono::{DateTime, Utc};
+
 use crate::{
     CoreError,
     deployments::DeploymentId,
@@ -32,5 +34,12 @@ pub trait UpgradeRunRepository: Send + Sync {
     fn list_for_deployment(
         &self,
         deployment_id: DeploymentId,
+    ) -> impl Future<Output = Result<Vec<UpgradeRun>, CoreError>> + Send;
+
+    /// Runs still open whose deployment has been `upgrading` without a
+    /// change since before `before`.
+    fn list_overdue(
+        &self,
+        before: DateTime<Utc>,
     ) -> impl Future<Output = Result<Vec<UpgradeRun>, CoreError>> + Send;
 }

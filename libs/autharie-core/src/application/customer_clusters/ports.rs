@@ -38,6 +38,11 @@ pub trait CustomerClusterQueue: Send + Sync {
         reason: &str,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
+    fn fail_silent(
+        &self,
+        silent_for: Duration,
+    ) -> impl Future<Output = Result<Vec<DataPlaneId>, CoreError>> + Send;
+
     fn teardown_candidates(
         &self,
         limit: u32,

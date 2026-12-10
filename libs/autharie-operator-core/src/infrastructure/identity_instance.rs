@@ -2824,16 +2824,47 @@ async fn clear_rolling_update(
 }
 
 /// On the shared cluster a tenant's role may hold `ROLE_CONNECTION_LIMIT`
-/// connections, and FerrisKey keeps 5 open from start. A rolling update runs
-/// the new pod beside the old one, which already holds most of them, so the new
-/// one times out on its pool and the rollout never completes. A Free instance
-/// has one replica either way, so it is replaced instead.
+/// connections, and one FerrisKey may take all of them but `JOB_CONNECTIONS`.
+/// A rolling update runs the new pod beside the old one, which may already
+/// hold most of them, so the new one times out on its pool and the rollout
+/// never completes. A Free instance has one replica either way, so it is
+/// replaced instead.
 fn replace_rather_than_roll(api: &mut Deployment) {
     if let Some(spec) = api.spec.as_mut() {
         spec.strategy = Some(DeploymentStrategy {
             type_: Some("Recreate".to_string()),
             rolling_update: None,
         });
+    }
+}
+
+const DATABASE_MAX_CONNECTIONS_ENV: &str = "DATABASE_MAX_CONNECTIONS";
+const DATABASE_MIN_CONNECTIONS_ENV: &str = "DATABASE_MIN_CONNECTIONS";
+
+/// The dump and migration Jobs connect with the tenant's own role, so they
+/// count against the same `ROLE_CONNECTION_LIMIT` as FerrisKey. Left to its
+/// default pool FerrisKey reaches that limit by itself, and a Job that starts
+/// then is refused. A FerrisKey too old to read these settings ignores them.
+fn leave_connections_to_the_jobs(api: &mut Deployment) {
+    let containers = api
+        .spec
+        .iter_mut()
+        .filter_map(|spec| spec.template.spec.as_mut())
+        .flat_map(|pod| pod.containers.iter_mut());
+
+    for container in containers {
+        container.env.get_or_insert_with(Vec::new).extend([
+            EnvVar {
+                name: DATABASE_MAX_CONNECTIONS_ENV.to_string(),
+                value: Some(shared_database::API_POOL_MAX_CONNECTIONS.to_string()),
+                ..Default::default()
+            },
+            EnvVar {
+                name: DATABASE_MIN_CONNECTIONS_ENV.to_string(),
+                value: Some(shared_database::API_POOL_MIN_CONNECTIONS.to_string()),
+                ..Default::default()
+            },
+        ]);
     }
 }
 
@@ -3846,6 +3877,7 @@ fn build_ferriskey_runtime(
         let database = SharedDatabaseName::for_instance_name(&name)?;
         use_database_name(&mut api, database.as_str());
         replace_rather_than_roll(&mut api);
+        leave_connections_to_the_jobs(&mut api);
     }
     let api_service = build_ferriskey_service(
         &api_name,
@@ -5667,6 +5699,46 @@ mod tests {
                 .and_then(|strategy| strategy.type_)
                 .as_deref(),
             Some("Recreate")
+        );
+    }
+
+    /// The dump of a free deployment was refused its one connection, three
+    /// tries in a row, because FerrisKey held every connection of the role.
+    #[test]
+    fn a_shared_instance_leaves_connections_of_its_role_to_the_jobs() {
+        let instance = stopped(IdentityProvider::Ferriskey);
+        let mut api = build_ferriskey_runtime(&instance, "default", None, None, None, None)
+            .unwrap()
+            .api;
+        let container = |api: &Deployment| {
+            api.spec
+                .as_ref()
+                .unwrap()
+                .template
+                .spec
+                .as_ref()
+                .unwrap()
+                .containers[0]
+                .clone()
+        };
+        assert!(env_value(&container(&api), "DATABASE_MAX_CONNECTIONS").is_none());
+
+        leave_connections_to_the_jobs(&mut api);
+
+        let pool = |name: &str| -> u32 {
+            env_value(&container(&api), name)
+                .and_then(|var| var.value.as_deref())
+                .unwrap_or_else(|| panic!("no {name}"))
+                .parse()
+                .unwrap()
+        };
+        let max = pool("DATABASE_MAX_CONNECTIONS");
+        let min = pool("DATABASE_MIN_CONNECTIONS");
+        assert!((1..=max).contains(&min), "min {min}, max {max}");
+        assert!(
+            max + shared_database::FERRISKEY_ASYNC_COMMIT_CONNECTIONS
+                + shared_database::JOB_CONNECTIONS
+                <= shared_database::ROLE_CONNECTION_LIMIT
         );
     }
 

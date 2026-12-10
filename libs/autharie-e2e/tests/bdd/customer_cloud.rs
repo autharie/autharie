@@ -1054,7 +1054,8 @@ fn one_failed(world: &mut CustomerCloudWorld) {
         Some(&ProvisionReport {
             provisioned: 0,
             failed: 1,
-            deferred: 0
+            deferred: 0,
+            silent: 0
         })
     );
 }

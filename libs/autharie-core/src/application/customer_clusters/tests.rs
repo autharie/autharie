@@ -107,6 +107,9 @@ struct QueueState {
     confirmations_refused: u32,
     complete_applies: bool,
     leases: Vec<Duration>,
+    silent: Vec<DataPlaneId>,
+    silent_refused: bool,
+    deadlines: Vec<Duration>,
 }
 
 #[derive(Clone)]
@@ -132,6 +135,20 @@ impl FakeQueue {
     fn with_plane(self, plane: DataPlane) -> Self {
         self.state.lock().expect("lock").planes.push(plane);
         self
+    }
+
+    fn with_silent_plane(self, id: DataPlaneId) -> Self {
+        self.state.lock().expect("lock").silent.push(id);
+        self
+    }
+
+    fn failing_the_silent_sweep(self) -> Self {
+        self.state.lock().expect("lock").silent_refused = true;
+        self
+    }
+
+    fn deadlines(&self) -> Vec<Duration> {
+        self.state.lock().expect("lock").deadlines.clone()
     }
 
     fn with_deleting_deployment(self, id: DataPlaneId) -> Self {
@@ -175,6 +192,15 @@ impl CustomerClusterQueue for FakeQueue {
         let mut state = self.state.lock().expect("lock");
         state.leases.push(lease);
         Ok(std::mem::take(&mut state.claims))
+    }
+
+    async fn fail_silent(&self, silent_for: Duration) -> Result<Vec<DataPlaneId>, CoreError> {
+        let mut state = self.state.lock().expect("lock");
+        state.deadlines.push(silent_for);
+        if state.silent_refused {
+            return Err(CoreError::InternalError("database down".to_string()));
+        }
+        Ok(std::mem::take(&mut state.silent))
     }
 
     async fn complete(&self, data_plane: &DataPlane) -> Result<bool, CoreError> {
@@ -359,6 +385,7 @@ fn settings() -> WorkerSettings {
     WorkerSettings {
         claim_lease: Duration::from_secs(900),
         batch: 4,
+        heartbeat_deadline: Duration::from_secs(1800),
     }
 }
 
@@ -387,7 +414,8 @@ async fn a_provisioned_cluster_gets_its_binding_and_capacity_and_stays_provision
         ProvisionReport {
             provisioned: 1,
             failed: 0,
-            deferred: 0
+            deferred: 0,
+            silent: 0
         }
     );
     let completed = queue.completed();
@@ -798,4 +826,47 @@ async fn the_worker_logs_what_happened_and_never_a_secret() {
     assert!(logs.contains("the provider rejected the credential"));
     assert!(logs.contains("tearing a customer cluster down failed"));
     assert!(!logs.contains(SECRET));
+}
+
+#[tokio::test]
+async fn a_pass_fails_the_silent_planes_and_counts_them() {
+    let journal = journal();
+    let silent = DataPlaneId(Uuid::new_v4());
+    let queue = FakeQueue::new().with_silent_plane(silent);
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.provision_pending().await.expect("a pass");
+
+    assert_eq!(
+        report,
+        ProvisionReport {
+            silent: 1,
+            ..ProvisionReport::default()
+        }
+    );
+    assert_eq!(queue.deadlines(), vec![Duration::from_secs(1800)]);
+}
+
+#[tokio::test]
+async fn a_failing_silent_sweep_does_not_stop_the_claim() {
+    let journal = journal();
+    let queue = FakeQueue::new()
+        .failing_the_silent_sweep()
+        .with_claim(claimed(customer_plane()));
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.provision_pending().await.expect("a pass");
+
+    assert_eq!(
+        report,
+        ProvisionReport {
+            provisioned: 1,
+            ..ProvisionReport::default()
+        }
+    );
+    assert_eq!(queue.completed().len(), 1);
 }

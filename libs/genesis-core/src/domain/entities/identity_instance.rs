@@ -459,6 +459,7 @@ pub struct DesiredUpgrade {
     /// this rather than on the upgrade's own name.
     pub instance_name: String,
     pub target_version: String,
+    pub run_id: Option<uuid::Uuid>,
 }
 
 impl DesiredUpgrade {
@@ -475,7 +476,12 @@ impl DesiredUpgrade {
             namespace,
             instance_name: instance.name,
             target_version: target_version.into(),
+            run_id: None,
         }
+    }
+
+    pub fn with_run_id(self, run_id: Option<uuid::Uuid>) -> Self {
+        Self { run_id, ..self }
     }
 
     pub fn reference(&self) -> UpgradeRef {
@@ -496,4 +502,32 @@ pub struct UpgradeRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InFlightUpgrade {
     pub target_version: String,
+    pub conclusion: Option<UpgradeConclusion>,
+    pub reason: Option<String>,
+    pub run_id: Option<uuid::Uuid>,
+}
+
+impl InFlightUpgrade {
+    pub fn unconcluded(target_version: impl Into<String>) -> Self {
+        Self {
+            target_version: target_version.into(),
+            conclusion: None,
+            reason: None,
+            run_id: None,
+        }
+    }
+
+    pub fn concluded_as(self, conclusion: UpgradeConclusion) -> Self {
+        Self {
+            conclusion: Some(conclusion),
+            ..self
+        }
+    }
+}
+
+/// How the operator ended an upgrade it will not touch again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeConclusion {
+    RolledBack,
+    Failed,
 }

@@ -18,15 +18,42 @@ use autharie_domain::{
         ports::{AcceptedUpgrade, UpgradeProgress, UpgradeService},
         run::{InFlightUpgrade, UpgradeRun, UpgradeRunId, UpgradeTrigger},
         run_ports::UpgradeRunRepository,
-        service::{ConfigurationChange, UpgradeServiceImpl},
+        service::{ConfigurationChange, UpgradeServiceImpl, upgrade_step_payload},
     },
     user::ports::UserRepository,
 };
 use autharie_macros::transactional;
 use autharie_postgres::organisation::PostgresOrganisationRepository;
-use serde_json::json;
 
 use crate::{AutharieService, infrastructure::role::permissions_in, policy::AuthariePolicy};
+
+impl AutharieService {
+    #[transactional(deployment, release, upgrade_run)]
+    async fn overdue_upgrade_runs(&self) -> Result<Vec<UpgradeRun>, CoreError> {
+        UpgradeServiceImpl::new(
+            deployment_repository,
+            release_repository,
+            upgrade_run_repository,
+            PostgresOrganisationRepository::new(&tx),
+            AuthariePolicy::new(permissions_in(&tx)),
+        )
+        .overdue_runs(chrono::Utc::now())
+        .await
+    }
+
+    #[transactional(deployment, release, upgrade_run)]
+    async fn fail_overdue_upgrade(&self, run_id: UpgradeRunId) -> Result<bool, CoreError> {
+        UpgradeServiceImpl::new(
+            deployment_repository,
+            release_repository,
+            upgrade_run_repository,
+            PostgresOrganisationRepository::new(&tx),
+            AuthariePolicy::new(permissions_in(&tx)),
+        )
+        .fail_overdue_run(run_id, chrono::Utc::now())
+        .await
+    }
+}
 
 impl UpgradeService for AutharieService {
     #[transactional(deployment, release, upgrade_run)]
@@ -44,6 +71,20 @@ impl UpgradeService for AutharieService {
         )
         .upgrade_in_flight(organisation_id, deployment_id)
         .await
+    }
+
+    async fn fail_overdue_upgrades(&self) -> Result<usize, CoreError> {
+        let mut failed = 0;
+        for run in self.overdue_upgrade_runs().await? {
+            match self.fail_overdue_upgrade(run.id).await {
+                Ok(true) => failed += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(%err, run = %run.id.0, "failed to fail an overdue upgrade")
+                }
+            }
+        }
+        Ok(failed)
     }
 
     #[transactional(deployment, release, upgrade_run)]
@@ -139,14 +180,14 @@ impl UpgradeService for AutharieService {
         // The run is the history the deployment row cannot keep: its status
         // and version hold one attempt at a time, so the moment a second
         // upgrade starts the first stops being visible anywhere else.
-        upgrade_run_repository
-            .insert(UpgradeRun::start(
-                UpgradeRunId(uuid::Uuid::new_v4()),
-                &accepted,
-                UpgradeTrigger::Manual { by: asked_by.id },
-                chrono::Utc::now(),
-            ))
-            .await?;
+        let run = UpgradeRun::start(
+            UpgradeRunId(uuid::Uuid::new_v4()),
+            &accepted,
+            UpgradeTrigger::Manual { by: asked_by.id },
+            chrono::Utc::now(),
+        );
+        let run_id = run.id;
+        upgrade_run_repository.insert(run).await?;
 
         // Recorded in the same transaction as the status change, for the
         // reason the create and delete paths record one: an action that
@@ -162,24 +203,7 @@ impl UpgradeService for AutharieService {
                     id: accepted.deployment.id.0,
                 },
                 ActionPayload {
-                    data: json!({
-                        "deployment_id": accepted.deployment.id.0,
-                        "dataplane_id": accepted.deployment.dataplane_id.0,
-                        "organisation_id": accepted.deployment.organisation_id.0,
-                        "name": accepted.deployment.name.0.clone(),
-                        "kind": accepted.deployment.kind.to_string(),
-                        "namespace": accepted.deployment.namespace.clone(),
-                        // Both ends travel. The data plane needs the target to
-                        // apply, and the current version so a report about an
-                        // upgrade that already happened can be told apart from
-                        // one about the upgrade being asked for now.
-                        "from_version": accepted.deployment.version.to_string(),
-                        // The first step, not the target. A deployment several
-                        // releases behind passes through the ones in between,
-                        // and handing the data plane the far end would skip
-                        // every migration on the way.
-                        "to_version": accepted.first_step().to_string(),
-                    }),
+                    data: upgrade_step_payload(run_id, &accepted.deployment, accepted.first_step()),
                 },
                 ActionVersion(1),
                 ActionSource::System,
