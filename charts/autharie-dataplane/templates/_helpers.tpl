@@ -68,4 +68,7 @@ does nothing -- which looks like a bug in Herald rather than a missing value.
 {{- if and $bundledIggy (eq (toString .Values.iggy.auth.password) "autharie") -}}
 {{- fail "iggy.auth.password is `autharie`, the default this chart used to ship: set another one. On a data plane already installed with it, the broker keeps the old password on its volume until that volume is emptied" -}}
 {{- end -}}
+{{- if and .Values.operator.enabled (not .Values.operator.clusterWideSecrets) (not .Values.genesis.enabled) -}}
+{{- fail "operator.clusterWideSecrets is false and genesis.enabled is false: nothing would grant the operator its Secrets, since Genesis is what binds it in each tenant namespace" -}}
+{{- end -}}
 {{- end }}

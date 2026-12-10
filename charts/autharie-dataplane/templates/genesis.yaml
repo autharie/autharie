@@ -42,6 +42,16 @@ spec:
             - name: TENANT_INGRESS_NAMESPACES
               value: {{ prepend .Values.tenantIsolation.allowedNamespaces .Release.Namespace | join "," | quote }}
             {{- end }}
+            {{- if .Values.operator.enabled }}
+            # Where the operator's access to Secrets is bound: one RoleBinding
+            # per tenant namespace, to this ClusterRole.
+            - name: OPERATOR_SECRETS_ROLE
+              value: {{ include "autharie-dataplane.fullname" . }}-operator-secrets
+            - name: OPERATOR_SERVICE_ACCOUNT
+              value: {{ include "autharie-dataplane.fullname" . }}-operator
+            - name: OPERATOR_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            {{- end }}
             {{- with .Values.genesis.tenantZone }}
             # The zone pooled tenants are served under. Unset, every realm
             # action is refused rather than trusting the hostname a payload
