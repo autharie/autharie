@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT\n                    s.deployment_id,\n                    s.organisation_id,\n                    COALESCE(o.name, '') AS \"organisation_name!\",\n                    s.tier_code,\n                    t.name AS tier_name,\n                    s.monthly_price_minor,\n                    s.starts_at,\n                    s.ends_at\n                FROM billing_subscriptions s\n                JOIN billing_tiers t ON t.code = s.tier_code\n                LEFT JOIN organisations o ON o.id = s.organisation_id AND o.deleted_at IS NULL\n                WHERE s.monthly_price_minor > 0\n                  AND s.deployment_id IN (\n                    SELECT w.deployment_id\n                    FROM billing_subscriptions w\n                    WHERE w.monthly_price_minor > 0\n                      AND ((w.starts_at > $1 AND w.starts_at <= $2)\n                        OR (w.ends_at > $1 AND w.ends_at <= $2))\n                  )\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "deployment_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "organisation_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "organisation_name!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "tier_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "tier_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "monthly_price_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "starts_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "ends_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "980a0793f222bd2c119856bbfd982c8009b9c7f87e5306aacc8ff47435310150"
+}

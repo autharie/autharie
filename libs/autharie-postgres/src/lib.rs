@@ -15,6 +15,9 @@ pub mod agents;
 pub mod announcements;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod api_tokens;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod audit;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -35,6 +38,18 @@ pub mod deployments;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod dataplane;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub mod auth_pages;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub mod custom_domains;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub mod exit_surveys;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub mod revenue;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod features;
@@ -62,6 +77,9 @@ pub mod signals;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod smtp;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub mod support;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod quotas;
@@ -108,7 +126,9 @@ pub mod registry {
         pub struct Action;
         pub struct Agent;
         pub struct Announcement;
+        pub struct ApiToken;
         pub struct Audit;
+        pub struct AuthPage;
         pub struct Backup;
         pub struct BackupSchedule;
         pub struct BillingAccount;
@@ -116,7 +136,9 @@ pub mod registry {
         pub struct CloudCredential;
         pub struct ClusterClaims;
         pub struct ClusterInventory;
+        pub struct CustomDomain;
         pub struct DataPlane;
+        pub struct ExitSurvey;
         pub struct FeatureFlag;
         pub struct FleetAudit;
         pub struct Deployment;
@@ -124,9 +146,11 @@ pub mod registry {
         pub struct Metrics;
         pub struct OfferOverride;
         pub struct Release;
+        pub struct Revenue;
         pub struct Signal;
         pub struct Smtp;
         pub struct Statement;
+        pub struct Support;
         pub struct Subscription;
         pub struct Theme;
         pub struct Tier;
@@ -183,10 +207,15 @@ mod registry_completeness {
         assert_registered::<domain::Action>();
         assert_registered::<domain::Agent>();
         assert_registered::<domain::Announcement>();
+        assert_registered::<domain::ApiToken>();
         assert_registered::<domain::Audit>();
         assert_registered::<domain::Backup>();
         assert_registered::<domain::BackupSchedule>();
+        assert_registered::<domain::AuthPage>();
+        assert_registered::<domain::CustomDomain>();
         assert_registered::<domain::DataPlane>();
+        assert_registered::<domain::ExitSurvey>();
+        assert_registered::<domain::Revenue>();
         assert_registered::<domain::FeatureFlag>();
         assert_registered::<domain::FleetAudit>();
         assert_registered::<domain::Deployment>();
@@ -198,6 +227,7 @@ mod registry_completeness {
         assert_registered::<domain::Release>();
         assert_registered::<domain::Signal>();
         assert_registered::<domain::Smtp>();
+        assert_registered::<domain::Support>();
         assert_registered::<domain::Theme>();
         assert_registered::<domain::UpgradeRun>();
         assert_registered::<domain::Role>();

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use serde::Serialize;
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApplicationSummary {
@@ -261,6 +262,170 @@ pub struct SessionsRevoked {
     pub revoked: u32,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct RoleSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub permissions: Vec<String>,
+    pub require_mfa: bool,
+    pub created_at: String,
+}
+
+impl fmt::Debug for RoleSummary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RoleSummary")
+            .field("id", &self.id)
+            .field("name", &"<redacted>")
+            .field("description", &"<redacted>")
+            .field("permissions", &"<redacted>")
+            .field("require_mfa", &self.require_mfa)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleDetail {
+    #[serde(flatten)]
+    pub summary: RoleSummary,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RolePage {
+    pub items: Vec<RoleSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleRef {
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationSummary {
+    pub id: String,
+    pub name: String,
+    pub alias: String,
+    pub description: String,
+    pub domain: String,
+    pub enabled: bool,
+    pub redirect_url: String,
+    pub created_at: String,
+}
+
+impl fmt::Debug for OrganisationSummary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OrganisationSummary")
+            .field("id", &self.id)
+            .field("name", &"<redacted>")
+            .field("alias", &"<redacted>")
+            .field("description", &"<redacted>")
+            .field("domain", &"<redacted>")
+            .field("enabled", &self.enabled)
+            .field("redirect_url", &"<redacted>")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationDetail {
+    #[serde(flatten)]
+    pub summary: OrganisationSummary,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationPage {
+    pub items: Vec<OrganisationSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrganisationRef {
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateSummary {
+    pub id: String,
+    pub name: String,
+    pub email_type: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl fmt::Debug for TemplateSummary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TemplateSummary")
+            .field("id", &self.id)
+            .field("name", &"<redacted>")
+            .field("email_type", &self.email_type)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateDetail {
+    #[serde(flatten)]
+    pub summary: TemplateSummary,
+    pub mjml: String,
+    pub structure: Value,
+}
+
+impl fmt::Debug for TemplateDetail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TemplateDetail")
+            .field("summary", &self.summary)
+            .field("mjml", &"<redacted>")
+            .field("structure", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplatePage {
+    pub items: Vec<TemplateSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Variables {
+    pub variables: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Exported {
+    pub format: String,
+    pub content: String,
+}
+
+impl fmt::Debug for Exported {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Exported")
+            .field("format", &self.format)
+            .field("content", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateRef {
+    pub id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum IamResult {
@@ -278,6 +443,17 @@ pub enum IamResult {
     ApplicationCreated(ApplicationCreated),
     ApplicationRef(ApplicationRef),
     SecretRevealed(SecretRevealed),
+    Roles(RolePage),
+    Role(Box<RoleDetail>),
+    RoleRef(RoleRef),
+    Organisations(OrganisationPage),
+    Organisation(Box<OrganisationDetail>),
+    OrganisationRef(OrganisationRef),
+    Templates(TemplatePage),
+    Template(Box<TemplateDetail>),
+    Variables(Variables),
+    Exported(Exported),
+    TemplateRef(TemplateRef),
 }
 
 impl IamResult {
@@ -701,6 +877,215 @@ mod tests {
         for result in [page, one] {
             let text = String::from_utf8(result.to_json().unwrap()).unwrap();
             assert!(!text.contains("secret"), "{text}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_4_a_role_summary_and_detail_carry_exactly_the_contract_fields() {
+        let summary = RoleSummary {
+            id: "r1".to_string(),
+            name: "Auditor".to_string(),
+            description: String::new(),
+            permissions: vec!["audit:read".to_string()],
+            require_mfa: true,
+            created_at: "2026-10-23T10:00:00Z".to_string(),
+        };
+        let detail = RoleDetail {
+            summary: summary.clone(),
+            updated_at: "2026-10-24T10:00:00Z".to_string(),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            json!({
+                "id": "r1", "name": "Auditor", "description": "",
+                "permissions": ["audit:read"], "require_mfa": true,
+                "created_at": "2026-10-23T10:00:00Z"
+            })
+        );
+        assert_eq!(
+            keys(&serde_json::to_value(&detail).unwrap()),
+            [
+                "created_at",
+                "description",
+                "id",
+                "name",
+                "permissions",
+                "require_mfa",
+                "updated_at"
+            ]
+        );
+        assert!(!format!("{detail:?}").contains("Auditor"));
+        assert!(!format!("{detail:?}").contains("audit:read"));
+    }
+
+    #[test]
+    fn spec_iam_roles_4_a_page_and_a_reference_are_sealed_in_their_shapes() {
+        let page = IamResult::Roles(RolePage {
+            items: Vec::new(),
+            next_page: Some(2),
+        });
+        let last = IamResult::Roles(RolePage {
+            items: Vec::new(),
+            next_page: None,
+        });
+        let reference = IamResult::RoleRef(RoleRef {
+            id: "r1".to_string(),
+        });
+
+        let json = |result: &IamResult| {
+            serde_json::from_slice::<Value>(&result.to_json().unwrap()).unwrap()
+        };
+        assert_eq!(json(&page), json!({ "items": [], "next_page": 2 }));
+        assert_eq!(json(&last), json!({ "items": [] }));
+        assert_eq!(json(&reference), json!({ "id": "r1" }));
+    }
+
+    #[test]
+    fn spec_iam_organisations_4_a_summary_and_detail_carry_exactly_the_contract_fields() {
+        let summary = OrganisationSummary {
+            id: "o1".to_string(),
+            name: "Acme".to_string(),
+            alias: "acme".to_string(),
+            description: String::new(),
+            domain: "acme.com".to_string(),
+            enabled: true,
+            redirect_url: String::new(),
+            created_at: "2026-10-23T10:00:00Z".to_string(),
+        };
+        let detail = OrganisationDetail {
+            summary: summary.clone(),
+            updated_at: "2026-10-24T10:00:00Z".to_string(),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            json!({
+                "id": "o1", "name": "Acme", "alias": "acme", "description": "",
+                "domain": "acme.com", "enabled": true, "redirect_url": "",
+                "created_at": "2026-10-23T10:00:00Z"
+            })
+        );
+        assert_eq!(
+            keys(&serde_json::to_value(&detail).unwrap()),
+            [
+                "alias",
+                "created_at",
+                "description",
+                "domain",
+                "enabled",
+                "id",
+                "name",
+                "redirect_url",
+                "updated_at"
+            ]
+        );
+        for hidden in ["Acme", "acme"] {
+            assert!(!format!("{detail:?}").contains(hidden));
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_4_a_page_and_a_reference_are_sealed_in_their_shapes() {
+        let page = IamResult::Organisations(OrganisationPage {
+            items: Vec::new(),
+            next_page: Some(2),
+        });
+        let last = IamResult::Organisations(OrganisationPage {
+            items: Vec::new(),
+            next_page: None,
+        });
+        let reference = IamResult::OrganisationRef(OrganisationRef {
+            id: "o1".to_string(),
+        });
+
+        let json = |result: &IamResult| {
+            serde_json::from_slice::<Value>(&result.to_json().unwrap()).unwrap()
+        };
+        assert_eq!(json(&page), json!({ "items": [], "next_page": 2 }));
+        assert_eq!(json(&last), json!({ "items": [] }));
+        assert_eq!(json(&reference), json!({ "id": "o1" }));
+    }
+
+    fn template_summary() -> TemplateSummary {
+        TemplateSummary {
+            id: "t1".to_string(),
+            name: "secretname".to_string(),
+            email_type: "magic_link".to_string(),
+            created_at: "2026-10-23T10:00:00Z".to_string(),
+            updated_at: "2026-10-24T10:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn spec_iam_email_templates_4_the_template_results_carry_exactly_the_contract_shapes() {
+        let summary = template_summary();
+        let detail = IamResult::Template(Box::new(TemplateDetail {
+            summary: summary.clone(),
+            mjml: "<mjml/>".to_string(),
+            structure: json!({ "children": [] }),
+        }));
+        let page = IamResult::Templates(TemplatePage {
+            items: vec![summary],
+            next_page: Some(2),
+        });
+
+        assert_eq!(
+            sealed(&detail),
+            json!({
+                "id": "t1", "name": "secretname", "email_type": "magic_link",
+                "created_at": "2026-10-23T10:00:00Z", "updated_at": "2026-10-24T10:00:00Z",
+                "mjml": "<mjml/>", "structure": { "children": [] }
+            })
+        );
+        assert_eq!(
+            sealed(&page)["items"][0],
+            json!({
+                "id": "t1", "name": "secretname", "email_type": "magic_link",
+                "created_at": "2026-10-23T10:00:00Z", "updated_at": "2026-10-24T10:00:00Z"
+            })
+        );
+        assert_eq!(sealed(&page)["next_page"], 2);
+        assert_eq!(
+            sealed(&IamResult::Variables(Variables {
+                variables: vec!["user.email".to_string()]
+            })),
+            json!({ "variables": ["user.email"] })
+        );
+        assert_eq!(
+            sealed(&IamResult::Exported(Exported {
+                format: "mjml".to_string(),
+                content: "<mjml/>".to_string()
+            })),
+            json!({ "format": "mjml", "content": "<mjml/>" })
+        );
+        assert_eq!(
+            sealed(&IamResult::TemplateRef(TemplateRef {
+                id: "t1".to_string()
+            })),
+            json!({ "id": "t1" })
+        );
+    }
+
+    #[test]
+    fn spec_iam_email_templates_4_a_template_result_never_prints_its_content() {
+        let detail = IamResult::Template(Box::new(TemplateDetail {
+            summary: template_summary(),
+            mjml: "secretmjml".to_string(),
+            structure: json!({ "k": "secretstructure" }),
+        }));
+        let page = IamResult::Templates(TemplatePage {
+            items: vec![template_summary()],
+            next_page: None,
+        });
+        let exported = IamResult::Exported(Exported {
+            format: "json".to_string(),
+            content: "secretcontent".to_string(),
+        });
+
+        for result in [detail, page, exported] {
+            let shown = format!("{result:?} {:#?}", result.clone());
+            assert!(!shown.contains("secret"), "{shown}");
         }
     }
 }

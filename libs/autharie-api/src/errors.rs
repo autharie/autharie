@@ -1,7 +1,9 @@
 use autharie_core::{
-    CoreError, agents::AgentError, announcements::AnnouncementError, backups::keys::KeyError,
-    billing::BillingError, dataplane::credential::CredentialError, iam::IamError, smtp::SmtpError,
-    themes::ThemeError, webhooks::WebhookError,
+    CoreError, agents::AgentError, announcements::AnnouncementError, api_tokens::ApiTokenError,
+    auth_pages::AuthPageError, backups::keys::KeyError, billing::BillingError,
+    custom_domains::CustomDomainError, dataplane::credential::CredentialError,
+    exit_surveys::ExitSurveyError, iam::IamError, revenue::RevenueError, smtp::SmtpError,
+    support::SupportError, themes::ThemeError, webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -15,9 +17,6 @@ pub enum ApiError {
 
     #[error("bad request: {reason}")]
     BadRequest { reason: String },
-
-    #[error("unknown error: {reason}")]
-    Unknown { reason: String },
 
     #[error("internal server error: {reason}")]
     InternalServerError { reason: String },
@@ -89,15 +88,6 @@ impl IntoResponse for ApiError {
                     "E_INTERNAL_SERVER_ERROR",
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("internal server error: {reason}"),
-                )),
-            )
-                .into_response(),
-            ApiError::Unknown { reason } => (
-                StatusCode::BAD_REQUEST,
-                Json(ApiErrorResponse::new(
-                    "E_UNKNOWN",
-                    StatusCode::BAD_REQUEST,
-                    format!("unknown error: {reason}"),
                 )),
             )
                 .into_response(),
@@ -243,8 +233,8 @@ impl From<CoreError> for ApiError {
             CoreError::PermissionDenied { reason } => ApiError::Forbidden { reason },
 
             // Placement failures are the caller's business, and each carries a
-            // message written to be read. They used to fall through to the
-            // catch-all below and come back as "an unexpected error occurred" --
+            // message written to be read. They used to fall through to a
+            // catch-all and come back as "an unexpected error occurred" --
             // so asking for a region nothing serves, or for a dedicated
             // deployment this installation cannot provision, looked exactly like
             // a bug in the control plane.
@@ -378,7 +368,7 @@ impl From<CoreError> for ApiError {
             },
             // The cap is the server's answer to a request that was
             // understood, so it says so plainly rather than falling through
-            // to the catch-all.
+            // to a catch-all.
             CoreError::InvalidLogWindow { .. } | CoreError::InvalidLogSearchWindow { .. } => {
                 ApiError::BadRequest {
                     reason: value.to_string(),
@@ -560,6 +550,47 @@ impl From<CoreError> for ApiError {
             ) => ApiError::Conflict {
                 reason: value.to_string(),
             },
+            CoreError::Revenue(RevenueError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::ApiToken(ApiTokenError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::ApiToken(ApiTokenError::NameTaken { .. } | ApiTokenError::TokenLimit) => {
+                ApiError::Conflict {
+                    reason: value.to_string(),
+                }
+            }
+            CoreError::ApiToken(ApiTokenError::NotFound { .. }) => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::AuthPage(AuthPageError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::AuthPage(AuthPageError::VersionConflict) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+            CoreError::CustomDomain(CustomDomainError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::CustomDomain(CustomDomainError::NotFound { .. }) => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::CustomDomain(
+                CustomDomainError::NameTaken { .. }
+                | CustomDomainError::DomainLimit
+                | CustomDomainError::NoZone,
+            ) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+            CoreError::CustomDomain(CustomDomainError::TooSoon { .. }) => {
+                ApiError::TooManyRequests {
+                    reason: value.to_string(),
+                }
+            }
             CoreError::Announcement(AnnouncementError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
@@ -585,6 +616,19 @@ impl From<CoreError> for ApiError {
             }
             CoreError::Announcement(
                 AnnouncementError::AlreadyPublished { .. } | AnnouncementError::NotPublished { .. },
+            ) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+            CoreError::Support(SupportError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::Support(SupportError::NotFound { .. }) => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::Support(
+                SupportError::TicketClosed { .. }
+                | SupportError::AlreadyDone { .. }
+                | SupportError::NotDone { .. },
             ) => ApiError::Conflict {
                 reason: value.to_string(),
             },
@@ -625,23 +669,60 @@ impl From<CoreError> for ApiError {
                     reason: "no key manager is available to protect this secret".to_string(),
                 }
             }
-            // Everything else stays deliberately opaque to the caller: a
-            // database error or an internal invariant is not something they
-            // can act on, and its message may name things they should not see.
-            //
-            // Logged on the way past, because opaque to the caller is not the
-            // same as lost. Without this line the only evidence of a bug is a
-            // 400 saying nothing, and finding out which error it was means
-            // adding this line and deploying again -- which is exactly how
-            // this one came to be written.
-            other => {
-                tracing::error!(error = %other, "a request failed with no answer for the caller");
-
-                ApiError::Unknown {
-                    reason: "an unexpected error occurred".to_string(),
-                }
-            }
+            CoreError::InvalidOrganisationName { .. }
+            | CoreError::InvalidOrganisationSlug { .. }
+            | CoreError::InvalidOrganisationStatus { .. }
+            | CoreError::InvalidPlan { .. }
+            | CoreError::InvalidOffer { .. }
+            | CoreError::InvalidEnvironment { .. }
+            | CoreError::InvalidRetention { .. }
+            | CoreError::InvalidArchiveReport { .. }
+            | CoreError::InvalidDeploymentResources { .. }
+            | CoreError::InvalidDataPlaneCapacity => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::InvalidIdentity => ApiError::Forbidden {
+                reason: value.to_string(),
+            },
+            CoreError::OrganisationNotFoundBySlug { .. }
+            | CoreError::DataPlaneNotFound { .. }
+            | CoreError::UpgradeRunNotFound { .. } => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::OrganisationSlugAlreadyExists { .. }
+            | CoreError::UserOrganisationLimitReached { .. }
+            | CoreError::ReleaseNotOffered { .. }
+            | CoreError::UpgradeRunAlreadyConcluded { .. }
+            | CoreError::NoBackupToVerify { .. } => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+            CoreError::DatabaseError { .. }
+            | CoreError::InternalError(_)
+            | CoreError::ObjectStore(_)
+            | CoreError::Billing(
+                BillingError::InvalidAvailability { .. }
+                | BillingError::InvalidBillingUnit { .. }
+                | BillingError::InvalidPaymentMethodStatus { .. }
+                | BillingError::InvalidStatementStatus { .. }
+                | BillingError::InvalidProviderReference { .. },
+            )
+            | CoreError::Key(
+                KeyError::KeyUnavailable { .. }
+                | KeyError::Refused { .. }
+                | KeyError::Malformed { .. }
+                | KeyError::InvalidKeyName { .. },
+            ) => internal(&value),
         }
+    }
+}
+
+const INTERNAL_REASON: &str = "an unexpected error occurred";
+
+fn internal(error: &CoreError) -> ApiError {
+    tracing::error!(%error, "a request failed on an internal error");
+
+    ApiError::InternalServerError {
+        reason: INTERNAL_REASON.to_string(),
     }
 }
 
@@ -833,6 +914,17 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_exit_survey_field_is_a_bad_request_that_names_it() {
+        let error = ApiError::from(CoreError::ExitSurvey(ExitSurveyError::Invalid {
+            field: "score",
+            reason: "must be between 1 and 5".to_string(),
+        }));
+
+        assert!(error.to_string().contains("score"));
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
     fn an_internal_error_does_not_leak_its_message() {
         let error = ApiError::from(CoreError::DatabaseError {
             message: "relation \"deployments\" does not exist".to_string(),
@@ -971,10 +1063,51 @@ mod tests {
         let err = CoreError::DatabaseError {
             message: "db".to_string(),
         };
-        assert!(matches!(ApiError::from(err), ApiError::Unknown { .. }));
+        assert!(matches!(
+            ApiError::from(err),
+            ApiError::InternalServerError { .. }
+        ));
     }
 
-    /// The catch-all below turns anything unmapped into "an unexpected error
+    #[test]
+    fn a_database_or_internal_failure_is_a_500_that_says_nothing_of_itself() {
+        for error in [
+            CoreError::DatabaseError {
+                message: "relation \"users\" does not exist".to_string(),
+            },
+            CoreError::InternalError("the outbox lost row 42".to_string()),
+        ] {
+            let answered = ApiError::from(error);
+
+            let ApiError::InternalServerError { reason } = &answered else {
+                panic!("expected an internal error, got {answered:?}");
+            };
+            assert_eq!(reason, "an unexpected error occurred");
+            assert_eq!(
+                answered.into_response().status(),
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
+    }
+
+    #[test]
+    fn a_slug_already_taken_and_an_organisation_limit_are_told_to_the_caller() {
+        let taken = ApiError::from(CoreError::OrganisationSlugAlreadyExists {
+            slug: "acme".to_string(),
+        });
+        let ApiError::Conflict { reason } = &taken else {
+            panic!("expected a conflict, got {taken:?}");
+        };
+        assert!(reason.contains("acme"), "{reason}");
+
+        let full = ApiError::from(CoreError::UserOrganisationLimitReached { max: 3, current: 3 });
+        let ApiError::Conflict { reason } = &full else {
+            panic!("expected a conflict, got {full:?}");
+        };
+        assert!(reason.contains("max: 3"), "{reason}");
+    }
+
+    /// A catch-all used to turn anything unmapped into "an unexpected error
     /// occurred". That already happened once to the placement errors, and it
     /// makes a caller's own mistake look like a bug in the control plane.
     #[test]
@@ -1014,7 +1147,7 @@ mod tests {
     }
 
     /// Same reasoning as the catalogue and placement errors before it: these
-    /// are things the caller can correct, and the catch-all would turn every
+    /// are things the caller can correct, and a catch-all would turn every
     /// one of them into "an unexpected error occurred".
     #[test]
     fn an_upgrade_refusal_reaches_the_caller_intact() {
@@ -1632,8 +1765,8 @@ mod tests {
         ] {
             let opaque = billing(error);
 
-            let ApiError::Unknown { reason } = &opaque else {
-                panic!("expected the catch-all, got {opaque:?}");
+            let ApiError::InternalServerError { reason } = &opaque else {
+                panic!("expected an internal error, got {opaque:?}");
             };
             assert_eq!(reason, "an unexpected error occurred");
         }

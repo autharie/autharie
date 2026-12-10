@@ -15,6 +15,14 @@ const MAX_CLIENT_ID: usize = 63;
 const MAX_LIST: usize = 10;
 const MAX_URI: usize = 2048;
 const MAX_LIFETIME: i64 = 2_592_000;
+const MAX_ROLE_DESCRIPTION: usize = 500;
+const MAX_ORGANISATION_DESCRIPTION: usize = 500;
+const MAX_ALIAS: usize = 63;
+const MAX_DOMAIN: usize = 253;
+const MAX_DOMAIN_LABEL: usize = 63;
+const MAX_PERMISSIONS: usize = 100;
+const MAX_PERMISSION: usize = 64;
+const MAX_TEMPLATE_BODY: usize = 256 * 1024;
 const KEY_TYPE: &str = "RSA";
 const KEY_ALGORITHM: &str = "RSA-OAEP-256";
 
@@ -79,6 +87,303 @@ enum Operation {
     DeleteApplication(DeleteApplication),
     #[serde(rename = "applications.reveal_secret")]
     RevealApplicationSecret(RevealApplicationSecret),
+    #[serde(rename = "roles.list")]
+    ListRoles(ListRoles),
+    #[serde(rename = "roles.get")]
+    GetRole(RoleRef),
+    #[serde(rename = "roles.create")]
+    CreateRole(CreateRole),
+    #[serde(rename = "roles.update")]
+    UpdateRole(UpdateRole),
+    #[serde(rename = "roles.delete")]
+    DeleteRole(RoleRef),
+    #[serde(rename = "organisations.list")]
+    ListOrganisations(ListOrganisations),
+    #[serde(rename = "organisations.get")]
+    GetOrganisation(OrganisationRef),
+    #[serde(rename = "organisations.create")]
+    CreateOrganisation(CreateOrganisation),
+    #[serde(rename = "organisations.update")]
+    UpdateOrganisation(UpdateOrganisation),
+    #[serde(rename = "organisations.delete")]
+    DeleteOrganisation(OrganisationRef),
+    #[serde(rename = "email_templates.list")]
+    ListEmailTemplates(ListEmailTemplates),
+    #[serde(rename = "email_templates.get")]
+    GetEmailTemplate(TemplateRef),
+    #[serde(rename = "email_templates.variables")]
+    EmailTemplateVariables(TemplateVariables),
+    #[serde(rename = "email_templates.export")]
+    ExportEmailTemplate(ExportEmailTemplate),
+    #[serde(rename = "email_templates.create")]
+    CreateEmailTemplate(CreateEmailTemplate),
+    #[serde(rename = "email_templates.rename")]
+    RenameEmailTemplate(RenameEmailTemplate),
+    #[serde(rename = "email_templates.delete")]
+    DeleteEmailTemplate(TemplateRef),
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EmailType {
+    ResetPassword,
+    MagicLink,
+    EmailVerification,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ExportFormat {
+    Json,
+    Mjml,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListEmailTemplates {
+    #[serde(default = "first_page")]
+    page: u32,
+    #[serde(default = "default_limit")]
+    limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email_type: Option<EmailType>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateRef {
+    id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateVariables {
+    email_type: EmailType,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportEmailTemplate {
+    id: Uuid,
+    format: ExportFormat,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateEmailTemplate {
+    name: String,
+    email_type: EmailType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mjml: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    structure: Option<Value>,
+}
+
+impl CreateEmailTemplate {
+    fn validate(&self) -> Result<(), GenesisError> {
+        check_template_name(&self.name)?;
+        match (&self.mjml, &self.structure) {
+            (Some(mjml), None) => {
+                if mjml.trim().is_empty() || mjml.len() > MAX_TEMPLATE_BODY {
+                    return Err(invalid("the template mjml is not valid"));
+                }
+                Ok(())
+            }
+            (None, Some(structure)) => {
+                let size = serde_json::to_vec(structure).map_err(invalid)?.len();
+                if !structure.is_object() || size > MAX_TEMPLATE_BODY {
+                    return Err(invalid("the template structure is not valid"));
+                }
+                Ok(())
+            }
+            _ => Err(invalid("a template takes exactly one of mjml or structure")),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameEmailTemplate {
+    id: Uuid,
+    name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListRoles {
+    #[serde(default = "first_page")]
+    page: u32,
+    #[serde(default = "default_limit")]
+    limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    search: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleRef {
+    id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRole {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    permissions: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRole {
+    id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    description: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    require_mfa: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permissions: Option<Vec<String>>,
+}
+
+impl UpdateRole {
+    fn validate(&self) -> Result<(), GenesisError> {
+        if self.name.is_none()
+            && self.description.is_none()
+            && self.require_mfa.is_none()
+            && self.permissions.is_none()
+        {
+            return Err(invalid("the update changes nothing"));
+        }
+        if let Some(name) = &self.name {
+            check_role_name(name)?;
+        }
+        if let Some(Some(description)) = &self.description {
+            check_role_description(description)?;
+        }
+        if let Some(permissions) = &self.permissions {
+            check_permissions(permissions)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListOrganisations {
+    #[serde(default = "first_page")]
+    page: u32,
+    #[serde(default = "default_limit")]
+    limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    search: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrganisationRef {
+    id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateOrganisation {
+    name: String,
+    alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    domain: Option<String>,
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    redirect_url: Option<String>,
+}
+
+impl CreateOrganisation {
+    fn validate(&self) -> Result<(), GenesisError> {
+        check_organisation_name(&self.name)?;
+        check_alias(&self.alias)?;
+        if let Some(description) = &self.description {
+            check_organisation_description(description)?;
+        }
+        if let Some(domain) = &self.domain {
+            check_domain(domain)?;
+        }
+        if let Some(url) = &self.redirect_url {
+            check_redirect_url(url)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateOrganisation {
+    id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    description: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    domain: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    redirect_url: Option<Option<String>>,
+}
+
+impl UpdateOrganisation {
+    fn validate(&self) -> Result<(), GenesisError> {
+        if self.name.is_none()
+            && self.alias.is_none()
+            && self.description.is_none()
+            && self.domain.is_none()
+            && self.enabled.is_none()
+            && self.redirect_url.is_none()
+        {
+            return Err(invalid("the update changes nothing"));
+        }
+        if let Some(name) = &self.name {
+            check_organisation_name(name)?;
+        }
+        if let Some(alias) = &self.alias {
+            check_alias(alias)?;
+        }
+        if let Some(Some(description)) = &self.description {
+            check_organisation_description(description)?;
+        }
+        if let Some(Some(domain)) = &self.domain {
+            check_domain(domain)?;
+        }
+        if let Some(Some(url)) = &self.redirect_url {
+            check_redirect_url(url)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -263,6 +568,24 @@ impl Operation {
                 Ok(())
             }
             Self::UpdateApplication(update) => update.validate(),
+            Self::CreateRole(CreateRole {
+                name,
+                description,
+                permissions,
+            }) => {
+                check_role_name(name)?;
+                if let Some(description) = description {
+                    check_role_description(description)?;
+                }
+                check_permissions(permissions)
+            }
+            Self::UpdateRole(update) => update.validate(),
+            Self::CreateOrganisation(create) => create.validate(),
+            Self::UpdateOrganisation(update) => update.validate(),
+            Self::CreateEmailTemplate(create) => create.validate(),
+            Self::RenameEmailTemplate(RenameEmailTemplate { name, .. }) => {
+                check_template_name(name)
+            }
             _ => Ok(()),
         }
     }
@@ -272,6 +595,100 @@ fn check_name(name: &str) -> Result<(), GenesisError> {
     let length = name.chars().count();
     if name.trim() != name || !(1..=MAX_NAME).contains(&length) || has_control(name) {
         return Err(invalid("the application name is not valid"));
+    }
+    Ok(())
+}
+
+fn check_role_name(name: &str) -> Result<(), GenesisError> {
+    let length = name.chars().count();
+    if name.trim() != name || !(1..=MAX_NAME).contains(&length) || has_control(name) {
+        return Err(invalid("the role name is not valid"));
+    }
+    Ok(())
+}
+
+fn check_organisation_name(name: &str) -> Result<(), GenesisError> {
+    let length = name.chars().count();
+    if name.trim() != name || !(1..=MAX_NAME).contains(&length) || has_control(name) {
+        return Err(invalid("the organisation name is not valid"));
+    }
+    Ok(())
+}
+
+fn check_organisation_description(description: &str) -> Result<(), GenesisError> {
+    if description.chars().count() > MAX_ORGANISATION_DESCRIPTION || has_control(description) {
+        return Err(invalid("the organisation description is not valid"));
+    }
+    Ok(())
+}
+
+fn check_alias(alias: &str) -> Result<(), GenesisError> {
+    let mut bytes = alias.bytes();
+    let first_ok = bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    let rest_ok =
+        bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !first_ok || !rest_ok || alias.len() > MAX_ALIAS {
+        return Err(invalid("the organisation alias is not valid"));
+    }
+    Ok(())
+}
+
+fn check_domain(domain: &str) -> Result<(), GenesisError> {
+    let valid = domain.len() <= MAX_DOMAIN
+        && domain.split('.').all(|label| {
+            (1..=MAX_DOMAIN_LABEL).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        });
+    if !valid {
+        return Err(invalid("the organisation domain is not valid"));
+    }
+    Ok(())
+}
+
+fn check_redirect_url(url: &str) -> Result<(), GenesisError> {
+    let https = strip_scheme(url, "https://").is_some_and(|rest| !rest.is_empty());
+    if !(https || is_loopback_http(url)) || !is_redirect_uri(url) {
+        return Err(invalid("the organisation redirect URL is not valid"));
+    }
+    Ok(())
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn check_template_name(name: &str) -> Result<(), GenesisError> {
+    let length = name.chars().count();
+    if name.trim() != name || !(1..=MAX_NAME).contains(&length) || has_control(name) {
+        return Err(invalid("the template name is not valid"));
+    }
+    Ok(())
+}
+
+fn check_role_description(description: &str) -> Result<(), GenesisError> {
+    if description.chars().count() > MAX_ROLE_DESCRIPTION || has_control(description) {
+        return Err(invalid("the role description is not valid"));
+    }
+    Ok(())
+}
+
+fn check_permissions(permissions: &[String]) -> Result<(), GenesisError> {
+    let valid = permissions.len() <= MAX_PERMISSIONS
+        && permissions.iter().enumerate().all(|(index, permission)| {
+            (1..=MAX_PERMISSION).contains(&permission.len())
+                && permission.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-')
+                })
+                && !permissions[..index].contains(permission)
+        });
+    if !valid {
+        return Err(invalid("the permissions are not valid"));
     }
     Ok(())
 }
@@ -305,17 +722,21 @@ fn check_redirect_entries(entries: &[RedirectEntry]) -> Result<(), GenesisError>
 }
 
 fn check_backchannel_logout_uri(uri: &str) -> Result<(), GenesisError> {
-    let https = uri
-        .strip_prefix("https://")
-        .is_some_and(|rest| !rest.is_empty());
+    let https = strip_scheme(uri, "https://").is_some_and(|rest| !rest.is_empty());
     if !(https || is_loopback_http(uri)) || !is_redirect_uri(uri) {
         return Err(invalid("the backchannel logout URI is not valid"));
     }
     Ok(())
 }
 
+fn strip_scheme<'a>(uri: &'a str, prefix: &str) -> Option<&'a str> {
+    uri.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &uri[prefix.len()..])
+}
+
 fn is_loopback_http(uri: &str) -> bool {
-    let Some(rest) = uri.strip_prefix("http://") else {
+    let Some(rest) = strip_scheme(uri, "http://") else {
         return false;
     };
     let authority = rest.split(['/', '?']).next().unwrap_or_default();
@@ -922,6 +1343,414 @@ mod tests {
             update(json!({ "backchannel_logout_uri": "http://[::1]:8080/logout" })),
         ] {
             assert!(parse(&payload(good.clone())).is_ok(), "{good}");
+        }
+    }
+
+    fn role_bodies() -> Vec<Value> {
+        vec![
+            json!({ "type": "roles.list", "page": 2, "limit": 50, "search": "aud" }),
+            json!({ "type": "roles.get", "id": APP }),
+            json!({ "type": "roles.create", "name": "Auditor" }),
+            json!({
+                "type": "roles.create", "name": "Auditor", "description": "Reads",
+                "permissions": ["audit:read", "a.b-c_d"]
+            }),
+            json!({ "type": "roles.create", "name": "Auditor", "description": "" }),
+            json!({
+                "type": "roles.update", "id": APP, "name": "New", "description": null,
+                "require_mfa": true, "permissions": []
+            }),
+            json!({ "type": "roles.update", "id": APP, "description": "Reads" }),
+            json!({ "type": "roles.update", "id": APP, "require_mfa": false }),
+            json!({ "type": "roles.update", "id": APP, "permissions": ["a", "b"] }),
+            json!({ "type": "roles.delete", "id": APP }),
+        ]
+    }
+
+    #[test]
+    fn spec_iam_roles_2_each_role_body_round_trips_unchanged() {
+        for body in role_bodies() {
+            let parsed = parse(&payload(body.clone())).expect("valid");
+            let stored: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+            assert_eq!(stored, body);
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_2_a_list_takes_the_defaults_and_an_empty_permission_list_is_omitted() {
+        let list = parse(&payload(json!({ "type": "roles.list" }))).expect("valid");
+        let create = parse(&payload(
+            json!({ "type": "roles.create", "name": "R", "permissions": [] }),
+        ))
+        .expect("valid");
+
+        assert_eq!(
+            list.entry.operation,
+            r#"{"type":"roles.list","page":1,"limit":25}"#
+        );
+        assert_eq!(
+            create.entry.operation,
+            r#"{"type":"roles.create","name":"R"}"#
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_2_the_update_keeps_the_domain_field_order() {
+        let parsed = parse(&payload(json!({
+            "type": "roles.update", "id": APP, "name": "New", "description": null,
+            "require_mfa": true, "permissions": ["a"]
+        })))
+        .expect("valid");
+
+        assert_eq!(
+            parsed.entry.operation,
+            format!(
+                concat!(
+                    r#"{{"type":"roles.update","id":"{app}","name":"New","description":null,"#,
+                    r#""require_mfa":true,"permissions":["a"]}}"#
+                ),
+                app = APP
+            )
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_2_an_invalid_role_body_is_refused() {
+        let create = |extra: Value| {
+            let mut body = json!({ "type": "roles.create", "name": "Auditor" });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        let update = |extra: Value| {
+            let mut body = json!({ "type": "roles.update", "id": APP });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        let many: Vec<String> = (0..101).map(|i| format!("p{i}")).collect();
+        let bad = vec![
+            create(json!({ "extra": 1 })),
+            create(json!({ "name": "" })),
+            create(json!({ "name": " x " })),
+            create(json!({ "name": "x".repeat(101) })),
+            create(json!({ "name": "a\nb" })),
+            create(json!({ "description": "x".repeat(501) })),
+            create(json!({ "description": "a\tb" })),
+            create(json!({ "permissions": ["a b"] })),
+            create(json!({ "permissions": [""] })),
+            create(json!({ "permissions": ["x".repeat(65)] })),
+            create(json!({ "permissions": many })),
+            create(json!({ "permissions": ["a", "a"] })),
+            create(json!({ "require_mfa": true })),
+            json!({ "type": "roles.create" }),
+            update(json!({})),
+            update(json!({ "name": "" })),
+            update(json!({ "description": "x".repeat(501) })),
+            update(json!({ "permissions": ["a/b"] })),
+            update(json!({ "client_id": "x" })),
+            json!({ "type": "roles.update", "id": "../../admin", "name": "A" }),
+            json!({ "type": "roles.get" }),
+            json!({ "type": "roles.get", "id": "../../admin" }),
+            json!({ "type": "roles.delete" }),
+            json!({ "type": "roles.delete", "id": APP, "force": true }),
+        ];
+        for body in bad {
+            assert!(
+                matches!(
+                    parse(&payload(body.clone())),
+                    Err(GenesisError::InvalidPayload { .. })
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    fn organisation_bodies() -> Vec<Value> {
+        vec![
+            json!({ "type": "organisations.list", "page": 2, "limit": 50, "search": "ac" }),
+            json!({ "type": "organisations.get", "id": APP }),
+            json!({ "type": "organisations.create", "name": "Acme", "alias": "acme", "enabled": true }),
+            json!({
+                "type": "organisations.create", "name": "Acme", "alias": "a-1",
+                "description": "Customer", "domain": "mail.acme.com", "enabled": false,
+                "redirect_url": "https://acme.com/cb"
+            }),
+            json!({
+                "type": "organisations.create", "name": "Acme", "alias": "acme",
+                "description": "", "enabled": true, "redirect_url": "http://localhost:3000/cb"
+            }),
+            json!({
+                "type": "organisations.update", "id": APP, "name": "New", "alias": "new",
+                "description": null, "domain": null, "enabled": true, "redirect_url": null
+            }),
+            json!({ "type": "organisations.update", "id": APP, "description": "Reads" }),
+            json!({ "type": "organisations.update", "id": APP, "domain": "acme.com" }),
+            json!({ "type": "organisations.update", "id": APP, "enabled": false }),
+            json!({ "type": "organisations.update", "id": APP, "redirect_url": "https://a.com/x" }),
+            json!({ "type": "organisations.update", "id": APP, "redirect_url": "HTTPS://a.com/x" }),
+            json!({ "type": "organisations.update", "id": APP, "redirect_url": "HTTP://localhost/cb" }),
+            json!({ "type": "organisations.delete", "id": APP }),
+        ]
+    }
+
+    #[test]
+    fn spec_iam_organisations_2_each_body_round_trips_unchanged() {
+        for body in organisation_bodies() {
+            let parsed = parse(&payload(body.clone())).expect("valid");
+            let stored: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+            assert_eq!(stored, body);
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_2_a_list_takes_the_defaults_and_a_create_enables() {
+        let list = parse(&payload(json!({ "type": "organisations.list" }))).expect("valid");
+        let create = parse(&payload(
+            json!({ "type": "organisations.create", "name": "A", "alias": "a" }),
+        ))
+        .expect("valid");
+
+        assert_eq!(
+            list.entry.operation,
+            r#"{"type":"organisations.list","page":1,"limit":25}"#
+        );
+        assert_eq!(
+            create.entry.operation,
+            r#"{"type":"organisations.create","name":"A","alias":"a","enabled":true}"#
+        );
+    }
+
+    #[test]
+    fn spec_iam_organisations_2_the_bodies_keep_the_domain_field_order() {
+        let create = parse(&payload(json!({
+            "type": "organisations.create", "name": "Acme", "alias": "acme",
+            "description": "D", "domain": "acme.com", "enabled": false,
+            "redirect_url": "https://acme.com/cb"
+        })))
+        .expect("valid");
+        let update = parse(&payload(json!({
+            "type": "organisations.update", "id": APP, "name": "New", "alias": "new",
+            "description": null, "domain": "a.com", "enabled": true, "redirect_url": null
+        })))
+        .expect("valid");
+
+        assert_eq!(
+            create.entry.operation,
+            concat!(
+                r#"{"type":"organisations.create","name":"Acme","alias":"acme","#,
+                r#""description":"D","domain":"acme.com","enabled":false,"#,
+                r#""redirect_url":"https://acme.com/cb"}"#
+            )
+        );
+        assert_eq!(
+            update.entry.operation,
+            format!(
+                concat!(
+                    r#"{{"type":"organisations.update","id":"{app}","name":"New","alias":"new","#,
+                    r#""description":null,"domain":"a.com","enabled":true,"redirect_url":null}}"#
+                ),
+                app = APP
+            )
+        );
+    }
+
+    #[test]
+    fn spec_iam_organisations_2_an_invalid_body_is_refused() {
+        let create = |extra: Value| {
+            let mut body =
+                json!({ "type": "organisations.create", "name": "Acme", "alias": "acme" });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        let update = |extra: Value| {
+            let mut body = json!({ "type": "organisations.update", "id": APP });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        let bad = vec![
+            create(json!({ "extra": 1 })),
+            create(json!({ "name": "" })),
+            create(json!({ "name": " x " })),
+            create(json!({ "name": "x".repeat(101) })),
+            create(json!({ "name": "a\nb" })),
+            create(json!({ "alias": "" })),
+            create(json!({ "alias": "Acme" })),
+            create(json!({ "alias": "-a" })),
+            create(json!({ "alias": "a_b" })),
+            create(json!({ "alias": "a".repeat(64) })),
+            create(json!({ "description": "x".repeat(501) })),
+            create(json!({ "description": "a\tb" })),
+            create(json!({ "domain": "" })),
+            create(json!({ "domain": "Acme.com" })),
+            create(json!({ "domain": "a..com" })),
+            create(json!({ "domain": "-a.com" })),
+            create(json!({ "domain": "a.com/x" })),
+            create(json!({ "domain": "a b.com" })),
+            create(json!({ "domain": format!("{}.com", "a".repeat(64)) })),
+            create(json!({ "domain": "a".repeat(254) })),
+            create(json!({ "redirect_url": "" })),
+            create(json!({ "redirect_url": "http://acme.com/cb" })),
+            create(json!({ "redirect_url": "https://acme.com/cb#x" })),
+            create(json!({ "redirect_url": "myapp://cb" })),
+            create(json!({ "redirect_url": "https://" })),
+            create(json!({ "redirect_url": format!("https://a.com/{}", "a".repeat(2048)) })),
+            create(json!({ "enabled": "yes" })),
+            create(json!({ "members": [] })),
+            json!({ "type": "organisations.create", "name": "A" }),
+            json!({ "type": "organisations.create", "alias": "a" }),
+            update(json!({})),
+            update(json!({ "name": "" })),
+            update(json!({ "alias": "Bad" })),
+            update(json!({ "description": "x".repeat(501) })),
+            update(json!({ "domain": "a b" })),
+            update(json!({ "redirect_url": "http://acme.com" })),
+            update(json!({ "sso": true })),
+            json!({ "type": "organisations.update", "id": "../../admin", "name": "A" }),
+            json!({ "type": "organisations.get" }),
+            json!({ "type": "organisations.get", "id": "../../admin" }),
+            json!({ "type": "organisations.delete" }),
+            json!({ "type": "organisations.delete", "id": APP, "force": true }),
+        ];
+        for body in bad {
+            assert!(
+                matches!(
+                    parse(&payload(body.clone())),
+                    Err(GenesisError::InvalidPayload { .. })
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    fn email_template_bodies() -> Vec<Value> {
+        vec![
+            json!({ "type": "email_templates.list", "page": 2, "limit": 50, "search": "wel", "email_type": "magic_link" }),
+            json!({ "type": "email_templates.get", "id": APP }),
+            json!({ "type": "email_templates.variables", "email_type": "reset_password" }),
+            json!({ "type": "email_templates.export", "id": APP, "format": "json" }),
+            json!({ "type": "email_templates.export", "id": APP, "format": "mjml" }),
+            json!({
+                "type": "email_templates.create", "name": "Welcome",
+                "email_type": "email_verification", "mjml": "<mjml><mj-body/></mjml>"
+            }),
+            json!({
+                "type": "email_templates.create", "name": "Welcome",
+                "email_type": "magic_link", "structure": { "children": [{ "type": "mj-section" }] }
+            }),
+            json!({ "type": "email_templates.rename", "id": APP, "name": "New" }),
+            json!({ "type": "email_templates.delete", "id": APP }),
+        ]
+    }
+
+    #[test]
+    fn spec_iam_email_templates_2_each_body_round_trips_unchanged() {
+        for body in email_template_bodies() {
+            let parsed = parse(&payload(body.clone())).expect("valid");
+            let stored: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+            assert_eq!(stored, body);
+        }
+    }
+
+    #[test]
+    fn spec_iam_email_templates_2_the_stored_bytes_follow_the_domain_field_order() {
+        let list = parse(&payload(json!({ "type": "email_templates.list" }))).expect("valid");
+        let full = parse(&payload(json!({
+            "type": "email_templates.list", "page": 3, "limit": 5, "search": "w",
+            "email_type": "magic_link"
+        })))
+        .expect("valid");
+        let create = parse(&payload(json!({
+            "type": "email_templates.create", "name": "N", "email_type": "magic_link",
+            "mjml": "<m/>"
+        })))
+        .expect("valid");
+        let structured = parse(&payload(json!({
+            "type": "email_templates.create", "name": "N", "email_type": "magic_link",
+            "structure": { "children": [] }
+        })))
+        .expect("valid");
+
+        assert_eq!(
+            list.entry.operation,
+            r#"{"type":"email_templates.list","page":1,"limit":25}"#
+        );
+        assert_eq!(
+            full.entry.operation,
+            concat!(
+                r#"{"type":"email_templates.list","page":3,"limit":5,"search":"w","#,
+                r#""email_type":"magic_link"}"#
+            )
+        );
+        assert_eq!(
+            create.entry.operation,
+            r#"{"type":"email_templates.create","name":"N","email_type":"magic_link","mjml":"<m/>"}"#
+        );
+        assert_eq!(
+            structured.entry.operation,
+            concat!(
+                r#"{"type":"email_templates.create","name":"N","email_type":"magic_link","#,
+                r#""structure":{"children":[]}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn spec_iam_email_templates_2_an_invalid_body_is_refused() {
+        let create = |extra: Value| {
+            let mut body = json!({
+                "type": "email_templates.create", "name": "N", "email_type": "magic_link"
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        let exact = "a".repeat(MAX_TEMPLATE_BODY);
+        assert!(parse(&payload(create(json!({ "mjml": exact })))).is_ok());
+        let bad = vec![
+            create(json!({})),
+            create(json!({ "mjml": "<m/>", "structure": {} })),
+            create(json!({ "mjml": "  " })),
+            create(json!({ "mjml": "a".repeat(MAX_TEMPLATE_BODY + 1) })),
+            create(json!({ "structure": [] })),
+            create(json!({ "structure": "x" })),
+            create(json!({ "structure": { "k": "a".repeat(MAX_TEMPLATE_BODY) } })),
+            create(json!({ "mjml": "<m/>", "name": "" })),
+            create(json!({ "mjml": "<m/>", "name": " x " })),
+            create(json!({ "mjml": "<m/>", "name": "x".repeat(101) })),
+            create(json!({ "mjml": "<m/>", "name": "a\nb" })),
+            create(json!({ "mjml": "<m/>", "email_type": "welcome" })),
+            create(json!({ "mjml": "<m/>", "tree": [] })),
+            json!({ "type": "email_templates.list", "email_type": "welcome" }),
+            json!({ "type": "email_templates.list", "order": "asc" }),
+            json!({ "type": "email_templates.get" }),
+            json!({ "type": "email_templates.get", "id": "../../admin" }),
+            json!({ "type": "email_templates.variables" }),
+            json!({ "type": "email_templates.variables", "email_type": "welcome" }),
+            json!({ "type": "email_templates.export", "id": APP, "format": "html" }),
+            json!({ "type": "email_templates.export", "id": APP }),
+            json!({ "type": "email_templates.rename", "id": APP }),
+            json!({ "type": "email_templates.rename", "id": APP, "name": " " }),
+            json!({ "type": "email_templates.rename", "id": "nope", "name": "N" }),
+            json!({ "type": "email_templates.delete" }),
+            json!({ "type": "email_templates.delete", "id": APP, "force": true }),
+        ];
+        for body in bad {
+            assert!(
+                matches!(
+                    parse(&payload(body.clone())),
+                    Err(GenesisError::InvalidPayload { .. })
+                ),
+                "{}",
+                body.to_string().chars().take(160).collect::<String>()
+            );
         }
     }
 }

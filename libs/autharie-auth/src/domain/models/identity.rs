@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::models::{
+    api_token::ApiToken,
     claims::{Actor, Claims},
     client::Client,
     user::User,
@@ -13,6 +14,7 @@ pub const OPERATOR_ROLE: &str = "autharie-operator";
 pub enum Identity {
     User(User),
     Client(Client),
+    ApiToken(ApiToken),
 }
 
 impl Identity {
@@ -20,6 +22,7 @@ impl Identity {
         match self {
             Identity::User(u) => &u.id,
             Identity::Client(c) => &c.id,
+            Identity::ApiToken(t) => t.subject(),
         }
     }
 
@@ -31,6 +34,10 @@ impl Identity {
         matches!(self, Identity::Client(_))
     }
 
+    pub fn is_api_token(&self) -> bool {
+        matches!(self, Identity::ApiToken(_))
+    }
+
     /// Whether this identity operates the installation, as opposed to using it.
     ///
     /// Installation-wide rather than organisation-scoped: the permissions in
@@ -38,13 +45,19 @@ impl Identity {
     /// which is a different question from whether someone may see the
     /// infrastructure every organisation runs on.
     pub fn is_operator(&self) -> bool {
-        self.roles().iter().any(|role| role == OPERATOR_ROLE)
+        match self {
+            Identity::User(_) | Identity::Client(_) => {
+                self.roles().iter().any(|role| role == OPERATOR_ROLE)
+            }
+            Identity::ApiToken(_) => false,
+        }
     }
 
     pub fn username(&self) -> &str {
         match self {
             Identity::User(u) => &u.username,
             Identity::Client(c) => &c.client_id,
+            Identity::ApiToken(t) => &t.name,
         }
     }
 
@@ -52,6 +65,7 @@ impl Identity {
         match self {
             Identity::User(u) => &u.roles,
             Identity::Client(c) => &c.roles,
+            Identity::ApiToken(_) => &[],
         }
     }
 
@@ -59,6 +73,7 @@ impl Identity {
         match self {
             Identity::User(u) => &u.scopes,
             Identity::Client(c) => &c.scopes,
+            Identity::ApiToken(_) => &[],
         }
     }
 
@@ -66,6 +81,7 @@ impl Identity {
         match self {
             Identity::User(u) => u.act.as_ref(),
             Identity::Client(c) => c.act.as_ref(),
+            Identity::ApiToken(_) => None,
         }
     }
 
@@ -109,6 +125,9 @@ impl From<Claims> for Identity {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use uuid::Uuid;
+
+    use crate::domain::models::{api_token::ApiToken, identity::OPERATOR_ROLE};
 
     /// Roles used to be dropped on the floor here: the field existed and was
     /// always empty, so any role check would have silently refused everyone.
@@ -259,7 +278,7 @@ mod tests {
                 assert_eq!(user.email, Some("john.doe@example.com".to_string()));
                 assert_eq!(user.name, Some("John Doe".to_string()));
             }
-            Identity::Client(_) => panic!("Expected User, got Client"),
+            Identity::Client(_) | Identity::ApiToken(_) => panic!("Expected User"),
         }
     }
 
@@ -273,7 +292,7 @@ mod tests {
                 assert_eq!(client.id, "service-123");
                 assert_eq!(client.client_id, "ferriscord-bot");
             }
-            Identity::User(_) => panic!("Expected Client, got User"),
+            Identity::User(_) | Identity::ApiToken(_) => panic!("Expected Client"),
         }
     }
 
@@ -288,6 +307,41 @@ mod tests {
         assert_eq!(identity.username(), "johndoe");
         assert_eq!(identity.roles(), ["user", "moderator"]);
         assert!(!identity.has_role("admin"));
+    }
+
+    fn api_token() -> Identity {
+        Identity::ApiToken(ApiToken::new(
+            Uuid::from_u128(7),
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            Uuid::from_u128(3),
+            "ci".to_string(),
+        ))
+    }
+
+    #[test]
+    fn an_api_token_has_its_own_namespaced_id() {
+        let identity = api_token();
+
+        assert_eq!(
+            identity.id(),
+            "api-token:00000000-0000-0000-0000-000000000007"
+        );
+        assert!(identity.is_api_token());
+        assert!(!identity.is_user());
+        assert!(!identity.is_client());
+    }
+
+    #[test]
+    fn an_api_token_has_no_roles_scopes_actor_or_operator_standing() {
+        let identity = api_token();
+
+        assert!(identity.roles().is_empty());
+        assert!(identity.scopes().is_empty());
+        assert!(identity.actor().is_none());
+        assert!(!identity.is_delegated());
+        assert!(!identity.is_operator());
+        assert!(!identity.has_role(OPERATOR_ROLE));
     }
 
     #[test]

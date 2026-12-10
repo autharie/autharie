@@ -1,8 +1,9 @@
 pub use autharie_domain::{
     ArchiveConfig, AuthConfig, AutharieConfig, CoreError, DataPlaneConfig, DatabaseConfig, action,
-    announcements, audit, backups, billing, catalog, certificate, dataplane, deployments, dns,
-    features, logs, metrics, offers, organisation, platform, quotas, role, signals, traces,
-    upgrades, user, version,
+    announcements, api_tokens, audit, auth_pages, backups, billing, catalog, certificate,
+    custom_domains, dataplane, deployments, dns, exit_surveys, features, logs, metrics, offers,
+    organisation, platform, quotas, revenue, role, signals, support, traces, upgrades, user,
+    version,
 };
 
 pub mod auth;

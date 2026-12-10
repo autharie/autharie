@@ -153,6 +153,7 @@ fn app_in_zone(pool: PgPool, owner: Uuid, zone: &str) -> Router {
         quickwit_search: None,
         quickwit_traces: None,
         billing: None,
+        support: None,
         dataplane_releases: None,
     };
 

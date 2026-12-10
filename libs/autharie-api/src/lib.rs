@@ -3,6 +3,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use autharie_auth::{Identity, Token};
 use autharie_core::{
     CoreError,
+    api_tokens::{ApiTokenId, ports::ApiTokenAuthenticator},
     auth::ports::AuthService,
     organisation::{OrganisationId, ports::OrganisationMcpSwitch},
     user::{commands::CreateUserCommand, ports::UserService},
@@ -14,7 +15,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::{
@@ -22,6 +23,7 @@ use crate::{
     errors::{ApiError, ApiErrorResponse},
 };
 
+pub mod acting;
 pub mod action_stuck_signal;
 pub mod args;
 pub mod auth;
@@ -46,6 +48,10 @@ pub mod quickwit;
 pub mod response;
 pub mod router;
 pub mod state;
+pub mod support;
+pub mod support_worker;
+
+pub mod token_scope;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
@@ -70,6 +76,7 @@ pub(crate) mod test_helpers {
             quickwit_search: None,
             quickwit_traces: None,
             billing: None,
+            support: None,
             dataplane_releases: None,
         }
     }
@@ -132,12 +139,15 @@ pub async fn run_server(addr: SocketAddr, router: Router) {
         .expect("error when start server")
 }
 
+const API_TOKEN_PREFIX: &str = autharie_core::api_tokens::TOKEN_PREFIX;
+
 #[derive(Debug)]
 pub enum MiddlewareError {
     MissingAuthHeader,
     InvalidAuthHeader,
     AuthenticationFailed(CoreError),
     DelegatedRouteForbidden,
+    ApiTokenRouteForbidden,
     OrganisationMcpDisabled,
     DelegationCheckFailed(CoreError),
 }
@@ -148,9 +158,9 @@ impl From<MiddlewareError> for StatusCode {
             MiddlewareError::MissingAuthHeader => StatusCode::UNAUTHORIZED,
             MiddlewareError::InvalidAuthHeader => StatusCode::UNAUTHORIZED,
             MiddlewareError::AuthenticationFailed(_) => StatusCode::UNAUTHORIZED,
-            MiddlewareError::DelegatedRouteForbidden | MiddlewareError::OrganisationMcpDisabled => {
-                StatusCode::FORBIDDEN
-            }
+            MiddlewareError::DelegatedRouteForbidden
+            | MiddlewareError::ApiTokenRouteForbidden
+            | MiddlewareError::OrganisationMcpDisabled => StatusCode::FORBIDDEN,
             MiddlewareError::DelegationCheckFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -178,6 +188,11 @@ impl IntoResponse for MiddlewareError {
                 StatusCode::FORBIDDEN,
                 "E_DELEGATED_ROUTE_FORBIDDEN",
                 "This route is not available to AI agents",
+            ),
+            MiddlewareError::ApiTokenRouteForbidden => (
+                StatusCode::FORBIDDEN,
+                "E_API_TOKEN_ROUTE_FORBIDDEN",
+                "This route is not available to API tokens",
             ),
             MiddlewareError::OrganisationMcpDisabled => (
                 StatusCode::FORBIDDEN,
@@ -215,7 +230,14 @@ pub async fn auth_middleware<T>(
     next: Next,
 ) -> Result<Response, MiddlewareError>
 where
-    T: AuthService + UserService + OrganisationMcpSwitch + Clone + Send + Sync + 'static,
+    T: AuthService
+        + ApiTokenAuthenticator
+        + UserService
+        + OrganisationMcpSwitch
+        + Clone
+        + Send
+        + Sync
+        + 'static,
 {
     auth_middleware_impl(State(state), req, |req| next.run(req)).await
 }
@@ -226,7 +248,14 @@ pub(crate) async fn auth_middleware_impl<T, F, Fut>(
     next: F,
 ) -> Result<Response, MiddlewareError>
 where
-    T: AuthService + UserService + OrganisationMcpSwitch + Clone + Send + Sync + 'static,
+    T: AuthService
+        + ApiTokenAuthenticator
+        + UserService
+        + OrganisationMcpSwitch
+        + Clone
+        + Send
+        + Sync
+        + 'static,
     F: FnOnce(Request) -> Fut,
     Fut: std::future::Future<Output = Response> + Send,
 {
@@ -239,35 +268,70 @@ where
         .await
         .map_err(|_| MiddlewareError::InvalidAuthHeader)?;
 
-    let identity = state.get_identity(token.as_str()).await.map_err(|e| {
-        error!("Auth middleware: failed to identify user {:?}", e);
-        MiddlewareError::AuthenticationFailed(e)
-    })?;
+    let identity = if token.as_str().starts_with(API_TOKEN_PREFIX) {
+        let identity = state
+            .authenticate_api_token(token.as_str())
+            .await
+            .map_err(|e| {
+                if !matches!(e, CoreError::InvalidIdentity) {
+                    error!("Auth middleware: failed to check an API token {:?}", e);
+                }
+                MiddlewareError::AuthenticationFailed(e)
+            })?;
+
+        admit_api_token(&identity, req.uri().path())?;
+        identity
+    } else {
+        state.get_identity(token.as_str()).await.map_err(|e| {
+            error!("Auth middleware: failed to identify user {:?}", e);
+            MiddlewareError::AuthenticationFailed(e)
+        })?
+    };
 
     if identity.is_delegated() {
         admit_delegated(&state, req.method(), req.uri().path()).await?;
     }
 
-    if let Identity::User(user) = &identity {
-        let name = user.name.clone().unwrap_or_else(|| user.username.clone());
-        let email = user
-            .email
-            .clone()
-            .unwrap_or_else(|| format!("{}@local", user.username));
+    match &identity {
+        Identity::User(user) => {
+            let name = user.name.clone().unwrap_or_else(|| user.username.clone());
+            let email = user
+                .email
+                .clone()
+                .unwrap_or_else(|| format!("{}@local", user.username));
 
-        let command = CreateUserCommand {
-            name,
-            email,
-            sub: user.id.clone(),
-        };
-        if let Err(err) = state.create_user(command).await {
-            error!("Auth middleware: failed to create user {:?}", err);
+            let command = CreateUserCommand {
+                name,
+                email,
+                sub: user.id.clone(),
+            };
+            if let Err(err) = state.create_user(command).await {
+                error!("Auth middleware: failed to create user {:?}", err);
+            }
         }
+        Identity::ApiToken(token) => {
+            if let Err(err) = state.record_api_token_use(ApiTokenId(token.id)).await {
+                warn!(
+                    "Auth middleware: failed to record an API token use {:?}",
+                    err
+                );
+            }
+        }
+        Identity::Client(_) => {}
     }
 
     req.extensions_mut().insert(identity);
 
     Ok(next(req).await)
+}
+
+fn admit_api_token(identity: &Identity, path: &str) -> Result<(), MiddlewareError> {
+    match identity {
+        Identity::ApiToken(token) if token_scope::admits(token, path) => Ok(()),
+        Identity::ApiToken(_) | Identity::User(_) | Identity::Client(_) => {
+            Err(MiddlewareError::ApiTokenRouteForbidden)
+        }
+    }
 }
 
 async fn admit_delegated<T>(
@@ -304,6 +368,10 @@ mod tests {
     use axum::http::HeaderValue;
     use axum::response::IntoResponse;
     use std::future::Future;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     #[tokio::test]
     async fn extract_token_from_bearer_success() {
@@ -360,10 +428,23 @@ mod tests {
     }
 
     #[derive(Clone)]
+    enum TokenAnswer {
+        Valid(autharie_auth::ApiToken),
+        Unknown,
+        Broken,
+    }
+
+    #[derive(Clone)]
     struct FakeAuthService {
         fail: bool,
         delegated: bool,
         mcp_enabled: bool,
+        token: Option<TokenAnswer>,
+        touch_fails: bool,
+        oidc_calls: Arc<AtomicUsize>,
+        token_calls: Arc<AtomicUsize>,
+        touches: Arc<AtomicUsize>,
+        users_created: Arc<AtomicUsize>,
     }
 
     impl FakeAuthService {
@@ -372,15 +453,62 @@ mod tests {
                 fail,
                 delegated: false,
                 mcp_enabled: false,
+                token: None,
+                touch_fails: false,
+                oidc_calls: Arc::default(),
+                token_calls: Arc::default(),
+                touches: Arc::default(),
+                users_created: Arc::default(),
             }
         }
 
         fn delegated(mcp_enabled: bool) -> Self {
             Self {
-                fail: false,
                 delegated: true,
                 mcp_enabled,
+                ..Self::new(false)
             }
+        }
+
+        fn with_token(token: TokenAnswer) -> Self {
+            Self {
+                token: Some(token),
+                ..Self::new(false)
+            }
+        }
+    }
+
+    impl ApiTokenAuthenticator for FakeAuthService {
+        fn authenticate_api_token(
+            &self,
+            _bearer: &str,
+        ) -> impl Future<Output = Result<Identity, CoreError>> + Send {
+            self.token_calls.fetch_add(1, Ordering::SeqCst);
+            let answer = match &self.token {
+                Some(TokenAnswer::Valid(token)) => Ok(Identity::ApiToken(token.clone())),
+                Some(TokenAnswer::Unknown) | None => Err(CoreError::InvalidIdentity),
+                Some(TokenAnswer::Broken) => Err(CoreError::DatabaseError {
+                    message: "unreachable".to_string(),
+                }),
+            };
+            Box::pin(async move { answer })
+        }
+
+        fn record_api_token_use(
+            &self,
+            _id: ApiTokenId,
+        ) -> impl Future<Output = Result<(), CoreError>> + Send {
+            self.touches.fetch_add(1, Ordering::SeqCst);
+            let fails = self.touch_fails;
+            Box::pin(async move {
+                if fails {
+                    Err(CoreError::DatabaseError {
+                        message: "unreachable".to_string(),
+                    })
+                } else {
+                    Ok(())
+                }
+            })
         }
     }
 
@@ -399,6 +527,7 @@ mod tests {
             &self,
             _token: &str,
         ) -> impl Future<Output = Result<Identity, CoreError>> + Send {
+            self.oidc_calls.fetch_add(1, Ordering::SeqCst);
             let fail = self.fail;
             let delegated = self.delegated;
             Box::pin(async move {
@@ -424,6 +553,7 @@ mod tests {
             &self,
             _command: CreateUserCommand,
         ) -> impl Future<Output = Result<autharie_core::user::User, CoreError>> + Send {
+            self.users_created.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 Err(CoreError::DatabaseError {
                     message: "not implemented".to_string(),
@@ -614,5 +744,215 @@ mod tests {
         .await;
 
         assert!(matches!(result, Ok(response) if response.status() == StatusCode::OK));
+    }
+
+    const TOKEN_ORG: &str = "6f1c1b0e-5a53-4b9b-8d1e-0a5f3f1f9c11";
+    const OTHER_ORG: &str = "6f1c1b0e-5a53-4b9b-8d1e-0a5f3f1f9c12";
+    const SECRET: &str = "aut_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    fn api_token() -> autharie_auth::ApiToken {
+        autharie_auth::ApiToken::new(
+            uuid::Uuid::from_u128(7),
+            TOKEN_ORG.parse().unwrap(),
+            uuid::Uuid::from_u128(2),
+            uuid::Uuid::from_u128(3),
+            "ci".to_string(),
+        )
+    }
+
+    fn token_request(path: &str) -> Request {
+        Request::builder()
+            .method("GET")
+            .uri(path)
+            .header(AUTHORIZATION, format!("Bearer {SECRET}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn status_of(result: Result<Response, MiddlewareError>) -> StatusCode {
+        match result {
+            Ok(response) => response.status(),
+            Err(error) => error.into_response().status(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_aut_bearer_never_reaches_the_identity_provider() {
+        for token in [
+            TokenAnswer::Valid(api_token()),
+            TokenAnswer::Unknown,
+            TokenAnswer::Broken,
+        ] {
+            let state = FakeAuthService::with_token(token);
+            let oidc = state.oidc_calls.clone();
+            let tokens = state.token_calls.clone();
+
+            let _ = call(
+                state,
+                token_request(&format!("/organisations/{TOKEN_ORG}/deployments")),
+            )
+            .await;
+
+            assert_eq!(oidc.load(Ordering::SeqCst), 0);
+            assert_eq!(tokens.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn any_other_bearer_never_reaches_the_token_authenticator() {
+        for bearer in [
+            "Bearer token",
+            "Bearer AUT_x",
+            "Bearer  aut_x",
+            "Bearer xaut_x",
+        ] {
+            let state = FakeAuthService::new(false);
+            let oidc = state.oidc_calls.clone();
+            let tokens = state.token_calls.clone();
+            let request = Request::builder()
+                .uri("/")
+                .header(AUTHORIZATION, bearer)
+                .body(Body::empty())
+                .unwrap();
+
+            let _ = call(state, request).await;
+
+            assert_eq!(oidc.load(Ordering::SeqCst), 1, "{bearer}");
+            assert_eq!(tokens.load(Ordering::SeqCst), 0, "{bearer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_expired_revoked_or_malformed_token_is_a_401_in_the_usual_shape() {
+        let state = FakeAuthService::with_token(TokenAnswer::Unknown);
+        let touches = state.touches.clone();
+
+        let Err(error) = call(
+            state,
+            token_request(&format!("/organisations/{TOKEN_ORG}/deployments")),
+        )
+        .await
+        else {
+            panic!("the call was let through");
+        };
+        let response = error.into_response();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "E_AUTHENTICATION_FAILED");
+        assert_eq!(body["message"], "Authentication failed");
+        assert!(!body.to_string().contains(SECRET));
+        assert_eq!(touches.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_token_check_that_fails_is_a_401_not_a_pass() {
+        let state = FakeAuthService::with_token(TokenAnswer::Broken);
+
+        let result = call(
+            state,
+            token_request(&format!("/organisations/{TOKEN_ORG}/deployments")),
+        )
+        .await;
+
+        assert_eq!(status_of(result).await, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_token_on_a_route_of_its_own_organisation_is_admitted() {
+        let state = FakeAuthService::with_token(TokenAnswer::Valid(api_token()));
+        let touches = state.touches.clone();
+        let created = state.users_created.clone();
+        let req = token_request(&format!("/organisations/{TOKEN_ORG}/deployments"));
+
+        let result = auth_middleware_impl(State(state), req, |req| async move {
+            match req.extensions().get::<Identity>() {
+                Some(Identity::ApiToken(token)) if token.id == uuid::Uuid::from_u128(7) => {
+                    StatusCode::OK.into_response()
+                }
+                _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        })
+        .await;
+
+        assert!(matches!(result, Ok(response) if response.status() == StatusCode::OK));
+        assert_eq!(touches.load(Ordering::SeqCst), 1);
+        assert_eq!(created.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failing_last_used_update_does_not_block_the_request() {
+        let mut state = FakeAuthService::with_token(TokenAnswer::Valid(api_token()));
+        state.touch_fails = true;
+
+        let result = call(
+            state,
+            token_request(&format!("/organisations/{TOKEN_ORG}/deployments")),
+        )
+        .await;
+
+        assert!(matches!(result, Ok(response) if response.status() == StatusCode::OK));
+    }
+
+    #[tokio::test]
+    async fn a_token_is_refused_with_a_403_everywhere_but_its_own_organisation() {
+        let refused = [
+            format!("/organisations/{OTHER_ORG}/deployments"),
+            format!("/organisations/{TOKEN_ORG}"),
+            "/users/@me".to_string(),
+            "/users/@me/organisations".to_string(),
+            "/platform/organisations".to_string(),
+            "/platform/estate".to_string(),
+            "/dataplanes/heartbeat".to_string(),
+            "/actions".to_string(),
+            "/organisations".to_string(),
+            "/".to_string(),
+            format!("/organisations/{TOKEN_ORG}/api-tokens"),
+            format!("/organisations/{TOKEN_ORG}/api-tokens/"),
+            format!("/organisations/{TOKEN_ORG}/api-tokens/{OTHER_ORG}"),
+            format!("/organisations/{TOKEN_ORG}x/deployments"),
+            format!("/organisations/{TOKEN_ORG}/../{OTHER_ORG}/deployments"),
+            "/organisations/%36f1c1b0e-5a53-4b9b-8d1e-0a5f3f1f9c11/deployments".to_string(),
+            format!("/organisations/{TOKEN_ORG}/%61pi-tokens"),
+            format!("//organisations/{TOKEN_ORG}/deployments"),
+        ];
+
+        for path in refused {
+            let state = FakeAuthService::with_token(TokenAnswer::Valid(api_token()));
+            let touches = state.touches.clone();
+            let created = state.users_created.clone();
+
+            let result = call(state, token_request(&path)).await;
+
+            let Err(error) = result else {
+                panic!("{path} was let through");
+            };
+            assert!(
+                matches!(error, MiddlewareError::ApiTokenRouteForbidden),
+                "{path}"
+            );
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], "E_API_TOKEN_ROUTE_FORBIDDEN");
+            assert!(!body.to_string().contains(SECRET));
+            assert_eq!(touches.load(Ordering::SeqCst), 0, "{path}");
+            assert_eq!(created.load(Ordering::SeqCst), 0, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_token_is_a_401_even_on_a_route_it_would_be_refused_on() {
+        let state = FakeAuthService::with_token(TokenAnswer::Unknown);
+
+        let result = call(state, token_request("/users/@me")).await;
+
+        assert_eq!(status_of(result).await, StatusCode::UNAUTHORIZED);
     }
 }

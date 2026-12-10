@@ -7,14 +7,18 @@ use crate::dataplane::value_objects::DataPlaneId;
 pub mod action;
 pub mod agents;
 pub mod announcements;
+pub mod api_tokens;
 pub mod audit;
+pub mod auth_pages;
 pub mod backups;
 pub mod billing;
 pub mod catalog;
 pub mod certificate;
+pub mod custom_domains;
 pub mod dataplane;
 pub mod deployments;
 pub mod dns;
+pub mod exit_surveys;
 pub mod features;
 pub mod iam;
 pub mod iam_settings;
@@ -24,9 +28,11 @@ pub mod offers;
 pub mod organisation;
 pub mod platform;
 pub mod quotas;
+pub mod revenue;
 pub mod role;
 pub mod signals;
 pub mod smtp;
+pub mod support;
 pub mod themes;
 pub mod traces;
 pub mod upgrades;
@@ -293,6 +299,24 @@ pub enum CoreError {
 
     #[error(transparent)]
     Announcement(#[from] crate::announcements::AnnouncementError),
+
+    #[error(transparent)]
+    Support(#[from] crate::support::SupportError),
+
+    #[error(transparent)]
+    Revenue(#[from] crate::revenue::RevenueError),
+
+    #[error(transparent)]
+    ExitSurvey(#[from] crate::exit_surveys::ExitSurveyError),
+
+    #[error(transparent)]
+    AuthPage(#[from] crate::auth_pages::AuthPageError),
+
+    #[error(transparent)]
+    ApiToken(#[from] crate::api_tokens::ApiTokenError),
+
+    #[error(transparent)]
+    CustomDomain(#[from] crate::custom_domains::CustomDomainError),
 
     #[error(transparent)]
     Profile(#[from] crate::dataplane::cluster_profile::ProfileError),

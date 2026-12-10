@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT\n                    t.code AS tier_code,\n                    t.name,\n                    t.offer,\n                    t.monthly_price_minor,\n                    COUNT(s.id) AS \"subscriptions!\",\n                    COUNT(DISTINCT s.organisation_id) AS \"customers!\",\n                    COALESCE(SUM(s.monthly_price_minor), 0)::bigint AS \"mrr!\"\n                FROM billing_tiers t\n                LEFT JOIN billing_subscriptions s\n                    ON s.tier_code = t.code\n                    AND s.monthly_price_minor > 0\n                    AND s.validity @> $1::timestamptz\n                GROUP BY t.code, t.name, t.offer, t.monthly_price_minor, t.availability\n                HAVING COUNT(s.id) > 0 OR t.availability = 'available'\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tier_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "offer",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "monthly_price_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "subscriptions!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "customers!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "mrr!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "74fd7691e31aadef50a30d94400d0e6a7ee4d488c5746a2dfb813094f7678e73"
+}

@@ -1,11 +1,15 @@
-use autharie_auth::Identity;
+use autharie_auth::{ApiToken, Identity};
 use autharie_permission::Permissions;
 
 use crate::domain::{
     CoreError,
+    api_tokens::effective_permissions,
     organisation::{OrganisationId, member::Member, ports::OrganisationRepository},
-    role::ports::PermissionProvider,
-    user::ports::UserRepository,
+    role::{
+        RoleId,
+        ports::{PermissionProvider, RoleRepository},
+    },
+    user::{UserId, ports::UserRepository},
 };
 
 #[derive(Clone)]
@@ -14,24 +18,28 @@ use crate::domain::{
 /// It holds no role repository. Roles used to be looked up by the names in
 /// the token; they arrive with the membership now, so the lookup and the
 /// dependency both went.
-pub struct RolePermissionProvider<O, U>
+pub struct RolePermissionProvider<O, U, R>
 where
     O: OrganisationRepository,
     U: UserRepository,
+    R: RoleRepository,
 {
     organisation_repository: O,
     user_repository: U,
+    role_repository: R,
 }
 
-impl<O, U> RolePermissionProvider<O, U>
+impl<O, U, R> RolePermissionProvider<O, U, R>
 where
     O: OrganisationRepository,
     U: UserRepository,
+    R: RoleRepository,
 {
-    pub fn new(organisation_repository: O, user_repository: U) -> Self {
+    pub fn new(organisation_repository: O, user_repository: U, role_repository: R) -> Self {
         Self {
             organisation_repository,
             user_repository,
+            role_repository,
         }
     }
 
@@ -51,6 +59,14 @@ where
             return Ok(Standing::Outside);
         };
 
+        self.standing_of(user.id, organisation_id).await
+    }
+
+    async fn standing_of(
+        &self,
+        user_id: UserId,
+        organisation_id: OrganisationId,
+    ) -> Result<Standing, CoreError> {
         let Some(organisation) = self
             .organisation_repository
             .find_by_id(&organisation_id)
@@ -59,18 +75,63 @@ where
             return Ok(Standing::Outside);
         };
 
-        if organisation.owner_id == user.id {
+        if organisation.owner_id == user_id {
             return Ok(Standing::Owner);
         }
 
         match self
             .organisation_repository
-            .find_member(&organisation_id, &user.id)
+            .find_member(&organisation_id, &user_id)
             .await?
         {
             Some(member) => Ok(Standing::Member(member)),
             None => Ok(Standing::Outside),
         }
+    }
+
+    async fn held_by(
+        &self,
+        user_id: UserId,
+        organisation_id: OrganisationId,
+    ) -> Result<Permissions, CoreError> {
+        Ok(match self.standing_of(user_id, organisation_id).await? {
+            Standing::Owner => Permissions::ADMINISTRATOR,
+            Standing::Member(member) => Permissions::from_bits_truncate(member.permissions()),
+            Standing::Outside => Permissions::empty(),
+        })
+    }
+
+    /// What a token may do: its role, capped by what its creator holds now.
+    ///
+    /// Read on every request, from the role and the membership as they are,
+    /// so a creator who left or lost a permission takes the token's with them.
+    /// A token never resolves through the user table: its subject is not one.
+    async fn held_by_token(
+        &self,
+        token: &ApiToken,
+        organisation_id: OrganisationId,
+    ) -> Result<Permissions, CoreError> {
+        if token.organisation_id != organisation_id.0 {
+            return Ok(Permissions::empty());
+        }
+
+        let Some(role) = self
+            .role_repository
+            .get_by_id(RoleId(token.role_id))
+            .await?
+            .filter(|role| role.organisation_id == Some(organisation_id))
+        else {
+            return Ok(Permissions::empty());
+        };
+
+        let creator = self
+            .held_by(UserId(token.creator_user_id), organisation_id)
+            .await?;
+
+        Ok(effective_permissions(
+            Permissions::from_bits_truncate(role.permissions),
+            creator,
+        ))
     }
 }
 
@@ -86,16 +147,21 @@ enum Standing {
     Outside,
 }
 
-impl<O, U> PermissionProvider for RolePermissionProvider<O, U>
+impl<O, U, R> PermissionProvider for RolePermissionProvider<O, U, R>
 where
     O: OrganisationRepository,
     U: UserRepository,
+    R: RoleRepository,
 {
     async fn permissions_for_organisation(
         &self,
         identity: Identity,
         organisation_id: OrganisationId,
     ) -> Result<Permissions, CoreError> {
+        if let Identity::ApiToken(token) = &identity {
+            return self.held_by_token(token, organisation_id).await;
+        }
+
         match self.standing(&identity, organisation_id).await? {
             // The owner holds everything in their own organisation, without a
             // role saying so. Roles are how an owner hands parts of that out;
@@ -281,6 +347,62 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct StubRoles(Vec<Role>);
+
+    impl RoleRepository for StubRoles {
+        async fn insert(&self, _role: Role) -> Result<(), CoreError> {
+            unreachable!("a permission check never writes a role")
+        }
+
+        async fn get_by_id(&self, role_id: RoleId) -> Result<Option<Role>, CoreError> {
+            Ok(self.0.iter().find(|role| role.id == role_id).cloned())
+        }
+
+        async fn list_by_organisation(
+            &self,
+            _organisation_id: OrganisationId,
+        ) -> Result<Vec<Role>, CoreError> {
+            unreachable!("a permission check asks for one role")
+        }
+
+        async fn list_by_names(
+            &self,
+            _organisation_id: OrganisationId,
+            _names: Vec<String>,
+        ) -> Result<Vec<Role>, CoreError> {
+            unreachable!("roles are not looked up by name")
+        }
+
+        async fn update(&self, _role: Role) -> Result<(), CoreError> {
+            unreachable!("a permission check never writes a role")
+        }
+
+        async fn delete(
+            &self,
+            _organisation_id: OrganisationId,
+            _role_id: RoleId,
+        ) -> Result<(), CoreError> {
+            unreachable!("a permission check never writes a role")
+        }
+    }
+
+    struct NoUsers;
+
+    impl UserRepository for NoUsers {
+        async fn upsert_by_email(&self, _user: &User) -> Result<User, CoreError> {
+            unreachable!("a permission check never writes a user")
+        }
+
+        async fn find_by_sub(&self, _sub: &str) -> Result<Option<User>, CoreError> {
+            unreachable!("an API token is never resolved as a user sub")
+        }
+
+        async fn find_by_email(&self, _email: &str) -> Result<Option<User>, CoreError> {
+            unreachable!("an API token is never resolved as a user")
+        }
+    }
+
     struct StubUsers(Option<User>);
 
     impl UserRepository for StubUsers {
@@ -354,12 +476,12 @@ mod tests {
     fn provider(
         organisations: StubOrganisations,
         caller: Option<User>,
-    ) -> RolePermissionProvider<StubOrganisations, StubUsers> {
-        RolePermissionProvider::new(organisations, StubUsers(caller))
+    ) -> RolePermissionProvider<StubOrganisations, StubUsers, StubRoles> {
+        RolePermissionProvider::new(organisations, StubUsers(caller), StubRoles::default())
     }
 
     async fn permissions_of(
-        provider: &RolePermissionProvider<StubOrganisations, StubUsers>,
+        provider: &RolePermissionProvider<StubOrganisations, StubUsers, StubRoles>,
         identity: Identity,
     ) -> Permissions {
         provider
@@ -543,6 +665,203 @@ mod tests {
         let provider = provider(StubOrganisations::missing(), Some(user(OWNER)));
 
         let permissions = permissions_of(&provider, caller(OWNER, Vec::new())).await;
+
+        assert!(permissions.is_empty());
+    }
+
+    const TOKEN_ORGANISATION_OTHER: Uuid = Uuid::from_u128(40);
+
+    fn token_for(role: &Role, creator: Uuid, organisation: Uuid) -> Identity {
+        Identity::ApiToken(autharie_auth::ApiToken::new(
+            Uuid::from_u128(77),
+            organisation,
+            role.id.0,
+            creator,
+            "ci".to_string(),
+        ))
+    }
+
+    async fn token_permissions(
+        organisations: StubOrganisations,
+        roles: Vec<Role>,
+        identity: Identity,
+        asked: Uuid,
+    ) -> Permissions {
+        RolePermissionProvider::new(organisations, NoUsers, StubRoles(roles))
+            .permissions_for_organisation(identity, OrganisationId(asked))
+            .await
+            .expect("answered")
+    }
+
+    #[tokio::test]
+    async fn a_token_of_an_owner_holds_exactly_its_role() {
+        let role = role(
+            "reader",
+            Permissions::VIEW_INSTANCES | Permissions::VIEW_MEMBERS,
+        );
+        let identity = token_for(&role, OWNER, ORGANISATION);
+
+        let permissions = token_permissions(
+            StubOrganisations::owned_by(OWNER),
+            vec![role],
+            identity,
+            ORGANISATION,
+        )
+        .await;
+
+        assert_eq!(
+            permissions,
+            Permissions::VIEW_INSTANCES | Permissions::VIEW_MEMBERS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_of_an_owner_with_an_administrator_role_is_an_administrator() {
+        let role = role("admin", Permissions::ADMINISTRATOR);
+        let identity = token_for(&role, OWNER, ORGANISATION);
+
+        let permissions = token_permissions(
+            StubOrganisations::owned_by(OWNER),
+            vec![role],
+            identity,
+            ORGANISATION,
+        )
+        .await;
+
+        assert!(permissions.can(Permissions::MANAGE_ROLES));
+    }
+
+    #[tokio::test]
+    async fn a_token_of_a_member_is_capped_by_what_the_member_holds() {
+        let wide = role(
+            "wide",
+            Permissions::VIEW_INSTANCES | Permissions::MANAGE_INSTANCES | Permissions::VIEW_MEMBERS,
+        );
+        let held = role(
+            "held",
+            Permissions::VIEW_INSTANCES | Permissions::VIEW_MEMBERS,
+        );
+        let identity = token_for(&wide, SOMEBODY_ELSE, ORGANISATION);
+
+        let permissions = token_permissions(
+            StubOrganisations::owned_by(OWNER).with_member_holding(SOMEBODY_ELSE, vec![held]),
+            vec![wide],
+            identity,
+            ORGANISATION,
+        )
+        .await;
+
+        assert_eq!(
+            permissions,
+            Permissions::VIEW_INSTANCES | Permissions::VIEW_MEMBERS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_whose_creator_left_the_organisation_holds_nothing() {
+        let role = role("reader", Permissions::VIEW_INSTANCES);
+        let identity = token_for(&role, SOMEBODY_ELSE, ORGANISATION);
+
+        let permissions = token_permissions(
+            StubOrganisations::owned_by(OWNER),
+            vec![role],
+            identity,
+            ORGANISATION,
+        )
+        .await;
+
+        assert!(permissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_token_whose_creator_was_demoted_to_nothing_holds_nothing() {
+        let role = role("reader", Permissions::VIEW_INSTANCES);
+        let identity = token_for(&role, SOMEBODY_ELSE, ORGANISATION);
+
+        let permissions = token_permissions(
+            StubOrganisations::owned_by(OWNER).with_member(SOMEBODY_ELSE),
+            vec![role],
+            identity,
+            ORGANISATION,
+        )
+        .await;
+
+        assert!(permissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_token_follows_its_role_when_the_role_changes() {
+        let mut role = role("reader", Permissions::VIEW_INSTANCES);
+        let identity = token_for(&role, OWNER, ORGANISATION);
+        let organisations = StubOrganisations::owned_by(OWNER);
+
+        let before = token_permissions(
+            organisations.clone(),
+            vec![role.clone()],
+            identity.clone(),
+            ORGANISATION,
+        )
+        .await;
+        role.permissions = Permissions::VIEW_MEMBERS.bits();
+        let after = token_permissions(organisations, vec![role], identity, ORGANISATION).await;
+
+        assert_eq!(before, Permissions::VIEW_INSTANCES);
+        assert_eq!(after, Permissions::VIEW_MEMBERS);
+    }
+
+    #[tokio::test]
+    async fn a_token_holds_nothing_in_another_organisation() {
+        let role = role("admin", Permissions::ADMINISTRATOR);
+        let identity = token_for(&role, OWNER, ORGANISATION);
+
+        let permissions = token_permissions(
+            StubOrganisations::owned_by(OWNER),
+            vec![role],
+            identity,
+            TOKEN_ORGANISATION_OTHER,
+        )
+        .await;
+
+        assert!(permissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_token_whose_role_is_gone_or_foreign_holds_nothing() {
+        let gone = role("reader", Permissions::VIEW_INSTANCES);
+        let mut foreign = role("reader", Permissions::VIEW_INSTANCES);
+        foreign.organisation_id = Some(OrganisationId(TOKEN_ORGANISATION_OTHER));
+
+        let without_role = token_permissions(
+            StubOrganisations::owned_by(OWNER),
+            Vec::new(),
+            token_for(&gone, OWNER, ORGANISATION),
+            ORGANISATION,
+        )
+        .await;
+        let with_foreign_role = token_permissions(
+            StubOrganisations::owned_by(OWNER),
+            vec![foreign.clone()],
+            token_for(&foreign, OWNER, ORGANISATION),
+            ORGANISATION,
+        )
+        .await;
+
+        assert!(without_role.is_empty());
+        assert!(with_foreign_role.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_token_of_a_missing_organisation_holds_nothing() {
+        let role = role("admin", Permissions::ADMINISTRATOR);
+        let identity = token_for(&role, OWNER, ORGANISATION);
+
+        let permissions = token_permissions(
+            StubOrganisations::missing(),
+            vec![role],
+            identity,
+            ORGANISATION,
+        )
+        .await;
 
         assert!(permissions.is_empty());
     }

@@ -20,6 +20,7 @@ use crate::handlers::{
     regions::RegionApiDoc,
     releases::ReleaseApiDoc,
     roles::RoleApiDoc,
+    support::SupportApiDoc,
     traces::TracesApiDoc,
     users::UserApiDoc,
 };
@@ -40,6 +41,7 @@ use crate::handlers::{
         (path = "/organisations", api = RoleApiDoc),
         (path = "/organisations", api = MemberApiDoc),
         (path = "/organisations", api = InvitationApiDoc),
+        (path = "/organisations", api = SupportApiDoc),
         (path = "/organisations", api = PermissionsApiDoc),
         (path = "/organisations", api = DeploymentApiDoc),
         (path = "/organisations", api = CloudCredentialApiDoc),
@@ -171,13 +173,16 @@ fn served_paths() -> Vec<&'static str> {
     use crate::handlers::{
         actions, announcements, audit, billing, cloud_credentials, dataplanes, deployments,
         invitations, logs, members, metrics, organisations, permissions, platform, releases, roles,
-        traces, users,
+        support, traces, users,
     };
 
     vec![
         <organisations::create_organisation::CreateOrganisationRoute as TypedPath>::PATH,
+        <organisations::api_tokens::ApiTokensRoute as TypedPath>::PATH,
+        <organisations::api_tokens::ApiTokenRoute as TypedPath>::PATH,
         <organisations::list_offers::OffersRoute as TypedPath>::PATH,
         <organisations::enabled_features::FeatureFlagsRoute as TypedPath>::PATH,
+        <organisations::exit_surveys::ExitSurveysRoute as TypedPath>::PATH,
         <deployments::list_deployments::ListDeploymentsRoute as TypedPath>::PATH,
         <deployments::create_deployment::CreateDeploymentRoute as TypedPath>::PATH,
         <deployments::get_deployment::GetDeploymentRoute as TypedPath>::PATH,
@@ -222,8 +227,13 @@ fn served_paths() -> Vec<&'static str> {
         <deployments::agent_servers::AgentServerDiscoverRoute as TypedPath>::PATH,
         <deployments::smtp::SmtpRoute as TypedPath>::PATH,
         <deployments::smtp::BrandingRealmsRoute as TypedPath>::PATH,
+        <deployments::domains::DomainsRoute as TypedPath>::PATH,
+        <deployments::domains::DomainRoute as TypedPath>::PATH,
+        <deployments::domains::VerifyDomainRoute as TypedPath>::PATH,
         <deployments::iam::IamRequestsRoute as TypedPath>::PATH,
         <deployments::iam::IamRequestRoute as TypedPath>::PATH,
+        <deployments::auth_pages::AuthPagesRoute as TypedPath>::PATH,
+        <deployments::auth_pages::AuthPageRoute as TypedPath>::PATH,
         <deployments::themes::ThemesRoute as TypedPath>::PATH,
         <deployments::themes::ThemeRoute as TypedPath>::PATH,
         <deployments::themes::ThemeActivateRoute as TypedPath>::PATH,
@@ -238,6 +248,11 @@ fn served_paths() -> Vec<&'static str> {
         <invitations::invitations::InvitationsRoute as TypedPath>::PATH,
         <invitations::invitations::InvitationRoute as TypedPath>::PATH,
         <invitations::accept::AcceptInvitationRoute as TypedPath>::PATH,
+        <support::tickets::TicketsRoute as TypedPath>::PATH,
+        <support::tickets::TicketRoute as TypedPath>::PATH,
+        <support::tickets::TicketMessagesRoute as TypedPath>::PATH,
+        <support::tickets::ResolveTicketRoute as TypedPath>::PATH,
+        <support::tickets::ReopenTicketRoute as TypedPath>::PATH,
         <permissions::my_permissions::MyPermissionsRoute as TypedPath>::PATH,
         <deployments::read_logs::ReadLogsRoute as TypedPath>::PATH,
         <logs::search_logs::SearchLogsRoute as TypedPath>::PATH,
@@ -301,6 +316,8 @@ fn served_paths() -> Vec<&'static str> {
         // above -- this one hid a documented path that did not match where
         // the route actually answers, not just an undocumented route.
         <platform::signals::SignalsRoute as TypedPath>::PATH,
+        <platform::exit_surveys::ExitSurveysRoute as TypedPath>::PATH,
+        <platform::revenue::RevenueRoute as TypedPath>::PATH,
         <platform::deployment_uptime::DeploymentUptimeRoute as TypedPath>::PATH,
         <platform::deployment_downtime::DeploymentDowntimeRoute as TypedPath>::PATH,
         <platform::dataplane_upgrades::DataplaneUpgradeRoute as TypedPath>::PATH,

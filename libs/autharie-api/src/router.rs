@@ -24,7 +24,8 @@ use crate::{
         deployments::deployment_routes, invitations::invitation_routes, logs::logs_routes,
         members::member_routes, metrics::metrics_routes, organisations::organisation_routes,
         permissions::permissions_routes, platform::platform_routes, regions::regions_routes,
-        releases::releases_routes, roles::role_routes, traces::traces_routes, users::user_routes,
+        releases::releases_routes, roles::role_routes, support::support_routes,
+        traces::traces_routes, users::user_routes,
     },
     openapi::ApiDoc,
     state::AppState,
@@ -41,6 +42,7 @@ pub async fn service_auth_middleware(
 async fn service_auth<T, F, Fut>(State(state): State<T>, req: Request, next: F) -> Response
 where
     T: autharie_core::auth::ports::AuthService
+        + autharie_core::api_tokens::ports::ApiTokenAuthenticator
         + autharie_core::user::ports::UserService
         + autharie_core::organisation::ports::OrganisationMcpSwitch
         + Clone
@@ -108,6 +110,7 @@ pub fn router(state: AppState) -> Result<Router, ApiError> {
         .merge(member_routes(state.clone()))
         .merge(permissions_routes(state.clone()))
         .merge(invitation_routes(state.clone()))
+        .merge(support_routes(state.clone()))
         .merge(deployment_routes(state.clone()))
         .merge(cloud_credential_routes(state.clone()))
         .merge(cloud_providers_routes(state.clone()))
@@ -221,6 +224,22 @@ mod tests {
                     }))
                 }
             })
+        }
+    }
+
+    impl autharie_core::api_tokens::ports::ApiTokenAuthenticator for FakeAuthService {
+        fn authenticate_api_token(
+            &self,
+            _bearer: &str,
+        ) -> impl Future<Output = Result<Identity, CoreError>> + Send {
+            Box::pin(async move { Err(CoreError::InvalidIdentity) })
+        }
+
+        fn record_api_token_use(
+            &self,
+            _id: autharie_core::api_tokens::ApiTokenId,
+        ) -> impl Future<Output = Result<(), CoreError>> + Send {
+            Box::pin(async move { Ok(()) })
         }
     }
 

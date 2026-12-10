@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{IamError, IamRealm};
@@ -18,6 +19,17 @@ pub const MAX_REDIRECT_URI_CHARS: usize = 2048;
 pub const MAX_WEB_ORIGINS: usize = 10;
 pub const MAX_TOKEN_LIFETIME_SECONDS: i64 = 2_592_000;
 pub const MAX_BACKCHANNEL_LOGOUT_URI_CHARS: usize = 2048;
+pub const MAX_ROLE_NAME_CHARS: usize = 100;
+pub const MAX_ROLE_DESCRIPTION_CHARS: usize = 500;
+pub const MAX_ORGANISATION_NAME_CHARS: usize = 100;
+pub const MAX_ORGANISATION_ALIAS_CHARS: usize = 63;
+pub const MAX_ORGANISATION_DESCRIPTION_CHARS: usize = 500;
+pub const MAX_ORGANISATION_DOMAIN_CHARS: usize = 253;
+pub const MAX_DOMAIN_LABEL_CHARS: usize = 63;
+pub const MAX_PERMISSIONS: usize = 100;
+pub const MAX_PERMISSION_CHARS: usize = 64;
+pub const MAX_TEMPLATE_NAME_CHARS: usize = 100;
+pub const MAX_TEMPLATE_BODY_BYTES: usize = 256 * 1024;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,10 +57,27 @@ pub enum IamOperationKind {
     ApplicationsUpdate,
     ApplicationsDelete,
     ApplicationsRevealSecret,
+    RolesList,
+    RolesGet,
+    RolesCreate,
+    RolesUpdate,
+    RolesDelete,
+    OrganisationsList,
+    OrganisationsGet,
+    OrganisationsCreate,
+    OrganisationsUpdate,
+    OrganisationsDelete,
+    EmailTemplatesList,
+    EmailTemplatesGet,
+    EmailTemplatesVariables,
+    EmailTemplatesExport,
+    EmailTemplatesCreate,
+    EmailTemplatesRename,
+    EmailTemplatesDelete,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 34] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -66,6 +95,23 @@ impl IamOperationKind {
         Self::ApplicationsUpdate,
         Self::ApplicationsDelete,
         Self::ApplicationsRevealSecret,
+        Self::RolesList,
+        Self::RolesGet,
+        Self::RolesCreate,
+        Self::RolesUpdate,
+        Self::RolesDelete,
+        Self::OrganisationsList,
+        Self::OrganisationsGet,
+        Self::OrganisationsCreate,
+        Self::OrganisationsUpdate,
+        Self::OrganisationsDelete,
+        Self::EmailTemplatesList,
+        Self::EmailTemplatesGet,
+        Self::EmailTemplatesVariables,
+        Self::EmailTemplatesExport,
+        Self::EmailTemplatesCreate,
+        Self::EmailTemplatesRename,
+        Self::EmailTemplatesDelete,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -87,6 +133,23 @@ impl IamOperationKind {
             Self::ApplicationsUpdate => "applications.update",
             Self::ApplicationsDelete => "applications.delete",
             Self::ApplicationsRevealSecret => "applications.reveal_secret",
+            Self::RolesList => "roles.list",
+            Self::RolesGet => "roles.get",
+            Self::RolesCreate => "roles.create",
+            Self::RolesUpdate => "roles.update",
+            Self::RolesDelete => "roles.delete",
+            Self::OrganisationsList => "organisations.list",
+            Self::OrganisationsGet => "organisations.get",
+            Self::OrganisationsCreate => "organisations.create",
+            Self::OrganisationsUpdate => "organisations.update",
+            Self::OrganisationsDelete => "organisations.delete",
+            Self::EmailTemplatesList => "email_templates.list",
+            Self::EmailTemplatesGet => "email_templates.get",
+            Self::EmailTemplatesVariables => "email_templates.variables",
+            Self::EmailTemplatesExport => "email_templates.export",
+            Self::EmailTemplatesCreate => "email_templates.create",
+            Self::EmailTemplatesRename => "email_templates.rename",
+            Self::EmailTemplatesDelete => "email_templates.delete",
         }
     }
 
@@ -109,15 +172,41 @@ impl IamOperationKind {
             "applications.update" => Some(Self::ApplicationsUpdate),
             "applications.delete" => Some(Self::ApplicationsDelete),
             "applications.reveal_secret" => Some(Self::ApplicationsRevealSecret),
+            "roles.list" => Some(Self::RolesList),
+            "roles.get" => Some(Self::RolesGet),
+            "roles.create" => Some(Self::RolesCreate),
+            "roles.update" => Some(Self::RolesUpdate),
+            "roles.delete" => Some(Self::RolesDelete),
+            "organisations.list" => Some(Self::OrganisationsList),
+            "organisations.get" => Some(Self::OrganisationsGet),
+            "organisations.create" => Some(Self::OrganisationsCreate),
+            "organisations.update" => Some(Self::OrganisationsUpdate),
+            "organisations.delete" => Some(Self::OrganisationsDelete),
+            "email_templates.list" => Some(Self::EmailTemplatesList),
+            "email_templates.get" => Some(Self::EmailTemplatesGet),
+            "email_templates.variables" => Some(Self::EmailTemplatesVariables),
+            "email_templates.export" => Some(Self::EmailTemplatesExport),
+            "email_templates.create" => Some(Self::EmailTemplatesCreate),
+            "email_templates.rename" => Some(Self::EmailTemplatesRename),
+            "email_templates.delete" => Some(Self::EmailTemplatesDelete),
             _ => None,
         }
     }
 
     pub fn access(&self) -> IamAccess {
         match self {
-            Self::ApplicationsList | Self::ApplicationsGet | Self::UsersList | Self::UsersGet => {
-                IamAccess::Read
-            }
+            Self::ApplicationsList
+            | Self::ApplicationsGet
+            | Self::UsersList
+            | Self::UsersGet
+            | Self::RolesList
+            | Self::RolesGet
+            | Self::OrganisationsList
+            | Self::OrganisationsGet
+            | Self::EmailTemplatesList
+            | Self::EmailTemplatesGet
+            | Self::EmailTemplatesVariables
+            | Self::EmailTemplatesExport => IamAccess::Read,
             Self::AdminAccessIssue
             | Self::AdminUserIssue
             | Self::RealmsCreate
@@ -130,7 +219,16 @@ impl IamOperationKind {
             | Self::ApplicationsCreate
             | Self::ApplicationsUpdate
             | Self::ApplicationsDelete
-            | Self::ApplicationsRevealSecret => IamAccess::Write,
+            | Self::ApplicationsRevealSecret
+            | Self::RolesCreate
+            | Self::RolesUpdate
+            | Self::RolesDelete
+            | Self::OrganisationsCreate
+            | Self::OrganisationsUpdate
+            | Self::OrganisationsDelete
+            | Self::EmailTemplatesCreate
+            | Self::EmailTemplatesRename
+            | Self::EmailTemplatesDelete => IamAccess::Write,
         }
     }
 }
@@ -667,6 +765,372 @@ fn redirect_entries(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleName(String);
+
+impl RoleName {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("a role name is required"));
+        }
+        if value.chars().count() > MAX_ROLE_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "a role name is at most {MAX_ROLE_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a role name may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleDescription(String);
+
+impl RoleDescription {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        if value.chars().count() > MAX_ROLE_DESCRIPTION_CHARS {
+            return Err(IamError::invalid(format!(
+                "a role description is at most {MAX_ROLE_DESCRIPTION_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a role description may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permission(String);
+
+impl Permission {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let valid = !value.is_empty()
+            && value.len() <= MAX_PERMISSION_CHARS
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'));
+
+        if !valid {
+            return Err(IamError::invalid(format!(
+                "a permission is 1 to {MAX_PERMISSION_CHARS} letters, digits, '_', '.', ':' or '-'"
+            )));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn permissions(values: &[&str]) -> Result<Vec<Permission>, IamError> {
+    parse_list(values, MAX_PERMISSIONS, "permissions", Permission::parse)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoleUpdateInput<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<Option<&'a str>>,
+    pub require_mfa: Option<bool>,
+    pub permissions: Option<&'a [&'a str]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganisationName(String);
+
+impl OrganisationName {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("an organisation name is required"));
+        }
+        if value.chars().count() > MAX_ORGANISATION_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "an organisation name is at most {MAX_ORGANISATION_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "an organisation name may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganisationAlias(String);
+
+impl OrganisationAlias {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let mut chars = value.chars();
+        let first_ok = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        let rest_ok = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+
+        if !first_ok || !rest_ok || value.len() > MAX_ORGANISATION_ALIAS_CHARS {
+            return Err(IamError::invalid(format!(
+                "an organisation alias is 1 to {MAX_ORGANISATION_ALIAS_CHARS} lowercase letters, digits or '-', starting with a letter or a digit"
+            )));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganisationDescription(String);
+
+impl OrganisationDescription {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        if value.chars().count() > MAX_ORGANISATION_DESCRIPTION_CHARS {
+            return Err(IamError::invalid(format!(
+                "an organisation description is at most {MAX_ORGANISATION_DESCRIPTION_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "an organisation description may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganisationDomain(String);
+
+impl OrganisationDomain {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.to_ascii_lowercase();
+        let valid = !value.is_empty()
+            && value.len() <= MAX_ORGANISATION_DOMAIN_CHARS
+            && value.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= MAX_DOMAIN_LABEL_CHARS
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            });
+
+        if !valid {
+            return Err(IamError::invalid(format!(
+                "an organisation domain is a hostname of at most {MAX_ORGANISATION_DOMAIN_CHARS} characters"
+            )));
+        }
+
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedirectUrl(String);
+
+impl RedirectUrl {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        RedirectUri::parse(value, false).map_err(|_| {
+            IamError::invalid(format!(
+                "a redirect URL is an absolute https URL (http on localhost), at most {MAX_REDIRECT_URI_CHARS} characters, without a fragment"
+            ))
+        })?;
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OrganisationUpdateInput<'a> {
+    pub name: Option<&'a str>,
+    pub alias: Option<&'a str>,
+    pub description: Option<Option<&'a str>>,
+    pub domain: Option<Option<&'a str>>,
+    pub enabled: Option<bool>,
+    pub redirect_url: Option<Option<&'a str>>,
+}
+
+fn setting<T>(
+    value: Option<Option<&str>>,
+    parse: impl Fn(&str) -> Result<T, IamError>,
+) -> Result<Option<Setting<T>>, IamError> {
+    value
+        .map(|value| value.map_or(Ok(Setting::Clear), |text| parse(text).map(Setting::Set)))
+        .transpose()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateName(String);
+
+impl TemplateName {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("a template name is required"));
+        }
+        if value.chars().count() > MAX_TEMPLATE_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "a template name is at most {MAX_TEMPLATE_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a template name may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailType {
+    ResetPassword,
+    MagicLink,
+    EmailVerification,
+}
+
+impl EmailType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ResetPassword => "reset_password",
+            Self::MagicLink => "magic_link",
+            Self::EmailVerification => "email_verification",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        match value {
+            "reset_password" => Ok(Self::ResetPassword),
+            "magic_link" => Ok(Self::MagicLink),
+            "email_verification" => Ok(Self::EmailVerification),
+            _ => Err(IamError::invalid(
+                "an email type is reset_password, magic_link or email_verification",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Json,
+    Mjml,
+}
+
+impl ExportFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Mjml => "mjml",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        match value {
+            "json" => Ok(Self::Json),
+            "mjml" => Ok(Self::Mjml),
+            _ => Err(IamError::invalid("an export format is json or mjml")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplateBody {
+    Mjml(String),
+    Structure(Value),
+}
+
+impl TemplateBody {
+    pub fn parse(mjml: Option<&str>, structure: Option<&Value>) -> Result<Self, IamError> {
+        match (mjml, structure) {
+            (Some(_), Some(_)) => Err(IamError::invalid(
+                "a template takes either mjml or a structure, not both",
+            )),
+            (None, None) => Err(IamError::invalid(
+                "a template needs either mjml or a structure",
+            )),
+            (Some(mjml), None) => {
+                if mjml.trim().is_empty() {
+                    return Err(IamError::invalid("the mjml is empty"));
+                }
+                if mjml.len() > MAX_TEMPLATE_BODY_BYTES {
+                    return Err(IamError::invalid(format!(
+                        "the mjml is at most {} KiB",
+                        MAX_TEMPLATE_BODY_BYTES / 1024
+                    )));
+                }
+
+                Ok(Self::Mjml(mjml.to_string()))
+            }
+            (None, Some(structure)) => {
+                if !structure.is_object() {
+                    return Err(IamError::invalid("a structure is a JSON object"));
+                }
+                let size = serde_json::to_vec(structure)
+                    .map_err(|_| IamError::invalid("the structure is not valid JSON"))?
+                    .len();
+                if size > MAX_TEMPLATE_BODY_BYTES {
+                    return Err(IamError::invalid(format!(
+                        "the structure is at most {} KiB",
+                        MAX_TEMPLATE_BODY_BYTES / 1024
+                    )));
+                }
+
+                Ok(Self::Structure(structure.clone()))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamOperation {
     ApplicationsList {
         page: Page,
@@ -740,6 +1204,85 @@ pub enum IamOperation {
         id: Uuid,
     },
     ApplicationsRevealSecret {
+        id: Uuid,
+    },
+    RolesList {
+        page: Page,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+    },
+    RolesGet {
+        id: Uuid,
+    },
+    RolesCreate {
+        name: RoleName,
+        description: Option<RoleDescription>,
+        permissions: Vec<Permission>,
+    },
+    RolesUpdate {
+        id: Uuid,
+        name: Option<RoleName>,
+        description: Option<Setting<RoleDescription>>,
+        require_mfa: Option<bool>,
+        permissions: Option<Vec<Permission>>,
+    },
+    RolesDelete {
+        id: Uuid,
+    },
+    OrganisationsList {
+        page: Page,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+    },
+    OrganisationsGet {
+        id: Uuid,
+    },
+    OrganisationsCreate {
+        name: OrganisationName,
+        alias: OrganisationAlias,
+        description: Option<OrganisationDescription>,
+        domain: Option<OrganisationDomain>,
+        enabled: bool,
+        redirect_url: Option<RedirectUrl>,
+    },
+    OrganisationsUpdate {
+        id: Uuid,
+        name: Option<OrganisationName>,
+        alias: Option<OrganisationAlias>,
+        description: Option<Setting<OrganisationDescription>>,
+        domain: Option<Setting<OrganisationDomain>>,
+        enabled: Option<bool>,
+        redirect_url: Option<Setting<RedirectUrl>>,
+    },
+    OrganisationsDelete {
+        id: Uuid,
+    },
+    EmailTemplatesList {
+        page: Page,
+        limit: PageSize,
+        search: Option<SearchTerm>,
+        email_type: Option<EmailType>,
+    },
+    EmailTemplatesGet {
+        id: Uuid,
+    },
+    EmailTemplatesVariables {
+        email_type: EmailType,
+    },
+    EmailTemplatesExport {
+        id: Uuid,
+        format: ExportFormat,
+    },
+    EmailTemplatesCreate {
+        name: TemplateName,
+        email_type: EmailType,
+        body: TemplateBody,
+    },
+    EmailTemplatesRename {
+        id: Uuid,
+        name: TemplateName,
+    },
+    EmailTemplatesDelete {
         id: Uuid,
     },
 }
@@ -877,6 +1420,169 @@ impl IamOperation {
         })
     }
 
+    pub fn roles_list(
+        page: Option<u32>,
+        limit: Option<u32>,
+        search: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::RolesList {
+            page: page.map_or(Ok(Page::first()), Page::parse)?,
+            limit: limit.map_or(Ok(PageSize::default()), PageSize::parse)?,
+            search: search.map(SearchTerm::parse).transpose()?.flatten(),
+        })
+    }
+
+    pub fn roles_create(
+        name: &str,
+        description: Option<&str>,
+        permissions_in: Option<&[&str]>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::RolesCreate {
+            name: RoleName::parse(name)?,
+            description: description.map(RoleDescription::parse).transpose()?,
+            permissions: permissions(permissions_in.unwrap_or_default())?,
+        })
+    }
+
+    pub fn roles_update(id: Uuid, input: RoleUpdateInput<'_>) -> Result<Self, IamError> {
+        let name = input.name.map(RoleName::parse).transpose()?;
+        let description = input
+            .description
+            .map(|value| {
+                value.map_or(Ok(Setting::Clear), |text| {
+                    RoleDescription::parse(text).map(Setting::Set)
+                })
+            })
+            .transpose()?;
+        let permissions = input.permissions.map(permissions).transpose()?;
+
+        if name.is_none()
+            && description.is_none()
+            && input.require_mfa.is_none()
+            && permissions.is_none()
+        {
+            return Err(IamError::invalid("an update changes at least one field"));
+        }
+
+        Ok(Self::RolesUpdate {
+            id,
+            name,
+            description,
+            require_mfa: input.require_mfa,
+            permissions,
+        })
+    }
+
+    pub fn organisations_list(
+        page: Option<u32>,
+        limit: Option<u32>,
+        search: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::OrganisationsList {
+            page: page.map_or(Ok(Page::first()), Page::parse)?,
+            limit: limit.map_or(Ok(PageSize::default()), PageSize::parse)?,
+            search: search.map(SearchTerm::parse).transpose()?.flatten(),
+        })
+    }
+
+    pub fn organisations_create(
+        name: &str,
+        alias: &str,
+        description: Option<&str>,
+        domain: Option<&str>,
+        enabled: Option<bool>,
+        redirect_url: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::OrganisationsCreate {
+            name: OrganisationName::parse(name)?,
+            alias: OrganisationAlias::parse(alias)?,
+            description: description
+                .map(OrganisationDescription::parse)
+                .transpose()?,
+            domain: domain.map(OrganisationDomain::parse).transpose()?,
+            enabled: enabled.unwrap_or(true),
+            redirect_url: redirect_url.map(RedirectUrl::parse).transpose()?,
+        })
+    }
+
+    pub fn organisations_update(
+        id: Uuid,
+        input: OrganisationUpdateInput<'_>,
+    ) -> Result<Self, IamError> {
+        let name = input.name.map(OrganisationName::parse).transpose()?;
+        let alias = input.alias.map(OrganisationAlias::parse).transpose()?;
+        let description = setting(input.description, OrganisationDescription::parse)?;
+        let domain = setting(input.domain, OrganisationDomain::parse)?;
+        let redirect_url = setting(input.redirect_url, RedirectUrl::parse)?;
+
+        if name.is_none()
+            && alias.is_none()
+            && description.is_none()
+            && domain.is_none()
+            && input.enabled.is_none()
+            && redirect_url.is_none()
+        {
+            return Err(IamError::invalid("an update changes at least one field"));
+        }
+
+        Ok(Self::OrganisationsUpdate {
+            id,
+            name,
+            alias,
+            description,
+            domain,
+            enabled: input.enabled,
+            redirect_url,
+        })
+    }
+
+    pub fn email_templates_list(
+        page: Option<u32>,
+        limit: Option<u32>,
+        search: Option<&str>,
+        email_type: Option<&str>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesList {
+            page: page.map_or(Ok(Page::first()), Page::parse)?,
+            limit: limit.map_or(Ok(PageSize::default()), PageSize::parse)?,
+            search: search.map(SearchTerm::parse).transpose()?.flatten(),
+            email_type: email_type.map(EmailType::parse).transpose()?,
+        })
+    }
+
+    pub fn email_templates_variables(email_type: &str) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesVariables {
+            email_type: EmailType::parse(email_type)?,
+        })
+    }
+
+    pub fn email_templates_export(id: Uuid, format: &str) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesExport {
+            id,
+            format: ExportFormat::parse(format)?,
+        })
+    }
+
+    pub fn email_templates_create(
+        name: &str,
+        email_type: &str,
+        mjml: Option<&str>,
+        structure: Option<&Value>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesCreate {
+            name: TemplateName::parse(name)?,
+            email_type: EmailType::parse(email_type)?,
+            body: TemplateBody::parse(mjml, structure)?,
+        })
+    }
+
+    pub fn email_templates_rename(id: Uuid, name: &str) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesRename {
+            id,
+            name: TemplateName::parse(name)?,
+        })
+    }
+
     pub fn realms_create(name: &str, display_name: Option<&str>) -> Result<Self, IamError> {
         Ok(Self::RealmsCreate {
             name: IamRealm::parse(name).map_err(|error| IamError::invalid(error.to_string()))?,
@@ -903,6 +1609,23 @@ impl IamOperation {
             Self::ApplicationsUpdate { .. } => IamOperationKind::ApplicationsUpdate,
             Self::ApplicationsDelete { .. } => IamOperationKind::ApplicationsDelete,
             Self::ApplicationsRevealSecret { .. } => IamOperationKind::ApplicationsRevealSecret,
+            Self::RolesList { .. } => IamOperationKind::RolesList,
+            Self::RolesGet { .. } => IamOperationKind::RolesGet,
+            Self::RolesCreate { .. } => IamOperationKind::RolesCreate,
+            Self::RolesUpdate { .. } => IamOperationKind::RolesUpdate,
+            Self::RolesDelete { .. } => IamOperationKind::RolesDelete,
+            Self::OrganisationsList { .. } => IamOperationKind::OrganisationsList,
+            Self::OrganisationsGet { .. } => IamOperationKind::OrganisationsGet,
+            Self::OrganisationsCreate { .. } => IamOperationKind::OrganisationsCreate,
+            Self::OrganisationsUpdate { .. } => IamOperationKind::OrganisationsUpdate,
+            Self::OrganisationsDelete { .. } => IamOperationKind::OrganisationsDelete,
+            Self::EmailTemplatesList { .. } => IamOperationKind::EmailTemplatesList,
+            Self::EmailTemplatesGet { .. } => IamOperationKind::EmailTemplatesGet,
+            Self::EmailTemplatesVariables { .. } => IamOperationKind::EmailTemplatesVariables,
+            Self::EmailTemplatesExport { .. } => IamOperationKind::EmailTemplatesExport,
+            Self::EmailTemplatesCreate { .. } => IamOperationKind::EmailTemplatesCreate,
+            Self::EmailTemplatesRename { .. } => IamOperationKind::EmailTemplatesRename,
+            Self::EmailTemplatesDelete { .. } => IamOperationKind::EmailTemplatesDelete,
         }
     }
 
@@ -1033,7 +1756,24 @@ mod tests {
                 | IamOperationKind::ApplicationsCreate
                 | IamOperationKind::ApplicationsUpdate
                 | IamOperationKind::ApplicationsDelete
-                | IamOperationKind::ApplicationsRevealSecret => kind,
+                | IamOperationKind::ApplicationsRevealSecret
+                | IamOperationKind::RolesList
+                | IamOperationKind::RolesGet
+                | IamOperationKind::RolesCreate
+                | IamOperationKind::RolesUpdate
+                | IamOperationKind::RolesDelete
+                | IamOperationKind::OrganisationsList
+                | IamOperationKind::OrganisationsGet
+                | IamOperationKind::OrganisationsCreate
+                | IamOperationKind::OrganisationsUpdate
+                | IamOperationKind::OrganisationsDelete
+                | IamOperationKind::EmailTemplatesList
+                | IamOperationKind::EmailTemplatesGet
+                | IamOperationKind::EmailTemplatesVariables
+                | IamOperationKind::EmailTemplatesExport
+                | IamOperationKind::EmailTemplatesCreate
+                | IamOperationKind::EmailTemplatesRename
+                | IamOperationKind::EmailTemplatesDelete => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -1715,5 +2455,596 @@ mod tests {
         assert_eq!(operation.access(), IamAccess::Write);
         assert!(operation.check_realm("customers").is_ok());
         assert!(IamOperationKind::ALL.contains(&IamOperationKind::ApplicationsRevealSecret));
+    }
+
+    fn role_update(input: RoleUpdateInput<'_>) -> Result<IamOperation, IamError> {
+        IamOperation::roles_update(Uuid::nil(), input)
+    }
+
+    #[test]
+    fn spec_iam_roles_3_list_and_get_read_and_create_update_and_delete_write() {
+        let id = Uuid::nil();
+        let operations = [
+            IamOperation::roles_list(None, None, None).unwrap(),
+            IamOperation::RolesGet { id },
+            IamOperation::roles_create("Auditor", None, None).unwrap(),
+            role_update(RoleUpdateInput {
+                require_mfa: Some(true),
+                ..Default::default()
+            })
+            .unwrap(),
+            IamOperation::RolesDelete { id },
+        ];
+        let expected = [
+            ("roles.list", IamAccess::Read),
+            ("roles.get", IamAccess::Read),
+            ("roles.create", IamAccess::Write),
+            ("roles.update", IamAccess::Write),
+            ("roles.delete", IamAccess::Write),
+        ];
+
+        for (operation, (name, access)) in operations.iter().zip(expected) {
+            assert_eq!(operation.kind().as_str(), name);
+            assert_eq!(operation.access(), access);
+            assert_eq!(operation.kind().access(), access);
+            assert_eq!(IamOperationKind::parse(name), Some(operation.kind()));
+            assert!(IamOperationKind::ALL.contains(&operation.kind()));
+            assert!(operation.check_realm("customers").is_ok());
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_roles_list_defaults_and_is_bounded_like_the_others() {
+        assert_eq!(
+            IamOperation::roles_list(None, None, None).unwrap(),
+            IamOperation::RolesList {
+                page: Page::first(),
+                limit: PageSize::parse(25).unwrap(),
+                search: None,
+            }
+        );
+        assert!(IamOperation::roles_list(Some(0), None, None).is_err());
+        assert!(IamOperation::roles_list(None, Some(51), None).is_err());
+        assert!(IamOperation::roles_list(None, None, Some("a\nb")).is_err());
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_role_name_is_trimmed_bounded_and_holds_no_control_character() {
+        assert_eq!(RoleName::parse("  Auditor ").unwrap().as_str(), "Auditor");
+        assert!(RoleName::parse(&"é".repeat(MAX_ROLE_NAME_CHARS)).is_ok());
+        assert!(RoleName::parse(&"a".repeat(MAX_ROLE_NAME_CHARS + 1)).is_err());
+        assert!(RoleName::parse("").is_err());
+        assert!(RoleName::parse("  \t ").is_err());
+        assert!(RoleName::parse("a\nb").is_err());
+        assert!(IamOperation::roles_create(" ", None, None).is_err());
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_role_description_is_bounded_and_holds_no_control_character() {
+        assert!(RoleDescription::parse("").is_ok());
+        assert_eq!(RoleDescription::parse("Reads").unwrap().as_str(), "Reads");
+        assert!(RoleDescription::parse(&"é".repeat(MAX_ROLE_DESCRIPTION_CHARS)).is_ok());
+        assert!(RoleDescription::parse(&"a".repeat(MAX_ROLE_DESCRIPTION_CHARS + 1)).is_err());
+        assert!(RoleDescription::parse("a\tb").is_err());
+        assert!(
+            IamOperation::roles_create(
+                "R",
+                Some(&"a".repeat(MAX_ROLE_DESCRIPTION_CHARS + 1)),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn spec_iam_roles_1_a_permission_is_one_to_64_characters_of_a_small_alphabet() {
+        for valid in [
+            "read",
+            "users:read",
+            "a.b-c_d:E9",
+            &"a".repeat(MAX_PERMISSION_CHARS),
+        ] {
+            assert_eq!(Permission::parse(valid).unwrap().as_str(), valid);
+        }
+        for invalid in [
+            "",
+            " read",
+            "read ",
+            "a b",
+            "a/b",
+            "é",
+            "a\nb",
+            &"a".repeat(MAX_PERMISSION_CHARS + 1),
+        ] {
+            assert!(Permission::parse(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_roles_1_permissions_hold_at_most_100_and_repeats_collapse() {
+        let hundred: Vec<String> = (0..100).map(|i| format!("p{i}")).collect();
+        let hundred: Vec<&str> = hundred.iter().map(String::as_str).collect();
+        let mut many = hundred.clone();
+        many.push("extra");
+
+        assert!(IamOperation::roles_create("R", None, Some(&hundred)).is_ok());
+        assert!(IamOperation::roles_create("R", None, Some(&many)).is_err());
+        assert!(IamOperation::roles_create("R", None, Some(&["bad perm"])).is_err());
+
+        let IamOperation::RolesCreate { permissions, .. } =
+            IamOperation::roles_create("R", None, Some(&["a", "b", "a"])).unwrap()
+        else {
+            panic!("a create");
+        };
+        let kept: Vec<_> = permissions.iter().map(Permission::as_str).collect();
+        assert_eq!(kept, ["a", "b"]);
+
+        let IamOperation::RolesCreate { permissions, .. } =
+            IamOperation::roles_create("R", None, None).unwrap()
+        else {
+            panic!("a create");
+        };
+        assert!(permissions.is_empty());
+    }
+
+    #[test]
+    fn spec_iam_roles_1_an_update_needs_a_field_and_a_null_description_clears() {
+        assert!(role_update(RoleUpdateInput::default()).is_err());
+        assert!(
+            role_update(RoleUpdateInput {
+                permissions: Some(&[]),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            role_update(RoleUpdateInput {
+                name: Some(" "),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            role_update(RoleUpdateInput {
+                permissions: Some(&["a b"]),
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        let IamOperation::RolesUpdate {
+            name,
+            description,
+            require_mfa,
+            permissions,
+            ..
+        } = role_update(RoleUpdateInput {
+            description: Some(None),
+            ..Default::default()
+        })
+        .unwrap()
+        else {
+            panic!("an update");
+        };
+        assert_eq!(name, None);
+        assert_eq!(description, Some(Setting::Clear));
+        assert_eq!(require_mfa, None);
+        assert_eq!(permissions, None);
+
+        let IamOperation::RolesUpdate { description, .. } = role_update(RoleUpdateInput {
+            description: Some(Some("Reads")),
+            ..Default::default()
+        })
+        .unwrap() else {
+            panic!("an update");
+        };
+        assert_eq!(
+            description,
+            Some(Setting::Set(RoleDescription::parse("Reads").unwrap()))
+        );
+    }
+
+    #[test]
+    fn spec_iam_email_templates_3_four_operations_read_and_three_write() {
+        let id = Uuid::nil();
+        let operations = [
+            IamOperation::email_templates_list(None, None, None, None).unwrap(),
+            IamOperation::EmailTemplatesGet { id },
+            IamOperation::email_templates_variables("magic_link").unwrap(),
+            IamOperation::email_templates_export(id, "mjml").unwrap(),
+            IamOperation::email_templates_create("Welcome", "magic_link", Some("<mjml/>"), None)
+                .unwrap(),
+            IamOperation::email_templates_rename(id, "Welcome").unwrap(),
+            IamOperation::EmailTemplatesDelete { id },
+        ];
+        let expected = [
+            ("email_templates.list", IamAccess::Read),
+            ("email_templates.get", IamAccess::Read),
+            ("email_templates.variables", IamAccess::Read),
+            ("email_templates.export", IamAccess::Read),
+            ("email_templates.create", IamAccess::Write),
+            ("email_templates.rename", IamAccess::Write),
+            ("email_templates.delete", IamAccess::Write),
+        ];
+
+        for (operation, (name, access)) in operations.iter().zip(expected) {
+            assert_eq!(operation.kind().as_str(), name);
+            assert_eq!(operation.access(), access);
+            assert_eq!(operation.kind().access(), access);
+            assert_eq!(IamOperationKind::parse(name), Some(operation.kind()));
+            assert!(IamOperationKind::ALL.contains(&operation.kind()));
+            assert!(operation.check_realm("customers").is_ok());
+        }
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_list_defaults_and_filters_on_a_known_type() {
+        assert_eq!(
+            IamOperation::email_templates_list(None, None, None, None).unwrap(),
+            IamOperation::EmailTemplatesList {
+                page: Page::first(),
+                limit: PageSize::parse(25).unwrap(),
+                search: None,
+                email_type: None,
+            }
+        );
+        assert!(matches!(
+            IamOperation::email_templates_list(Some(2), Some(50), Some(" a "), Some("magic_link"))
+                .unwrap(),
+            IamOperation::EmailTemplatesList {
+                email_type: Some(EmailType::MagicLink),
+                ..
+            }
+        ));
+        assert!(IamOperation::email_templates_list(Some(0), None, None, None).is_err());
+        assert!(IamOperation::email_templates_list(None, Some(51), None, None).is_err());
+        assert!(IamOperation::email_templates_list(None, None, Some("a\nb"), None).is_err());
+        assert!(IamOperation::email_templates_list(None, None, None, Some("welcome")).is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_name_is_trimmed_bounded_and_holds_no_control_character() {
+        assert_eq!(
+            TemplateName::parse("  Welcome ").unwrap().as_str(),
+            "Welcome"
+        );
+        assert!(TemplateName::parse(&"é".repeat(MAX_TEMPLATE_NAME_CHARS)).is_ok());
+        assert!(TemplateName::parse(&"a".repeat(MAX_TEMPLATE_NAME_CHARS + 1)).is_err());
+        assert!(TemplateName::parse("").is_err());
+        assert!(TemplateName::parse(" \t ").is_err());
+        assert!(TemplateName::parse("a\nb").is_err());
+        assert!(IamOperation::email_templates_rename(Uuid::nil(), " ").is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_the_email_type_and_the_format_are_closed_sets() {
+        for (text, kind) in [
+            ("reset_password", EmailType::ResetPassword),
+            ("magic_link", EmailType::MagicLink),
+            ("email_verification", EmailType::EmailVerification),
+        ] {
+            assert_eq!(EmailType::parse(text).unwrap(), kind);
+            assert_eq!(kind.as_str(), text);
+        }
+        for (text, format) in [("json", ExportFormat::Json), ("mjml", ExportFormat::Mjml)] {
+            assert_eq!(ExportFormat::parse(text).unwrap(), format);
+            assert_eq!(format.as_str(), text);
+        }
+        assert!(EmailType::parse("Magic_Link").is_err());
+        assert!(EmailType::parse("").is_err());
+        assert!(ExportFormat::parse("html").is_err());
+        assert!(IamOperation::email_templates_variables("x").is_err());
+        assert!(IamOperation::email_templates_export(Uuid::nil(), "pdf").is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_body_is_exactly_one_of_mjml_or_a_structure() {
+        let structure = serde_json::json!({ "children": [] });
+
+        assert_eq!(
+            TemplateBody::parse(Some("<mjml/>"), None).unwrap(),
+            TemplateBody::Mjml("<mjml/>".to_string())
+        );
+        assert_eq!(
+            TemplateBody::parse(None, Some(&structure)).unwrap(),
+            TemplateBody::Structure(structure.clone())
+        );
+        assert!(TemplateBody::parse(Some("<mjml/>"), Some(&structure)).is_err());
+        assert!(TemplateBody::parse(None, None).is_err());
+        assert!(TemplateBody::parse(Some("  "), None).is_err());
+        assert!(TemplateBody::parse(None, Some(&serde_json::json!([]))).is_err());
+        assert!(TemplateBody::parse(None, Some(&serde_json::json!("text"))).is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_body_is_at_most_256_kib() {
+        let exact = "a".repeat(MAX_TEMPLATE_BODY_BYTES);
+        let over = "a".repeat(MAX_TEMPLATE_BODY_BYTES + 1);
+        let wrapper = serde_json::to_vec(&serde_json::json!({ "k": "" }))
+            .unwrap()
+            .len();
+        let fits = serde_json::json!({ "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES - wrapper) });
+        let too_big = serde_json::json!({ "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES - wrapper + 1) });
+
+        assert!(TemplateBody::parse(Some(&exact), None).is_ok());
+        assert!(TemplateBody::parse(Some(&over), None).is_err());
+        assert!(TemplateBody::parse(None, Some(&fits)).is_ok());
+        assert!(TemplateBody::parse(None, Some(&too_big)).is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_1_a_create_refuses_a_bad_name_type_or_body() {
+        let structure = serde_json::json!({});
+
+        assert!(IamOperation::email_templates_create(" ", "magic_link", Some("m"), None).is_err());
+        assert!(IamOperation::email_templates_create("N", "other", Some("m"), None).is_err());
+        assert!(IamOperation::email_templates_create("N", "magic_link", None, None).is_err());
+        assert!(
+            IamOperation::email_templates_create("N", "magic_link", Some("m"), Some(&structure))
+                .is_err()
+        );
+        assert!(
+            IamOperation::email_templates_create("N", "magic_link", None, Some(&structure)).is_ok()
+        );
+    }
+
+    fn organisation_update(input: OrganisationUpdateInput<'_>) -> Result<IamOperation, IamError> {
+        IamOperation::organisations_update(Uuid::nil(), input)
+    }
+
+    #[test]
+    fn spec_iam_organisations_3_list_and_get_read_and_create_update_and_delete_write() {
+        let id = Uuid::nil();
+        let operations = [
+            IamOperation::organisations_list(None, None, None).unwrap(),
+            IamOperation::OrganisationsGet { id },
+            IamOperation::organisations_create("Acme", "acme", None, None, None, None).unwrap(),
+            organisation_update(OrganisationUpdateInput {
+                enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap(),
+            IamOperation::OrganisationsDelete { id },
+        ];
+        let expected = [
+            ("organisations.list", IamAccess::Read),
+            ("organisations.get", IamAccess::Read),
+            ("organisations.create", IamAccess::Write),
+            ("organisations.update", IamAccess::Write),
+            ("organisations.delete", IamAccess::Write),
+        ];
+
+        for (operation, (name, access)) in operations.iter().zip(expected) {
+            assert_eq!(operation.kind().as_str(), name);
+            assert_eq!(operation.access(), access);
+            assert_eq!(operation.kind().access(), access);
+            assert_eq!(IamOperationKind::parse(name), Some(operation.kind()));
+            assert!(IamOperationKind::ALL.contains(&operation.kind()));
+            assert!(operation.check_realm("customers").is_ok());
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_a_list_defaults_and_is_bounded_like_the_others() {
+        assert_eq!(
+            IamOperation::organisations_list(None, None, None).unwrap(),
+            IamOperation::OrganisationsList {
+                page: Page::first(),
+                limit: PageSize::parse(25).unwrap(),
+                search: None,
+            }
+        );
+        assert!(IamOperation::organisations_list(Some(0), None, None).is_err());
+        assert!(IamOperation::organisations_list(None, Some(51), None).is_err());
+        assert!(IamOperation::organisations_list(None, None, Some("a\nb")).is_err());
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_a_name_is_trimmed_bounded_and_holds_no_control_character() {
+        assert_eq!(OrganisationName::parse("  Acme ").unwrap().as_str(), "Acme");
+        assert!(OrganisationName::parse(&"é".repeat(MAX_ORGANISATION_NAME_CHARS)).is_ok());
+        assert!(OrganisationName::parse(&"a".repeat(MAX_ORGANISATION_NAME_CHARS + 1)).is_err());
+        assert!(OrganisationName::parse(" \t ").is_err());
+        assert!(OrganisationName::parse("a\nb").is_err());
+        assert!(IamOperation::organisations_create(" ", "acme", None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_an_alias_is_a_lowercase_slug() {
+        assert!(OrganisationAlias::parse("a").is_ok());
+        assert!(OrganisationAlias::parse("0-acme-2").is_ok());
+        assert!(OrganisationAlias::parse(&"a".repeat(63)).is_ok());
+        assert!(OrganisationAlias::parse(&"a".repeat(64)).is_err());
+        for bad in ["", "-a", "A", "a_b", "a b", "a.b", "é", " a"] {
+            assert!(OrganisationAlias::parse(bad).is_err(), "{bad}");
+        }
+        assert!(
+            IamOperation::organisations_create("Acme", "Bad Alias", None, None, None, None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_a_description_is_bounded_and_holds_no_control_character() {
+        assert!(OrganisationDescription::parse("").is_ok());
+        assert!(
+            OrganisationDescription::parse(&"é".repeat(MAX_ORGANISATION_DESCRIPTION_CHARS)).is_ok()
+        );
+        assert!(
+            OrganisationDescription::parse(&"a".repeat(MAX_ORGANISATION_DESCRIPTION_CHARS + 1))
+                .is_err()
+        );
+        assert!(OrganisationDescription::parse("a\tb").is_err());
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_a_domain_is_a_lowercased_hostname() {
+        assert_eq!(
+            OrganisationDomain::parse("Mail.Acme.COM").unwrap().as_str(),
+            "mail.acme.com"
+        );
+        assert!(OrganisationDomain::parse("localhost").is_ok());
+        assert!(OrganisationDomain::parse("a-b.example").is_ok());
+        let long_label = format!("{}.com", "a".repeat(63));
+        assert!(OrganisationDomain::parse(&long_label).is_ok());
+        assert!(OrganisationDomain::parse(&format!("{}.com", "a".repeat(64))).is_err());
+        let max = format!("{0}.{0}.{0}.{1}", "a".repeat(63), "a".repeat(61));
+        assert_eq!(max.len(), 253);
+        assert!(OrganisationDomain::parse(&max).is_ok());
+        assert!(OrganisationDomain::parse(&format!("{max}a")).is_err());
+        for bad in [
+            "",
+            ".",
+            "a..b",
+            ".a.com",
+            "a.com.",
+            "-a.com",
+            "a-.com",
+            "a_b.com",
+            "a b.com",
+            "https://a.com",
+            "a.com/x",
+            "a.com:80",
+            "é.com",
+        ] {
+            assert!(OrganisationDomain::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_a_redirect_url_is_https_or_loopback_http_without_fragment() {
+        for ok in [
+            "https://acme.com/cb",
+            "http://localhost:3000/cb",
+            "http://127.0.0.1/cb",
+            "http://[::1]:8080/",
+        ] {
+            assert_eq!(RedirectUrl::parse(ok).unwrap().as_str(), ok);
+        }
+        let long = format!("https://a.com/{}", "a".repeat(MAX_REDIRECT_URI_CHARS));
+        for bad in [
+            "",
+            "http://acme.com/cb",
+            "https://acme.com/cb#frag",
+            "myapp://cb",
+            "javascript:alert(1)",
+            "acme.com/cb",
+            "https://",
+            "https://a b.com",
+            long.as_str(),
+        ] {
+            assert!(RedirectUrl::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_a_create_defaults_enabled_and_refuses_bad_fields() {
+        let IamOperation::OrganisationsCreate {
+            enabled,
+            domain,
+            description,
+            redirect_url,
+            ..
+        } = IamOperation::organisations_create("Acme", "acme", None, None, None, None).unwrap()
+        else {
+            panic!("a create");
+        };
+        assert!(enabled);
+        assert_eq!((domain, description, redirect_url), (None, None, None));
+
+        assert!(matches!(
+            IamOperation::organisations_create("Acme", "acme", None, None, Some(false), None)
+                .unwrap(),
+            IamOperation::OrganisationsCreate { enabled: false, .. }
+        ));
+        assert!(
+            IamOperation::organisations_create("A", "a", None, Some("bad domain"), None, None)
+                .is_err()
+        );
+        assert!(
+            IamOperation::organisations_create("A", "a", None, None, None, Some("http://x.com"))
+                .is_err()
+        );
+        assert!(
+            IamOperation::organisations_create(
+                "A",
+                "a",
+                Some(&"a".repeat(MAX_ORGANISATION_DESCRIPTION_CHARS + 1)),
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn spec_iam_organisations_1_an_update_needs_a_field_and_a_null_clears() {
+        assert!(organisation_update(OrganisationUpdateInput::default()).is_err());
+        assert!(
+            organisation_update(OrganisationUpdateInput {
+                name: Some(" "),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            organisation_update(OrganisationUpdateInput {
+                alias: Some("Bad"),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            organisation_update(OrganisationUpdateInput {
+                domain: Some(Some("a b")),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            organisation_update(OrganisationUpdateInput {
+                redirect_url: Some(Some("http://x.com")),
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        let IamOperation::OrganisationsUpdate {
+            name,
+            alias,
+            description,
+            domain,
+            enabled,
+            redirect_url,
+            ..
+        } = organisation_update(OrganisationUpdateInput {
+            description: Some(None),
+            domain: Some(None),
+            redirect_url: Some(None),
+            ..Default::default()
+        })
+        .unwrap()
+        else {
+            panic!("an update");
+        };
+        assert_eq!((name, alias, enabled), (None, None, None));
+        assert_eq!(description, Some(Setting::Clear));
+        assert_eq!(domain, Some(Setting::Clear));
+        assert_eq!(redirect_url, Some(Setting::Clear));
+
+        let IamOperation::OrganisationsUpdate { domain, .. } =
+            organisation_update(OrganisationUpdateInput {
+                domain: Some(Some("ACME.com")),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("an update");
+        };
+        assert_eq!(
+            domain,
+            Some(Setting::Set(OrganisationDomain::parse("acme.com").unwrap()))
+        );
     }
 }

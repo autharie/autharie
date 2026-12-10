@@ -55,6 +55,9 @@ pub struct Args {
     pub billing: BillingArgs,
 
     #[command(flatten)]
+    pub support: SupportArgs,
+
+    #[command(flatten)]
     pub reachability: ReachabilityArgs,
 }
 
@@ -392,6 +395,35 @@ impl fmt::Debug for BillingArgs {
             .field("stripe_webhook_secret", &format_args!("[redacted]"))
             .field("stripe_api_base", &self.stripe_api_base)
             .field("vat_percent", &self.vat_percent)
+            .finish()
+    }
+}
+
+#[derive(Clone, Default, clap::Args)]
+pub struct SupportArgs {
+    #[arg(
+        long = "support-webhook-url",
+        env = "SUPPORT_WEBHOOK_URL",
+        name = "SUPPORT_WEBHOOK_URL",
+        long_help = "Where support tickets and their messages are sent. Empty means no external system is connected: tickets are kept and nothing is sent"
+    )]
+    pub webhook_url: Option<String>,
+
+    #[arg(
+        long = "support-webhook-secret",
+        env = "SUPPORT_WEBHOOK_SECRET",
+        hide_env_values = true,
+        name = "SUPPORT_WEBHOOK_SECRET",
+        long_help = "The shared secret the support webhook requests are signed with. Required when the URL is set"
+    )]
+    pub webhook_secret: Option<String>,
+}
+
+impl fmt::Debug for SupportArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SupportArgs")
+            .field("webhook_url", &self.webhook_url)
+            .field("webhook_secret", &format_args!("[redacted]"))
             .finish()
     }
 }

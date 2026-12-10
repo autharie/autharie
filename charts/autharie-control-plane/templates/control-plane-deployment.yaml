@@ -145,6 +145,16 @@ spec:
                   name: {{ .Values.billing.existingSecret }}
                   key: {{ .Values.billing.existingSecretWebhookSecretKey }}
             {{- end }}
+            # Support
+            {{- if .Values.support.webhookUrl }}
+            - name: SUPPORT_WEBHOOK_URL
+              value: {{ .Values.support.webhookUrl | quote }}
+            - name: SUPPORT_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "support.existingSecret is required when support.webhookUrl is set" .Values.support.existingSecret }}
+                  key: {{ .Values.support.existingSecretWebhookSecretKey }}
+            {{- end }}
             # OVH DNS
             - name: OVH_ENDPOINT
               value: {{ .Values.ovh.endpoint | quote }}

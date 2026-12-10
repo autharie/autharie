@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT\n                    COALESCE(SUM(s.monthly_price_minor), 0)::bigint AS \"mrr!\",\n                    COUNT(DISTINCT s.organisation_id) AS \"customers!\"\n                FROM unnest($1::timestamptz[]) WITH ORDINALITY AS t(at, position)\n                LEFT JOIN billing_subscriptions s\n                    ON s.monthly_price_minor > 0 AND s.validity @> t.at\n                GROUP BY t.position\n                ORDER BY t.position\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mrr!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "customers!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "668d98dad64d8f03e4fb2d23a3b6ca0ce3d0d70ea57428c16d30f37a68f40505"
+}

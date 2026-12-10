@@ -29,6 +29,11 @@ use crate::{
             delete_agent_policy_handler, get_agents_handler, list_agent_decisions_handler,
             list_agent_policies_handler, put_agents_handler, update_agent_policy_handler,
         },
+        auth_pages::{
+            __path_delete_auth_page_handler, __path_list_auth_pages_handler,
+            __path_put_auth_page_handler, delete_auth_page_handler, list_auth_pages_handler,
+            put_auth_page_handler,
+        },
         availability::{
             __path_get_deployment_availability_handler, get_deployment_availability_handler,
         },
@@ -42,6 +47,11 @@ use crate::{
         create_deployment::{__path_create_deployment_handler, create_deployment_handler},
         cutover::{__path_cutover_handler, cutover_handler},
         delete_deployment::{__path_delete_deployment_handler, delete_deployment_handler},
+        domains::{
+            __path_add_domain_handler, __path_delete_domain_handler, __path_list_domains_handler,
+            __path_verify_domain_handler, add_domain_handler, delete_domain_handler,
+            list_domains_handler, verify_domain_handler,
+        },
         features::{__path_get_deployment_features_handler, get_deployment_features_handler},
         get_deployment::{__path_get_deployment_handler, get_deployment_handler},
         iam::{
@@ -103,12 +113,14 @@ use crate::{
 pub mod agent_registry;
 pub mod agent_servers;
 pub mod agents;
+pub mod auth_pages;
 pub mod availability;
 pub mod backups;
 pub mod create_deployment;
 pub mod cutover;
 pub mod delete_deployment;
 pub mod deployment_view;
+pub mod domains;
 pub mod features;
 pub mod get_deployment;
 pub mod iam;
@@ -193,9 +205,16 @@ pub mod webhooks;
         put_smtp_handler,
         delete_smtp_handler,
         list_branding_realms_handler,
+        list_domains_handler,
+        add_domain_handler,
+        verify_domain_handler,
+        delete_domain_handler,
         create_iam_request_handler,
         get_iam_request_handler,
         list_themes_handler,
+        list_auth_pages_handler,
+        put_auth_page_handler,
+        delete_auth_page_handler,
         create_theme_handler,
         update_theme_handler,
         delete_theme_handler,
@@ -270,8 +289,15 @@ pub fn deployment_routes(app_state: AppState) -> Router<AppState> {
         .typed_put(put_smtp_handler)
         .typed_delete(delete_smtp_handler)
         .typed_get(list_branding_realms_handler)
+        .typed_get(list_domains_handler)
+        .typed_post(add_domain_handler)
+        .typed_post(verify_domain_handler)
+        .typed_delete(delete_domain_handler)
         .typed_post(create_iam_request_handler)
         .typed_get(get_iam_request_handler)
+        .typed_get(list_auth_pages_handler)
+        .typed_put(put_auth_page_handler)
+        .typed_delete(delete_auth_page_handler)
         .typed_get(list_themes_handler)
         .typed_post(create_theme_handler)
         .typed_put(update_theme_handler)

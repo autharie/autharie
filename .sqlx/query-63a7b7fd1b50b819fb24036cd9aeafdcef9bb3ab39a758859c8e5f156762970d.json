@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT AVG(score)::float8 AS average FROM exit_surveys",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "average",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "63a7b7fd1b50b819fb24036cd9aeafdcef9bb3ab39a758859c8e5f156762970d"
+}

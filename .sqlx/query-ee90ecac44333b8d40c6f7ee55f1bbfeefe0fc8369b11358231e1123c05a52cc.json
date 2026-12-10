@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO auth_pages (deployment_id, realm, page_type, document, version, updated_at)\n                VALUES ($1, $2, $3, $4, 1, $5)\n                ON CONFLICT (deployment_id, realm, page_type) DO NOTHING\n                RETURNING page_type, document, version, updated_at\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "page_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "document",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "version",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ee90ecac44333b8d40c6f7ee55f1bbfeefe0fc8369b11358231e1123c05a52cc"
+}

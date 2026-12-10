@@ -12,6 +12,7 @@ members = [
     "libs/autharie-core",
     "libs/autharie-crds",
     "libs/autharie-domain",
+    "libs/autharie-dns-lookup",
     "libs/autharie-e2e",
     "libs/autharie-egress",
     "libs/autharie-iggy",

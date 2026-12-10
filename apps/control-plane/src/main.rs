@@ -21,6 +21,7 @@ use autharie_api::{
     router::router,
     run_server,
     state::state,
+    support_worker::run_support_outbox,
 };
 use clap::Parser;
 use customer_cloud::run_customer_cluster_worker;
@@ -51,6 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app_state = state(args.clone()).await?;
 
+    tokio::spawn(run_support_outbox(app_state.clone()));
     tokio::spawn(purge_deleted_deployments(app_state.clone()));
     tokio::spawn(purge_expired_agent_credentials(app_state.clone()));
     tokio::spawn(purge_expired_iam_requests(app_state.service.clone()));

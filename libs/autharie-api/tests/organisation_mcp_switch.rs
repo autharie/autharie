@@ -71,6 +71,22 @@ impl AuthService for Gate {
     }
 }
 
+impl autharie_core::api_tokens::ports::ApiTokenAuthenticator for Gate {
+    fn authenticate_api_token(
+        &self,
+        bearer: &str,
+    ) -> impl Future<Output = Result<Identity, CoreError>> + Send {
+        self.service.authenticate_api_token(bearer)
+    }
+
+    fn record_api_token_use(
+        &self,
+        id: autharie_core::api_tokens::ApiTokenId,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send {
+        self.service.record_api_token_use(id)
+    }
+}
+
 impl UserService for Gate {
     fn create_user(
         &self,
@@ -208,6 +224,7 @@ fn app(pool: &PgPool, person: &Person, delegated: bool) -> Router {
             quickwit_search: None,
             quickwit_traces: None,
             billing: None,
+            support: None,
             dataplane_releases: None,
         })
 }
