@@ -19867,25 +19867,6 @@
           {
             "type": "object",
             "required": [
-              "Unknown"
-            ],
-            "properties": {
-              "Unknown": {
-                "type": "object",
-                "required": [
-                  "reason"
-                ],
-                "properties": {
-                  "reason": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
               "InternalServerError"
             ],
             "properties": {
