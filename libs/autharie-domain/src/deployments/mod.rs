@@ -339,6 +339,14 @@ impl Deployment {
         self.settle_on(DeploymentStatus::Successful, at)
     }
 
+    pub fn confirm_rolled_back(&mut self, at: DateTime<Utc>) -> bool {
+        if self.status != DeploymentStatus::Upgrading {
+            return false;
+        }
+
+        self.settle_on(DeploymentStatus::Successful, at)
+    }
+
     /// Whether an operation other than the one in flight must wait.
     ///
     /// Only `Upgrading`. A deployment coming up for the first time can still
@@ -966,5 +974,34 @@ pub(crate) mod tests {
 
         assert!(subject.confirm_running(Utc::now(), Some(Version::new(26, 1, 0))));
         assert_eq!(subject.version, Version::new(26, 1, 0));
+    }
+
+    #[test]
+    fn a_rolled_back_upgrade_settles_on_the_version_it_started_from() {
+        let mut subject = deployment(DeploymentStatus::Upgrading);
+        subject.version = Version::new(26, 0, 0);
+
+        assert!(subject.confirm_rolled_back(Utc::now()));
+        assert_eq!(subject.status, DeploymentStatus::Successful);
+        assert_eq!(subject.version, Version::new(26, 0, 0));
+    }
+
+    #[test]
+    fn a_rollback_changes_nothing_unless_an_upgrade_is_under_way() {
+        for status in [
+            DeploymentStatus::Pending,
+            DeploymentStatus::InProgress,
+            DeploymentStatus::Successful,
+            DeploymentStatus::Failed,
+            DeploymentStatus::Deleting,
+            DeploymentStatus::Deleted,
+        ] {
+            let mut subject = deployment(status.clone());
+            subject.version = Version::new(26, 0, 0);
+
+            assert!(!subject.confirm_rolled_back(Utc::now()));
+            assert_eq!(subject.status, status);
+            assert_eq!(subject.version, Version::new(26, 0, 0));
+        }
     }
 }

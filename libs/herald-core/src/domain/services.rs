@@ -1011,6 +1011,7 @@ mod tests {
                         outcome: "deleted".to_string(),
                         duration_seconds: None,
                         reason: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])
@@ -1070,6 +1071,7 @@ mod tests {
                         outcome: "drill_succeeded".to_string(),
                         duration_seconds: Some(212),
                         reason: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])
@@ -1563,6 +1565,7 @@ mod tests {
                         outcome: "deleted".to_string(),
                         duration_seconds: None,
                         reason: None,
+                        upgrade_run_id: None,
                     }
                     .into(),
                 ])

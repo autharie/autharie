@@ -16,6 +16,8 @@ pub struct UpgradePayloadV1 {
     /// upgrade being asked for.
     pub from_version: String,
     pub to_version: String,
+    #[serde(default)]
+    pub upgrade_run_id: Option<Uuid>,
 }
 
 impl UpgradePayloadV1 {
@@ -70,6 +72,23 @@ mod tests {
         let error = UpgradePayloadV1::from_value(&value).expect_err("no target");
 
         assert!(error.to_string().contains("to_version"), "{error}");
+    }
+
+    #[test]
+    fn reads_the_run_id_when_there_is_one() {
+        let mut value = payload();
+        value["upgrade_run_id"] = json!("00000000-0000-0000-0000-0000000000aa");
+
+        let parsed = UpgradePayloadV1::from_value(&value).expect("a valid payload");
+
+        assert_eq!(parsed.upgrade_run_id, Some(Uuid::from_u128(0xaa)));
+    }
+
+    #[test]
+    fn reads_a_payload_from_an_older_control_plane_without_a_run_id() {
+        let parsed = UpgradePayloadV1::from_value(&payload()).expect("a valid payload");
+
+        assert_eq!(parsed.upgrade_run_id, None);
     }
 
     /// A `deployment.create` payload reaching this handler is a routing

@@ -478,3 +478,87 @@ async fn concluding_a_run_that_is_not_there_is_refused() {
         "got {error:?}"
     );
 }
+
+async fn make_deployment_look_like(
+    pool: &PgPool,
+    fixture: &Fixture,
+    status: &str,
+    updated_at: DateTime<Utc>,
+) {
+    sqlx::query("UPDATE deployments SET status = $2, updated_at = $3 WHERE id = $1")
+        .bind(fixture.deployment_id.0)
+        .bind(status)
+        .bind(updated_at)
+        .execute(pool)
+        .await
+        .expect("deployment adjusted");
+}
+
+#[tokio::test]
+async fn only_an_open_run_of_a_deployment_stuck_upgrading_is_overdue() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let cut_off = now();
+    let long_ago = cut_off - chrono::Duration::hours(2);
+
+    let stuck = Fixture::new("overdue-stuck");
+    let concluded = Fixture::new("overdue-concluded");
+    let settled = Fixture::new("overdue-settled");
+    let recent = Fixture::new("overdue-recent");
+    let fixtures = [&stuck, &concluded, &settled, &recent];
+
+    for fixture in fixtures {
+        clean(&pool, fixture).await;
+        seed(&pool, fixture).await;
+    }
+    make_deployment_look_like(&pool, &stuck, "upgrading", long_ago).await;
+    make_deployment_look_like(&pool, &concluded, "upgrading", long_ago).await;
+    make_deployment_look_like(&pool, &settled, "successful", long_ago).await;
+    make_deployment_look_like(
+        &pool,
+        &recent,
+        "upgrading",
+        cut_off + chrono::Duration::minutes(1),
+    )
+    .await;
+
+    let runs_of: Vec<UpgradeRun> = fixtures
+        .iter()
+        .map(|fixture| {
+            run(
+                fixture,
+                Version::new(26, 0, 0),
+                Version::new(26, 0, 1),
+                fixture.manual(),
+                long_ago,
+            )
+        })
+        .collect();
+    let mut concluded_run = runs_of[1].clone();
+    concluded_run
+        .fail("gave up", long_ago)
+        .expect("an open run may fail");
+
+    let result: Result<Vec<UpgradeRun>, CoreError> = with_tx(&pool, map_err, async |tx| {
+        let runs = PostgresUpgradeRunRepository::new(&tx);
+        for held in &runs_of {
+            runs.insert(held.clone()).await?;
+        }
+        runs.update(&concluded_run).await?;
+        runs.list_overdue(cut_off).await
+    })
+    .await;
+
+    let overdue = result.expect("committed");
+    for fixture in fixtures {
+        clean(&pool, fixture).await;
+    }
+
+    let mine: Vec<UpgradeRunId> = overdue
+        .iter()
+        .map(|run| run.id)
+        .filter(|id| runs_of.iter().any(|held| held.id == *id))
+        .collect();
+    assert_eq!(mine, vec![runs_of[0].id]);
+}

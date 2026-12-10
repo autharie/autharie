@@ -13,3 +13,5 @@ pub mod run;
 pub mod run_ports;
 pub mod scheduler;
 pub mod service;
+
+pub const UPGRADE_SETTLE_DEADLINE: chrono::Duration = chrono::Duration::minutes(90);

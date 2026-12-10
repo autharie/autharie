@@ -345,11 +345,7 @@ impl ControlPlaneRepository for HttpControlPlaneRepository {
         dp_id: &DataPlaneId,
         report: &DeploymentOutcomeReport,
     ) -> Result<(), HeraldError> {
-        let body = serde_json::json!({
-            "outcome": report.outcome,
-            "version": report.version,
-            "reason": report.reason,
-        });
+        let body = outcome_body(report);
         let response = self
             .client
             .post(self.outcome_url(dp_id, &report.deployment_id))
@@ -566,6 +562,18 @@ impl ControlPlaneRepository for HttpControlPlaneRepository {
     }
 }
 
+fn outcome_body(report: &DeploymentOutcomeReport) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "outcome": report.outcome,
+        "version": report.version,
+        "reason": report.reason,
+    });
+    if let (Some(run_id), Some(fields)) = (report.upgrade_run_id, body.as_object_mut()) {
+        fields.insert("upgrade_run_id".to_string(), serde_json::json!(run_id));
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,6 +697,36 @@ mod tests {
             .expect("report_agents_outcome succeeds");
 
         mock.assert();
+    }
+
+    #[test]
+    fn the_outcome_body_carries_the_run_id_when_the_report_has_one() {
+        let run = uuid::Uuid::from_u128(7);
+        let mut report = DeploymentOutcomeReport::observed(
+            uuid::Uuid::from_u128(1),
+            "rolled_back",
+            Some("26.0.0".to_string()),
+        );
+        report.upgrade_run_id = Some(run);
+
+        assert_eq!(
+            outcome_body(&report),
+            json!({
+                "outcome": "rolled_back",
+                "version": "26.0.0",
+                "reason": null,
+                "upgrade_run_id": run.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_outcome_body_omits_the_run_id_when_the_report_has_none() {
+        let report = DeploymentOutcomeReport::observed(uuid::Uuid::from_u128(1), "running", None);
+
+        let body = outcome_body(&report);
+
+        assert!(body.get("upgrade_run_id").is_none());
     }
 
     #[tokio::test]

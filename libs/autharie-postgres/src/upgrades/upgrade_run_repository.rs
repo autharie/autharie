@@ -276,6 +276,36 @@ impl UpgradeRunRepository for PostgresUpgradeRunRepository<'_> {
             .map(UpgradeRunRow::into_run)
             .collect::<Result<Vec<UpgradeRun>, CoreError>>()
     }
+
+    async fn list_overdue(&self, before: DateTime<Utc>) -> Result<Vec<UpgradeRun>, CoreError> {
+        let rows = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query_as!(
+                UpgradeRunRow,
+                r#"
+            SELECT r.id, r.deployment_id, r.from_version, r.to_version, r.change,
+                   r.steps as "steps!: Vec<String>",
+                   r.trigger_kind, r.triggered_by, r.started_at, r.outcome, r.detail, r.ended_at
+            FROM upgrade_runs r
+            JOIN deployments d ON d.id = r.deployment_id
+            WHERE r.outcome IS NULL
+              AND d.status = 'upgrading'
+              AND d.updated_at < $1
+            ORDER BY r.started_at
+            "#,
+                before
+            )
+            .fetch_all(&mut ***tx)
+            .await
+        }
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to list overdue upgrade runs: {e}"),
+        })?;
+
+        rows.into_iter()
+            .map(UpgradeRunRow::into_run)
+            .collect::<Result<Vec<UpgradeRun>, CoreError>>()
+    }
 }
 
 #[cfg(test)]
