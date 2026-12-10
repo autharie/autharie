@@ -13,6 +13,7 @@ use crate::{
             AskForBackupCommand, RecordArchiveCommand, RecordArchiveFailureCommand,
             RecordDrillOutcomeCommand, SetBackupScheduleCommand,
         },
+        drill_schedule::DrillTrigger,
         keys::{DataKey, Dek, KeyError, KeyName, KeyRef, WrappedDek},
         restore::RestoreBackupCommand,
     },
@@ -192,6 +193,15 @@ pub trait BackupScheduleRepository: Send + Sync {
 
     /// Every schedule the platform should be acting on.
     fn list_enabled(&self) -> impl Future<Output = Result<Vec<BackupSchedule>, CoreError>> + Send;
+
+    /// Stamps a drill attempt at `at`, unless one was stamped after
+    /// `not_since`. Says whether this call is the one that stamped it.
+    fn claim_drill(
+        &self,
+        deployment: &DeploymentId,
+        at: DateTime<Utc>,
+        not_since: DateTime<Utc>,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 }
 
 /// Who may look at a deployment's archives, and who may change them.
@@ -327,7 +337,7 @@ pub trait BackupService: Send + Sync {
     fn trigger_drill(
         &self,
         deployment_id: DeploymentId,
-    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+    ) -> impl Future<Output = Result<DrillTrigger, CoreError>> + Send;
 
     /// Records what a drill (#185) proved, or did not: a fact on the
     /// deployment when it succeeded, an audit entry and nothing else when it

@@ -191,4 +191,32 @@ impl BackupScheduleRepository for PostgresBackupScheduleRepository<'_> {
 
         rows.into_iter().map(ScheduleRow::into_schedule).collect()
     }
+
+    async fn claim_drill(
+        &self,
+        deployment: &DeploymentId,
+        at: DateTime<Utc>,
+        not_since: DateTime<Utc>,
+    ) -> Result<bool, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        let claimed = sqlx::query!(
+            r#"
+            UPDATE backup_schedules
+            SET last_drill_attempt_at = $2
+            WHERE deployment_id = $1
+              AND (last_drill_attempt_at IS NULL OR last_drill_attempt_at <= $3)
+            "#,
+            deployment.0,
+            at,
+            not_since,
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(|error| CoreError::DatabaseError {
+            message: error.to_string(),
+        })?;
+
+        Ok(claimed.rows_affected() == 1)
+    }
 }

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use autharie_core::backups::ports::BackupService;
+use autharie_core::backups::{drill_schedule::DrillTrigger, ports::BackupService};
 use tokio::time::interval;
 use tracing::{error, info};
 
@@ -38,7 +38,10 @@ pub async fn run_restore_drills(state: AppState) {
 
         for deployment_id in due {
             match state.service.trigger_drill(deployment_id).await {
-                Ok(()) => info!(deployment = %deployment_id.0, "restore drill triggered"),
+                Ok(DrillTrigger::Queued) => {
+                    info!(deployment = %deployment_id.0, "restore drill triggered")
+                }
+                Ok(DrillTrigger::AttemptedRecently) => {}
                 Err(err) => error!(
                     %err,
                     deployment = %deployment_id.0,
