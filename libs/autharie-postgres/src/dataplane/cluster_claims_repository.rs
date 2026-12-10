@@ -40,10 +40,13 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 JOIN deployments d ON d.id = dp.deployment_id
                 WHERE dp.mode = 'customer'
                   AND dp.status = 'provisioning'
-                  AND dp.herald_client_id IS NULL
                   AND d.deleted_at IS NULL
-                  AND (dp.provisioning_claimed_until IS NULL
-                       OR dp.provisioning_claimed_until < now())
+                  AND (
+                        (dp.provisioning_claimed_until IS NOT NULL
+                         AND dp.provisioning_claimed_until < now())
+                     OR (dp.provisioning_claimed_until IS NULL
+                         AND dp.herald_client_id IS NULL)
+                  )
                 ORDER BY dp.created_at
                 LIMIT $2
                 FOR UPDATE OF dp SKIP LOCKED
@@ -142,6 +145,38 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .rows_affected();
 
         Ok(affected > 0)
+    }
+
+    pub async fn fail_silent(
+        &self,
+        silent_for_seconds: f64,
+        reason: &str,
+    ) -> Result<Vec<DataPlaneId>, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let failed = sqlx::query_scalar!(
+            r#"
+            UPDATE data_planes
+            SET status = 'failed',
+                failure_reason = $2,
+                updated_at = now()
+            WHERE mode = 'customer'
+              AND status = 'provisioning'
+              AND herald_client_id IS NOT NULL
+              AND provisioning_claimed_until IS NULL
+              AND last_seen_at IS NULL
+              AND updated_at < now() - make_interval(secs => $1)
+            RETURNING id
+            "#,
+            silent_for_seconds,
+            reason
+        )
+        .fetch_all(&mut ***tx)
+        .await
+        .map_err(database_error(
+            "fail the customer data planes whose Herald never called in",
+        ))?;
+
+        Ok(failed.into_iter().map(DataPlaneId).collect())
     }
 
     pub async fn teardown_candidates(&self, limit: i64) -> Result<Vec<DataPlaneId>, CoreError> {

@@ -15,11 +15,36 @@ pub const NAMESPACE_ENV: &str = "AUTHARIE_SHARED_DATABASE_NAMESPACE";
 
 /// The most connections one free deployment holds on the shared cluster.
 ///
-/// FerrisKey's pool is fixed in its code at 5 to 100 connections, so without
-/// a cap one tenant under load takes a third of a 300-connection cluster and
-/// the others fail to connect. 10 covers its idle 5 with room for a burst; a
-/// burst past that fails that tenant's requests, not everyone's.
+/// Without a cap one tenant under load takes a large share of a
+/// 300-connection cluster and the others fail to connect. Past the cap it is
+/// that tenant's connections that are refused, not everyone's.
 pub const ROLE_CONNECTION_LIMIT: u32 = 10;
+
+/// Connections of a role that FerrisKey never takes, left to the Jobs that
+/// connect beside it with the same role: the nightly dump and a migration.
+///
+/// The role limit alone does not keep them: FerrisKey's pool grows to it on
+/// a burst and holds it for a minute, and a dump that starts in that minute
+/// is refused on every retry.
+pub const JOB_CONNECTIONS: u32 = 2;
+
+/// FerrisKey's second pool, for the commits that do not wait for the disk.
+/// Its size is a constant in FerrisKey, not a setting, so it is counted here
+/// rather than configured.
+pub const FERRISKEY_ASYNC_COMMIT_CONNECTIONS: u32 = 4;
+
+/// What FerrisKey's main pool may grow to on the shared cluster. A burst past
+/// it waits for a connection instead of being refused one.
+pub const API_POOL_MAX_CONNECTIONS: u32 =
+    ROLE_CONNECTION_LIMIT - FERRISKEY_ASYNC_COMMIT_CONNECTIONS - JOB_CONNECTIONS;
+
+/// What FerrisKey keeps open when idle. Set rather than left to its default,
+/// which must not end up above the maximum or FerrisKey refuses to start.
+pub const API_POOL_MIN_CONNECTIONS: u32 = 2;
+
+const _: () = assert!(JOB_CONNECTIONS >= 1);
+const _: () = assert!(API_POOL_MIN_CONNECTIONS >= 1);
+const _: () = assert!(API_POOL_MIN_CONNECTIONS <= API_POOL_MAX_CONNECTIONS);
 
 const POSTGRES_PORT: u16 = 5432;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
