@@ -78,6 +78,6 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(result, Err(ApiError::Unknown { .. })));
+        assert!(matches!(result, Err(ApiError::InternalServerError { .. })));
     }
 }

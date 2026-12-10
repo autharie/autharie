@@ -129,6 +129,6 @@ mod tests {
         // is what surfaces. The authorization rule itself is asserted where it
         // lives, on the domain service, with a mocked repository -- see
         // `ack_actions_rejects_non_herald_identity` in autharie-domain.
-        assert!(matches!(result, Err(ApiError::Unknown { .. })));
+        assert!(matches!(result, Err(ApiError::InternalServerError { .. })));
     }
 }
