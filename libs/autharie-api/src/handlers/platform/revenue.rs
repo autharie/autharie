@@ -105,7 +105,10 @@ mod tests {
     #[tokio::test]
     async fn spec_platform_revenue_1_the_accepted_windows_reach_the_service() {
         for days in [None, Some(30), Some(90), Some(365)] {
-            assert!(matches!(call(days).await, Err(ApiError::Unknown { .. })));
+            assert!(matches!(
+                call(days).await,
+                Err(ApiError::InternalServerError { .. })
+            ));
         }
     }
 

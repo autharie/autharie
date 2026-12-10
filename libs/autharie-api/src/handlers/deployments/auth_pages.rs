@@ -300,8 +300,8 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(listed, Err(ApiError::Unknown { .. })));
-        assert!(matches!(saved, Err(ApiError::Unknown { .. })));
-        assert!(matches!(removed, Err(ApiError::Unknown { .. })));
+        assert!(matches!(listed, Err(ApiError::InternalServerError { .. })));
+        assert!(matches!(saved, Err(ApiError::InternalServerError { .. })));
+        assert!(matches!(removed, Err(ApiError::InternalServerError { .. })));
     }
 }
