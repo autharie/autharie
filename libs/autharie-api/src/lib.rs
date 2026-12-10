@@ -46,6 +46,7 @@ pub mod openapi;
 pub mod purge;
 pub mod quickwit;
 pub mod response;
+pub mod retention;
 pub mod router;
 pub mod state;
 pub mod support;

@@ -16,8 +16,9 @@ use autharie_api::{
     heartbeat_signal::run_heartbeat_signal_probe,
     init_logger,
     keys::ensure_wrapping_key,
-    objectstore::{ensure_announcement_image_bucket, ensure_archive_bucket},
+    objectstore::{archive_store, ensure_announcement_image_bucket, ensure_archive_bucket},
     purge::{purge_deleted_deployments, purge_expired_agent_credentials},
+    retention::apply_backup_retention,
     router::router,
     run_server,
     state::state,
@@ -53,7 +54,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_state = state(args.clone()).await?;
 
     tokio::spawn(run_support_outbox(app_state.clone()));
-    tokio::spawn(purge_deleted_deployments(app_state.clone()));
+    let archives = archive_store(&args);
+
+    tokio::spawn(purge_deleted_deployments(
+        app_state.clone(),
+        archives.clone(),
+    ));
+    tokio::spawn(apply_backup_retention(app_state.clone(), archives));
     tokio::spawn(purge_expired_agent_credentials(app_state.clone()));
     tokio::spawn(purge_expired_iam_requests(app_state.service.clone()));
     tokio::spawn(close_billing_periods(app_state.clone()));

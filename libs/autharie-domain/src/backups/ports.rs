@@ -174,6 +174,10 @@ pub trait BackupRepository: Send + Sync {
     /// a row promising a restore that cannot happen, and the second is
     /// recoverable by deleting the row.
     fn forget(&self, id: &BackupId) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn deployments_with_archives(
+        &self,
+    ) -> impl Future<Output = Result<Vec<DeploymentId>, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]
