@@ -25,6 +25,11 @@ pub struct DeploymentOutcomeReport {
     /// Why a drill failed. Carried through untouched, same as `version`.
     #[serde(default)]
     pub reason: Option<String>,
+
+    /// The upgrade run a `rolled_back` report concludes. Carried through
+    /// untouched, same as `version`.
+    #[serde(default)]
+    pub upgrade_run_id: Option<Uuid>,
 }
 
 impl DeploymentOutcomeReport {
@@ -35,6 +40,7 @@ impl DeploymentOutcomeReport {
             version,
             duration_seconds: None,
             reason: None,
+            upgrade_run_id: None,
         }
     }
 }

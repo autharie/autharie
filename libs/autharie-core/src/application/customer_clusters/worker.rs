@@ -20,6 +20,7 @@ const GENERIC_FAILURE: &str = "the cluster could not be created because of an in
 pub struct WorkerSettings {
     pub claim_lease: Duration,
     pub batch: u32,
+    pub heartbeat_deadline: Duration,
 }
 
 impl Default for WorkerSettings {
@@ -27,6 +28,7 @@ impl Default for WorkerSettings {
         Self {
             claim_lease: Duration::from_secs(45 * 60),
             batch: 4,
+            heartbeat_deadline: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -36,6 +38,7 @@ pub struct ProvisionReport {
     pub provisioned: u32,
     pub failed: u32,
     pub deferred: u32,
+    pub silent: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -74,6 +77,26 @@ where
     }
 
     pub async fn provision_pending(&self) -> Result<ProvisionReport, CoreError> {
+        let mut report = ProvisionReport::default();
+        match self
+            .queue
+            .fail_silent(self.settings.heartbeat_deadline)
+            .await
+        {
+            Ok(silent) => {
+                for id in &silent {
+                    error!(
+                        data_plane_id = %id,
+                        "the cluster was built but its Herald never called in, the plane is failed and its cluster released"
+                    );
+                }
+                report.silent = silent.len() as u32;
+            }
+            Err(error) => {
+                error!(%error, "failing the clusters whose Herald never called in did not run, it is retried on the next pass");
+            }
+        }
+
         let claimed = self
             .queue
             .claim(self.settings.claim_lease, self.settings.batch)
@@ -86,7 +109,6 @@ where
         )
         .await;
 
-        let mut report = ProvisionReport::default();
         for outcome in outcomes {
             match outcome {
                 Outcome::Provisioned => report.provisioned += 1,

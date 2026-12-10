@@ -40,6 +40,11 @@ pub struct DeploymentOutcomeReport {
     /// for every outcome that is not a failed drill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+
+    /// The upgrade run this report concludes. Only `rolled_back` carries it,
+    /// and only when the upgrade resource was created for a known run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_run_id: Option<Uuid>,
 }
 
 impl DeploymentOutcomeReport {
@@ -54,6 +59,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: None,
             reason: None,
+            upgrade_run_id: None,
         }
     }
 
@@ -69,6 +75,7 @@ impl DeploymentOutcomeReport {
             version: Some(version.into()),
             duration_seconds: None,
             reason: None,
+            upgrade_run_id: None,
         }
     }
 
@@ -79,6 +86,23 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: None,
             reason: None,
+            upgrade_run_id: None,
+        }
+    }
+
+    pub fn rolled_back(
+        deployment_id: Uuid,
+        version: impl Into<String>,
+        reason: Option<String>,
+        upgrade_run_id: Option<Uuid>,
+    ) -> Self {
+        Self {
+            deployment_id,
+            outcome: "rolled_back".to_string(),
+            version: Some(version.into()),
+            duration_seconds: None,
+            reason,
+            upgrade_run_id,
         }
     }
 
@@ -96,6 +120,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: None,
             reason: None,
+            upgrade_run_id: None,
         }
     }
 
@@ -109,6 +134,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds: Some(duration_seconds),
             reason: None,
+            upgrade_run_id: None,
         }
     }
 
@@ -126,6 +152,7 @@ impl DeploymentOutcomeReport {
             version: None,
             duration_seconds,
             reason: Some(reason.into()),
+            upgrade_run_id: None,
         }
     }
 }
@@ -179,5 +206,37 @@ mod tests {
             assert_eq!(report.duration_seconds, None);
             assert_eq!(report.reason, None);
         }
+    }
+
+    #[test]
+    fn the_run_id_is_left_out_of_the_json_when_absent() {
+        let report = DeploymentOutcomeReport::running(DEPLOYMENT, "26.0.1");
+
+        let value = serde_json::to_value(&report).expect("serialises");
+
+        assert!(value.get("upgrade_run_id").is_none());
+    }
+
+    #[test]
+    fn the_run_id_is_in_the_json_when_present() {
+        let run = Uuid::from_u128(9);
+        let report = DeploymentOutcomeReport::rolled_back(DEPLOYMENT, "26.0.0", None, Some(run));
+
+        let value = serde_json::to_value(&report).expect("serialises");
+
+        assert_eq!(value["outcome"], "rolled_back");
+        assert_eq!(value["upgrade_run_id"], run.to_string());
+    }
+
+    #[test]
+    fn a_message_from_before_the_run_id_still_reads() {
+        let report: DeploymentOutcomeReport = serde_json::from_value(serde_json::json!({
+            "deployment_id": DEPLOYMENT,
+            "outcome": "running",
+            "version": "26.0.1",
+        }))
+        .expect("an older message");
+
+        assert_eq!(report.upgrade_run_id, None);
     }
 }

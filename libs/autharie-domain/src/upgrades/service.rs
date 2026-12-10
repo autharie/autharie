@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::json;
 use tracing::info;
 
@@ -11,11 +11,12 @@ use crate::{
     deployments::{Deployment, DeploymentId, DeploymentStatus, ports::DeploymentRepository},
     organisation::ports::OrganisationRepository,
     upgrades::{
+        UPGRADE_SETTLE_DEADLINE,
         commands::{RequestUpgradeCommand, SetUpgradeSettingsCommand},
         path::UpgradePath,
         policy::{AutoUpgradePolicy, MaintenanceWindow},
         ports::{AcceptedUpgrade, UpgradePolicy, UpgradeProgress, UpgradeService},
-        run::{InFlightUpgrade, UpgradeRun},
+        run::{InFlightUpgrade, UpgradeRun, UpgradeRunId},
         run_ports::UpgradeRunRepository,
     },
     version::Version,
@@ -131,6 +132,26 @@ fn described_window(window: Option<&MaintenanceWindow>) -> serde_json::Value {
     json!({ "maintenance_window": described })
 }
 
+const DEFAULT_ROLLBACK_REASON: &str = "the data plane rolled the upgrade back";
+
+pub fn upgrade_step_payload(
+    run_id: UpgradeRunId,
+    deployment: &Deployment,
+    to: &Version,
+) -> serde_json::Value {
+    json!({
+        "deployment_id": deployment.id.0,
+        "dataplane_id": deployment.dataplane_id.0,
+        "organisation_id": deployment.organisation_id.0,
+        "name": deployment.name.0.clone(),
+        "kind": deployment.kind.to_string(),
+        "namespace": deployment.namespace.clone(),
+        "from_version": deployment.version.to_string(),
+        "to_version": to.to_string(),
+        "upgrade_run_id": run_id.0,
+    })
+}
+
 pub struct UpgradeServiceImpl<D, R, U, O, P>
 where
     D: DeploymentRepository,
@@ -182,6 +203,78 @@ where
             .await?
             .into_iter()
             .find(|run| !run.is_concluded()))
+    }
+
+    pub async fn settle_rollback(
+        &self,
+        deployment_id: DeploymentId,
+        run_id: Option<UpgradeRunId>,
+        reason: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, CoreError> {
+        let Some(run_id) = run_id else {
+            return Ok(false);
+        };
+        let Some(mut run) = self.run_repository.get(run_id).await? else {
+            return Ok(false);
+        };
+        if run.deployment_id != deployment_id || run.is_concluded() {
+            return Ok(false);
+        }
+        let Some(mut deployment) = self.deployment_repository.get_by_id(deployment_id).await?
+        else {
+            return Ok(false);
+        };
+        if !deployment.confirm_rolled_back(now) {
+            return Ok(false);
+        }
+
+        run.roll_back(reason.unwrap_or(DEFAULT_ROLLBACK_REASON), now)?;
+        self.deployment_repository.update(deployment).await?;
+        self.run_repository.update(&run).await?;
+        Ok(true)
+    }
+
+    pub async fn overdue_runs(&self, now: DateTime<Utc>) -> Result<Vec<UpgradeRun>, CoreError> {
+        self.run_repository
+            .list_overdue(now - UPGRADE_SETTLE_DEADLINE)
+            .await
+    }
+
+    pub async fn fail_overdue_run(
+        &self,
+        run_id: UpgradeRunId,
+        now: DateTime<Utc>,
+    ) -> Result<bool, CoreError> {
+        let Some(mut run) = self.run_repository.get(run_id).await? else {
+            return Ok(false);
+        };
+        if run.is_concluded() {
+            return Ok(false);
+        }
+        let Some(mut deployment) = self
+            .deployment_repository
+            .get_by_id(run.deployment_id)
+            .await?
+        else {
+            return Ok(false);
+        };
+        if deployment.status != DeploymentStatus::Upgrading
+            || deployment.updated_at >= now - UPGRADE_SETTLE_DEADLINE
+        {
+            return Ok(false);
+        }
+
+        let reason = format!(
+            "the data plane did not settle the upgrade to {} within {} minutes",
+            run.to_version,
+            UPGRADE_SETTLE_DEADLINE.num_minutes()
+        );
+        deployment.confirm_failed(now, Some(reason.clone()));
+        run.fail(reason, now)?;
+        self.deployment_repository.update(deployment).await?;
+        self.run_repository.update(&run).await?;
+        Ok(true)
     }
 
     /// What [`UpgradeService::set_upgrade_settings`] does, keeping the value it
@@ -345,6 +438,17 @@ where
         })
     }
 
+    async fn fail_overdue_upgrades(&self) -> Result<usize, CoreError> {
+        let now = Utc::now();
+        let mut failed = 0;
+        for run in self.overdue_runs(now).await? {
+            if self.fail_overdue_run(run.id, now).await? {
+                failed += 1;
+            }
+        }
+        Ok(failed)
+    }
+
     async fn upgrade_in_flight(
         &self,
         organisation_id: crate::organisation::OrganisationId,
@@ -419,6 +523,7 @@ where
                     .await?;
 
                 Ok(UpgradeProgress::NextStep {
+                    run_id: run.id,
                     deployment: Box::new(deployment),
                     to: next,
                 })
@@ -440,7 +545,7 @@ fn next_step(run: &UpgradeRun, current: &Version) -> Option<Version> {
 mod tests {
     use super::*;
     use crate::upgrades::policy::AutoUpgradePolicy;
-    use crate::upgrades::run::{UpgradeRunId, UpgradeTrigger};
+    use crate::upgrades::run::{UpgradeRunId, UpgradeRunOutcome, UpgradeTrigger};
     use crate::{
         catalog::{BreakingRisk, Release, ReleaseId, ReleaseNotes, ReleaseStatus, Rollout},
         dataplane::value_objects::{DataPlaneId, DeploymentResources},
@@ -556,6 +661,17 @@ mod tests {
             };
             *slot = run.clone();
             Ok(())
+        }
+
+        async fn list_overdue(&self, _before: DateTime<Utc>) -> Result<Vec<UpgradeRun>, CoreError> {
+            Ok(self
+                .runs
+                .lock()
+                .expect("not poisoned")
+                .iter()
+                .filter(|run| !run.is_concluded())
+                .cloned()
+                .collect())
         }
 
         async fn list_for_deployment(
@@ -1684,5 +1800,198 @@ mod tests {
             .expect("advanced");
 
         assert_eq!(progress, UpgradeProgress::Untouched);
+    }
+
+    fn rolling_back() -> UpgradeRun {
+        open_run(Version::new(26, 0, 0), vec![Version::new(26, 0, 1)])
+    }
+
+    #[tokio::test]
+    async fn a_rollback_concludes_the_run_and_settles_the_deployment_on_the_old_version() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let runs = StubRuns::holding(vec![rolling_back()]);
+        let service = advancing(
+            deployment(DeploymentStatus::Upgrading, Version::new(26, 0, 0)),
+            runs.clone(),
+            writes.clone(),
+        );
+
+        let settled = service
+            .settle_rollback(
+                DeploymentId(DEPLOYMENT),
+                Some(UpgradeRunId(Uuid::from_u128(7))),
+                Some("the new version never became ready"),
+                Utc::now(),
+            )
+            .await
+            .expect("settled");
+
+        assert!(settled);
+        let run = runs.only();
+        assert_eq!(run.outcome, Some(UpgradeRunOutcome::RolledBack));
+        assert_eq!(
+            run.detail.as_deref(),
+            Some("the new version never became ready")
+        );
+        let written = writes.lock().expect("not poisoned");
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].status, DeploymentStatus::Successful);
+        assert_eq!(written[0].version, Version::new(26, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_rollback_without_a_reason_says_what_happened() {
+        let runs = StubRuns::holding(vec![rolling_back()]);
+        let service = advancing(
+            deployment(DeploymentStatus::Upgrading, Version::new(26, 0, 0)),
+            runs.clone(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+
+        service
+            .settle_rollback(
+                DeploymentId(DEPLOYMENT),
+                Some(UpgradeRunId(Uuid::from_u128(7))),
+                None,
+                Utc::now(),
+            )
+            .await
+            .expect("settled");
+
+        assert_eq!(
+            runs.only().detail.as_deref(),
+            Some("the data plane rolled the upgrade back")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rollback_that_names_no_usable_run_changes_nothing() {
+        let mut concluded = rolling_back();
+        concluded.succeed(Utc::now()).expect("concluded");
+        let mut elsewhere = rolling_back();
+        elsewhere.deployment_id = DeploymentId(Uuid::from_u128(99));
+
+        let cases = [
+            (vec![rolling_back()], None),
+            (vec![rolling_back()], Some(UpgradeRunId(Uuid::from_u128(8)))),
+            (vec![concluded], Some(UpgradeRunId(Uuid::from_u128(7)))),
+            (vec![elsewhere], Some(UpgradeRunId(Uuid::from_u128(7)))),
+        ];
+
+        for (held, named) in cases {
+            let writes = Arc::new(Mutex::new(Vec::new()));
+            let runs = StubRuns::holding(held.clone());
+            let service = advancing(
+                deployment(DeploymentStatus::Upgrading, Version::new(26, 0, 0)),
+                runs.clone(),
+                writes.clone(),
+            );
+
+            let settled = service
+                .settle_rollback(DeploymentId(DEPLOYMENT), named, None, Utc::now())
+                .await
+                .expect("a stale report is harmless");
+
+            assert!(!settled);
+            assert!(writes.lock().expect("not poisoned").is_empty());
+            assert_eq!(runs.only(), held[0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rollback_for_a_deployment_that_is_not_upgrading_changes_nothing() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let runs = StubRuns::holding(vec![rolling_back()]);
+        let service = advancing(
+            deployment(DeploymentStatus::Successful, Version::new(26, 0, 0)),
+            runs.clone(),
+            writes.clone(),
+        );
+
+        let settled = service
+            .settle_rollback(
+                DeploymentId(DEPLOYMENT),
+                Some(UpgradeRunId(Uuid::from_u128(7))),
+                None,
+                Utc::now(),
+            )
+            .await
+            .expect("settled");
+
+        assert!(!settled);
+        assert!(writes.lock().expect("not poisoned").is_empty());
+        assert!(!runs.only().is_concluded());
+    }
+
+    fn upgrading_for(age: Duration) -> Deployment {
+        let mut stuck = deployment(DeploymentStatus::Upgrading, Version::new(26, 0, 0));
+        stuck.updated_at = Utc::now() - age;
+        stuck
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_never_settles_fails_the_deployment_and_the_run() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let runs = StubRuns::holding(vec![rolling_back()]);
+        let service = advancing(
+            upgrading_for(Duration::minutes(91)),
+            runs.clone(),
+            writes.clone(),
+        );
+
+        let failed = service.fail_overdue_upgrades().await.expect("swept");
+
+        let reason = "the data plane did not settle the upgrade to 26.0.1 within 90 minutes";
+        assert_eq!(failed, 1);
+        let run = runs.only();
+        assert_eq!(run.outcome, Some(UpgradeRunOutcome::Failed));
+        assert_eq!(run.detail.as_deref(), Some(reason));
+        let written = writes.lock().expect("not poisoned");
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].status, DeploymentStatus::Failed);
+        assert_eq!(written[0].failure_reason.as_deref(), Some(reason));
+    }
+
+    #[tokio::test]
+    async fn a_deployment_that_left_upgrading_is_not_failed_by_the_deadline() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let runs = StubRuns::holding(vec![rolling_back()]);
+        let mut settled = upgrading_for(Duration::minutes(91));
+        settled.status = DeploymentStatus::Successful;
+        let service = advancing(settled, runs.clone(), writes.clone());
+
+        let failed = service.fail_overdue_upgrades().await.expect("swept");
+
+        assert_eq!(failed, 0);
+        assert!(!runs.only().is_concluded());
+        assert!(writes.lock().expect("not poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_moved_again_since_the_listing_is_left_alone() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let runs = StubRuns::holding(vec![rolling_back()]);
+        let service = advancing(
+            upgrading_for(Duration::minutes(5)),
+            runs.clone(),
+            writes.clone(),
+        );
+
+        assert_eq!(service.fail_overdue_upgrades().await.expect("swept"), 0);
+        assert!(!runs.only().is_concluded());
+    }
+
+    #[test]
+    fn the_step_payload_names_the_run_it_belongs_to() {
+        let payload = upgrade_step_payload(
+            UpgradeRunId(Uuid::from_u128(7)),
+            &deployment(DeploymentStatus::Upgrading, Version::new(26, 0, 0)),
+            &Version::new(26, 0, 1),
+        );
+
+        assert_eq!(payload["upgrade_run_id"], json!(Uuid::from_u128(7)));
+        assert_eq!(payload["from_version"], json!("26.0.0"));
+        assert_eq!(payload["to_version"], json!("26.0.1"));
+        assert_eq!(payload["deployment_id"], json!(DEPLOYMENT));
     }
 }

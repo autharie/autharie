@@ -15,13 +15,13 @@ use crate::deployments::{Deployment, DeploymentStatus};
 /// caught well before anyone needs it, and rare enough that the capacity it
 /// borrows is a rounding error next to what the deployment runs on every day.
 pub const DRILL_INTERVAL: Duration = Duration::weeks(1);
+pub const DRILL_RETRY_AFTER: Duration = Duration::hours(6);
 
 /// Why a deployment was passed over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrillSkipped {
-    /// Powered down on purpose; a drill would spend capacity the deployment
-    /// is not using.
-    Stopped,
+    /// Stopped, still arriving, failed, being upgraded or on its way out.
+    NotRunning,
     /// No window, so no unattended action -- the same rule an upgrade is
     /// held to, for the same reason: the platform does not spend a
     /// deployment's own capacity without a window it was given for exactly
@@ -33,6 +33,15 @@ pub enum DrillSkipped {
     RecentlyVerified,
 }
 
+/// What asking for a drill came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrillTrigger {
+    Queued,
+    /// One was asked for inside [`DRILL_RETRY_AFTER`]; whether it is still
+    /// running or failed, the next one waits.
+    AttemptedRecently,
+}
+
 /// Whether `deployment` may be drilled unattended, at `at`.
 ///
 /// Takes the deployment alone rather than an estate: unlike
@@ -40,8 +49,11 @@ pub enum DrillSkipped {
 /// depends on another's, so there is no batch decision to make -- only this
 /// one, asked once per deployment that archives.
 pub fn consider(at: DateTime<Utc>, deployment: &Deployment) -> Result<(), DrillSkipped> {
-    if deployment.status == DeploymentStatus::Stopped {
-        return Err(DrillSkipped::Stopped);
+    if !matches!(
+        deployment.status,
+        DeploymentStatus::Successful | DeploymentStatus::UpgradeRequired
+    ) {
+        return Err(DrillSkipped::NotRunning);
     }
 
     let window = deployment
@@ -132,12 +144,39 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_deployment_is_never_drilled() {
+    fn only_a_running_deployment_is_drilled() {
         let at = Utc.with_ymd_and_hms(2026, 1, 5, 0, 30, 0).unwrap();
-        let mut deployment = deployment(Some(window_open_monday_midnight()));
-        deployment.status = DeploymentStatus::Stopped;
 
-        assert_eq!(consider(at, &deployment), Err(DrillSkipped::Stopped));
+        for status in [
+            DeploymentStatus::Pending,
+            DeploymentStatus::Scheduling,
+            DeploymentStatus::InProgress,
+            DeploymentStatus::Failed,
+            DeploymentStatus::Maintenance,
+            DeploymentStatus::Upgrading,
+            DeploymentStatus::Stopped,
+            DeploymentStatus::Deleting,
+            DeploymentStatus::Deleted,
+        ] {
+            let mut deployment = deployment(Some(window_open_monday_midnight()));
+            deployment.status = status.clone();
+
+            assert_eq!(
+                consider(at, &deployment),
+                Err(DrillSkipped::NotRunning),
+                "{status:?}"
+            );
+        }
+
+        for status in [
+            DeploymentStatus::Successful,
+            DeploymentStatus::UpgradeRequired,
+        ] {
+            let mut deployment = deployment(Some(window_open_monday_midnight()));
+            deployment.status = status.clone();
+
+            assert_eq!(consider(at, &deployment), Ok(()), "{status:?}");
+        }
     }
 
     #[test]

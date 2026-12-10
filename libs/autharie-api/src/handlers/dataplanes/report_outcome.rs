@@ -12,6 +12,7 @@ use autharie_core::{
     iam::{IamError, entities::IamOutcome, ports::IamOutcomeService},
     smtp::{SmtpError, commands::SmtpOutcome, ports::SmtpOutcomeService},
     themes::{ThemeError, commands::ThemeOutcome, ports::ThemeOutcomeService},
+    upgrades::run::UpgradeRunId,
     webhooks::{
         RequestPhase, WebhookId,
         commands::{RequestReport, SecretReport, WebhookReport, WebhooksOutcome},
@@ -227,6 +228,12 @@ pub struct ReportOutcomeRequest {
     /// Why the data plane gave up, sent with `failed` when it knows.
     #[serde(default)]
     pub reason: Option<String>,
+
+    /// The upgrade run a `rolled_back` outcome concerns, as the
+    /// `deployment.upgrade` action carried it. Without it, or with a run that
+    /// is concluded or not this deployment's, the report changes nothing.
+    #[serde(default)]
+    pub upgrade_run_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema, PartialEq)]
@@ -498,6 +505,22 @@ fn iam_outcome(
     })
 }
 
+fn deployment_outcome_command(
+    dataplane_id: DataPlaneId,
+    deployment_id: DeploymentId,
+    request: &ReportOutcomeRequest,
+) -> Result<ReportDeploymentOutcomeCommand, ApiError> {
+    Ok(ReportDeploymentOutcomeCommand::parse(
+        dataplane_id,
+        deployment_id,
+        request.outcome.as_str(),
+        request.version.as_deref(),
+    )
+    .map_err(|reason| ApiError::BadRequest { reason })?
+    .with_reason(request.reason.as_deref())
+    .with_upgrade_run(request.upgrade_run_id.map(UpgradeRunId)))
+}
+
 #[utoipa::path(
     post,
     path = "/{dataplane_id}/deployments/{deployment_id}/outcome",
@@ -539,14 +562,7 @@ pub async fn report_outcome_handler(
 ) -> Result<Response<ReportOutcomeResponse>, ApiError> {
     let recorded = match request.kind.as_deref() {
         None => {
-            let command = ReportDeploymentOutcomeCommand::parse(
-                dataplane_id,
-                deployment_id,
-                request.outcome.as_str(),
-                request.version.as_deref(),
-            )
-            .map_err(|reason| ApiError::BadRequest { reason })?
-            .with_reason(request.reason.as_deref());
+            let command = deployment_outcome_command(dataplane_id, deployment_id, &request)?;
 
             state.service.report_outcome(identity, command).await?
         }
@@ -619,6 +635,44 @@ mod tests {
         );
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_rolled_back_report_with_a_run_parses_into_the_command() {
+        let run = Uuid::new_v4();
+        let body = request(serde_json::json!({
+            "outcome": "rolled_back",
+            "version": "26.0.0",
+            "reason": "never became ready",
+            "upgrade_run_id": run,
+        }));
+
+        let command = deployment_outcome_command(
+            DataPlaneId(Uuid::new_v4()),
+            DeploymentId(Uuid::new_v4()),
+            &body,
+        )
+        .expect("a known outcome");
+
+        assert_eq!(
+            command.outcome,
+            autharie_core::deployments::commands::DeploymentOutcome::RolledBack
+        );
+        assert_eq!(command.upgrade_run_id, Some(UpgradeRunId(run)));
+        assert_eq!(command.reason.as_deref(), Some("never became ready"));
+    }
+
+    #[test]
+    fn an_unknown_outcome_in_a_request_is_still_a_bad_request() {
+        let body = request(serde_json::json!({ "outcome": "undone" }));
+
+        let refused = deployment_outcome_command(
+            DataPlaneId(Uuid::new_v4()),
+            DeploymentId(Uuid::new_v4()),
+            &body,
+        );
+
+        assert!(matches!(refused, Err(ApiError::BadRequest { .. })));
     }
 
     fn request(body: serde_json::Value) -> ReportOutcomeRequest {

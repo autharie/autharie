@@ -603,6 +603,10 @@ impl CustomerClusterQueue for Platform {
         Ok(found)
     }
 
+    async fn fail_silent(&self, _: Duration) -> Result<Vec<DataPlaneId>, CoreError> {
+        Ok(Vec::new())
+    }
+
     async fn complete(&self, data_plane: &DataPlane) -> Result<bool, CoreError> {
         let Some(herald) = data_plane.herald.clone() else {
             return Err(CoreError::InternalError(

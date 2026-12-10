@@ -37,12 +37,22 @@ impl EventHandler for UpgradeEventHandler {
                 payload.deployment_id,
                 payload.namespace.clone(),
                 payload.to_version.clone(),
-            );
+            )
+            .with_run_id(payload.upgrade_run_id);
 
             // The bus delivers at least once, so the same event arrives again
             // after a restart, a redelivery or a lease that lapsed. A second
             // resource for the same step would race the first.
             match self.upgrades.find(&desired.reference()).await? {
+                Some(concluded) if concluded.conclusion.is_some() => {
+                    info!(
+                        deployment_id = %payload.deployment_id,
+                        previous = %concluded.target_version,
+                        to = %desired.target_version,
+                        "replacing the concluded upgrade"
+                    );
+                    self.upgrades.replace(&desired).await
+                }
                 Some(in_flight) if in_flight.target_version == desired.target_version => {
                     info!(
                         deployment_id = %payload.deployment_id,
@@ -73,7 +83,9 @@ impl EventHandler for UpgradeEventHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::entities::identity_instance::{InFlightUpgrade, UpgradeRef};
+    use crate::domain::entities::identity_instance::{
+        InFlightUpgrade, UpgradeConclusion, UpgradeRef,
+    };
     use chrono::Utc;
     use serde_json::json;
     use std::sync::Mutex;
@@ -85,16 +97,28 @@ mod tests {
     struct SpyUpgrades {
         existing: Mutex<Option<InFlightUpgrade>>,
         created: Mutex<Vec<DesiredUpgrade>>,
+        replaced: Mutex<Vec<DesiredUpgrade>>,
     }
 
     impl SpyUpgrades {
         fn holding(target: &str) -> Self {
             Self {
-                existing: Mutex::new(Some(InFlightUpgrade {
-                    target_version: target.to_string(),
-                })),
-                created: Mutex::new(Vec::new()),
+                existing: Mutex::new(Some(InFlightUpgrade::unconcluded(target))),
+                ..Self::default()
             }
+        }
+
+        fn concluded(target: &str, conclusion: UpgradeConclusion) -> Self {
+            Self {
+                existing: Mutex::new(Some(
+                    InFlightUpgrade::unconcluded(target).concluded_as(conclusion),
+                )),
+                ..Self::default()
+            }
+        }
+
+        fn replaced(&self) -> Vec<DesiredUpgrade> {
+            self.replaced.lock().expect("not poisoned").clone()
         }
 
         fn created(&self) -> Vec<DesiredUpgrade> {
@@ -116,6 +140,17 @@ mod tests {
             desired: &'a DesiredUpgrade,
         ) -> BoxFuture<'a, Result<(), GenesisError>> {
             self.created
+                .lock()
+                .expect("not poisoned")
+                .push(desired.clone());
+            Box::pin(async { Ok(()) })
+        }
+
+        fn replace<'a>(
+            &'a self,
+            desired: &'a DesiredUpgrade,
+        ) -> BoxFuture<'a, Result<(), GenesisError>> {
+            self.replaced
                 .lock()
                 .expect("not poisoned")
                 .push(desired.clone());
@@ -218,6 +253,61 @@ mod tests {
         let error = handler.handle(event).await.expect_err("not an upgrade");
 
         assert!(matches!(error, GenesisError::InvalidPayload { .. }));
+        assert!(upgrades.created().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_concluded_upgrade_is_replaced_for_the_same_target() {
+        for conclusion in [UpgradeConclusion::RolledBack, UpgradeConclusion::Failed] {
+            let upgrades = Arc::new(SpyUpgrades::concluded("26.0.1", conclusion));
+            let handler = UpgradeEventHandler::new(upgrades.clone());
+
+            handler.handle(event("26.0.1")).await.expect("replaced");
+
+            assert_eq!(upgrades.replaced().len(), 1);
+            assert_eq!(upgrades.replaced()[0].target_version, "26.0.1");
+            assert!(upgrades.created().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_concluded_upgrade_is_replaced_for_a_different_target() {
+        let upgrades = Arc::new(SpyUpgrades::concluded(
+            "26.0.1",
+            UpgradeConclusion::RolledBack,
+        ));
+        let handler = UpgradeEventHandler::new(upgrades.clone());
+
+        handler.handle(event("27.0.0")).await.expect("replaced");
+
+        assert_eq!(upgrades.replaced().len(), 1);
+        assert_eq!(upgrades.replaced()[0].target_version, "27.0.0");
+    }
+
+    #[tokio::test]
+    async fn the_run_id_of_the_payload_reaches_the_replacement() {
+        let upgrades = Arc::new(SpyUpgrades::concluded("26.0.1", UpgradeConclusion::Failed));
+        let handler = UpgradeEventHandler::new(upgrades.clone());
+        let mut with_run = event("26.0.1");
+        with_run.payload["upgrade_run_id"] = json!(Uuid::from_u128(5));
+
+        handler.handle(with_run).await.expect("replaced");
+
+        assert_eq!(upgrades.replaced()[0].run_id, Some(Uuid::from_u128(5)));
+    }
+
+    #[tokio::test]
+    async fn an_unconcluded_upgrade_is_never_replaced() {
+        let upgrades = Arc::new(SpyUpgrades::holding("26.0.1"));
+        let handler = UpgradeEventHandler::new(upgrades.clone());
+
+        handler.handle(event("26.0.1")).await.expect("a no-op");
+        handler
+            .handle(event("27.0.0"))
+            .await
+            .expect_err("in flight");
+
+        assert!(upgrades.replaced().is_empty());
         assert!(upgrades.created().is_empty());
     }
 

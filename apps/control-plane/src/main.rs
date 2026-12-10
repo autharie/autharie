@@ -23,6 +23,7 @@ use autharie_api::{
     run_server,
     state::state,
     support_worker::run_support_outbox,
+    upgrade_deadline::fail_overdue_upgrades,
 };
 use clap::Parser;
 use customer_cloud::run_customer_cluster_worker;
@@ -69,6 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(ensure_wrapping_key(args.clone()));
     tokio::spawn(reconcile_dns_records(app_state.clone()));
     tokio::spawn(run_restore_drills(app_state.clone()));
+    tokio::spawn(fail_overdue_upgrades(app_state.clone()));
     tokio::spawn(run_heartbeat_signal_probe(app_state.clone()));
     tokio::spawn(run_deployment_reachability_probe(
         app_state.clone(),

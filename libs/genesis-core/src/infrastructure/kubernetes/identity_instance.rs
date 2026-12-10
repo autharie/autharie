@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use autharie_crds::common::types::{ResourceList, ResourceRequirements};
 use autharie_crds::v1alpha::identity_instance::{
@@ -15,11 +15,12 @@ use k8s_openapi::api::core::v1::{Namespace, Secret};
 use k8s_openapi::api::networking::v1::{
     NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicySpec,
 };
+use k8s_openapi::api::rbac::v1::{RoleBinding, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
-use kube::api::{DeleteParams, Patch, PatchParams};
+use kube::api::{DeleteParams, ListParams, Patch, PatchParams};
 use kube::core::ObjectMeta;
 use kube::{Api, Client};
-use tracing::info;
+use tracing::{error, info};
 
 use crate::domain::entities::deployment_payload::DatabasePlacement;
 use crate::domain::entities::iam_settings_payload::Branding;
@@ -40,6 +41,10 @@ const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
 const NAMESPACE_NAME_LABEL: &str = "kubernetes.io/metadata.name";
 
 const TENANT_POLICY: &str = "autharie-tenant-isolation";
+
+const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
+
+const OPERATOR_SECRETS_COMPONENT: &str = "operator-secrets";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum TenantIsolation {
@@ -63,6 +68,40 @@ impl TenantIsolation {
         }
 
         Self::Ingress { admitted }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OperatorAccess {
+    #[default]
+    Off,
+    Bound {
+        role: String,
+        service_account: String,
+        namespace: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OperatorBindings {
+    pub bound: usize,
+    pub failed: usize,
+}
+
+impl OperatorAccess {
+    pub fn binding(role: &str, service_account: &str, namespace: &str) -> Self {
+        let (role, service_account, namespace) =
+            (role.trim(), service_account.trim(), namespace.trim());
+
+        if role.is_empty() || service_account.is_empty() || namespace.is_empty() {
+            return Self::Off;
+        }
+
+        Self::Bound {
+            role: role.to_string(),
+            service_account: service_account.to_string(),
+            namespace: namespace.to_string(),
+        }
     }
 }
 
@@ -90,23 +129,35 @@ fn store_endpoint() -> Option<String> {
 pub struct KubeIdentityInstancePort {
     client: Client,
     isolation: TenantIsolation,
+    operator_access: OperatorAccess,
 }
 
 impl KubeIdentityInstancePort {
-    pub fn new(client: Client, isolation: TenantIsolation) -> Self {
-        Self { client, isolation }
+    pub fn new(
+        client: Client,
+        isolation: TenantIsolation,
+        operator_access: OperatorAccess,
+    ) -> Self {
+        Self {
+            client,
+            isolation,
+            operator_access,
+        }
     }
 
     /// Builds a client from the ambient Kubernetes configuration (in-cluster config
     /// when running as a pod, or the local kubeconfig otherwise).
-    pub async fn from_env(isolation: TenantIsolation) -> Result<Self, GenesisError> {
+    pub async fn from_env(
+        isolation: TenantIsolation,
+        operator_access: OperatorAccess,
+    ) -> Result<Self, GenesisError> {
         let client = Client::try_default()
             .await
             .map_err(|error| GenesisError::Kubernetes {
                 message: format!("failed to build Kubernetes client: {error}"),
             })?;
 
-        Ok(Self::new(client, isolation))
+        Ok(Self::new(client, isolation, operator_access))
     }
 }
 
@@ -222,7 +273,77 @@ impl KubeIdentityInstancePort {
                 })?;
         }
 
+        self.bind_operator(namespace).await?;
+
         Ok(())
+    }
+
+    async fn bind_operator(&self, namespace: &str) -> Result<(), GenesisError> {
+        let OperatorAccess::Bound {
+            role,
+            service_account,
+            namespace: operator_namespace,
+        } = &self.operator_access
+        else {
+            return Ok(());
+        };
+
+        let bindings: Api<RoleBinding> = Api::namespaced(self.client.clone(), namespace);
+
+        info!(namespace = %namespace, "ensuring the operator's access to secrets");
+
+        bindings
+            .patch(
+                role,
+                &PatchParams::apply(FIELD_MANAGER).force(),
+                &Patch::Apply(&to_operator_binding(
+                    namespace,
+                    role,
+                    service_account,
+                    operator_namespace,
+                )),
+            )
+            .await
+            .map_err(|error| GenesisError::Kubernetes {
+                message: format!("failed to bind the operator in namespace {namespace}: {error}"),
+            })?;
+
+        Ok(())
+    }
+
+    pub async fn bind_operator_where_instances_live(
+        &self,
+    ) -> Result<OperatorBindings, GenesisError> {
+        if self.operator_access == OperatorAccess::Off {
+            return Ok(OperatorBindings::default());
+        }
+
+        let instances: Api<IdentityInstance> = Api::all(self.client.clone());
+        let listed = instances
+            .list(&ListParams::default())
+            .await
+            .map_err(|error| GenesisError::Kubernetes {
+                message: format!("failed to list identity instances: {error}"),
+            })?;
+
+        let namespaces: BTreeSet<String> = listed
+            .items
+            .into_iter()
+            .filter_map(|instance| instance.metadata.namespace)
+            .collect();
+
+        let mut bindings = OperatorBindings::default();
+        for namespace in &namespaces {
+            match self.bind_operator(namespace).await {
+                Ok(()) => bindings.bound += 1,
+                Err(failure) => {
+                    error!(namespace = %namespace, error = %failure, "the operator was not bound in a namespace that holds instances");
+                    bindings.failed += 1;
+                }
+            }
+        }
+
+        Ok(bindings)
     }
 }
 
@@ -514,6 +635,39 @@ fn to_tenant_policy(namespace: &str, admitted: &[String]) -> NetworkPolicy {
             }]),
             egress: None,
         }),
+    }
+}
+
+fn to_operator_binding(
+    tenant_namespace: &str,
+    role: &str,
+    service_account: &str,
+    operator_namespace: &str,
+) -> RoleBinding {
+    RoleBinding {
+        metadata: ObjectMeta {
+            name: Some(role.to_string()),
+            namespace: Some(tenant_namespace.to_string()),
+            labels: Some(BTreeMap::from([
+                (MANAGED_BY_LABEL.to_string(), FIELD_MANAGER.to_string()),
+                (
+                    COMPONENT_LABEL.to_string(),
+                    OPERATOR_SECRETS_COMPONENT.to_string(),
+                ),
+            ])),
+            ..Default::default()
+        },
+        role_ref: RoleRef {
+            api_group: "rbac.authorization.k8s.io".to_string(),
+            kind: "ClusterRole".to_string(),
+            name: role.to_string(),
+        },
+        subjects: Some(vec![Subject {
+            api_group: None,
+            kind: "ServiceAccount".to_string(),
+            name: service_account.to_string(),
+            namespace: Some(operator_namespace.to_string()),
+        }]),
     }
 }
 
@@ -839,6 +993,84 @@ mod tests {
             TenantIsolation::admitting(["autharie-system", " cnpg-system ", ""]),
             TenantIsolation::Ingress {
                 admitted: vec!["autharie-system".to_string(), "cnpg-system".to_string()]
+            }
+        );
+    }
+
+    fn operator_binding() -> RoleBinding {
+        to_operator_binding(
+            "acme-prod",
+            "autharie-operator-secrets",
+            "autharie-operator",
+            "autharie-system",
+        )
+    }
+
+    #[test]
+    fn the_operator_binding_is_named_after_the_role_and_lives_in_the_tenant() {
+        let binding = operator_binding();
+
+        assert_eq!(
+            binding.metadata.name.as_deref(),
+            Some("autharie-operator-secrets")
+        );
+        assert_eq!(binding.metadata.namespace.as_deref(), Some("acme-prod"));
+    }
+
+    #[test]
+    fn the_operator_binding_references_the_cluster_role() {
+        let role_ref = operator_binding().role_ref;
+
+        assert_eq!(role_ref.kind, "ClusterRole");
+        assert_eq!(role_ref.name, "autharie-operator-secrets");
+        assert_eq!(role_ref.api_group, "rbac.authorization.k8s.io");
+    }
+
+    #[test]
+    fn the_operator_binding_has_one_service_account_subject_in_the_operator_namespace() {
+        let subjects = operator_binding().subjects.expect("subjects");
+
+        assert_eq!(subjects.len(), 1);
+        assert_eq!(subjects[0].kind, "ServiceAccount");
+        assert_eq!(subjects[0].name, "autharie-operator");
+        assert_eq!(subjects[0].namespace.as_deref(), Some("autharie-system"));
+    }
+
+    #[test]
+    fn the_operator_binding_carries_both_labels() {
+        let labels = operator_binding().metadata.labels.expect("labels");
+
+        assert_eq!(
+            labels.get(MANAGED_BY_LABEL).map(String::as_str),
+            Some(FIELD_MANAGER)
+        );
+        assert_eq!(
+            labels.get(COMPONENT_LABEL).map(String::as_str),
+            Some("operator-secrets")
+        );
+    }
+
+    #[test]
+    fn operator_access_with_any_blank_part_is_off() {
+        assert_eq!(OperatorAccess::binding("", "sa", "ns"), OperatorAccess::Off);
+        assert_eq!(
+            OperatorAccess::binding("role", " ", "ns"),
+            OperatorAccess::Off
+        );
+        assert_eq!(
+            OperatorAccess::binding("role", "sa", ""),
+            OperatorAccess::Off
+        );
+    }
+
+    #[test]
+    fn operator_access_trims_what_it_keeps() {
+        assert_eq!(
+            OperatorAccess::binding(" role ", "sa ", " ns"),
+            OperatorAccess::Bound {
+                role: "role".to_string(),
+                service_account: "sa".to_string(),
+                namespace: "ns".to_string()
             }
         );
     }

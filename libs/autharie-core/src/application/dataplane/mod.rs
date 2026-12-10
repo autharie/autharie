@@ -16,10 +16,10 @@ use autharie_domain::{
         },
     },
     deployments::Deployment,
-    deployments::commands::ReportDeploymentOutcomeCommand,
+    deployments::commands::{DeploymentOutcome, ReportDeploymentOutcomeCommand},
     upgrades::{
         ports::{UpgradeProgress, UpgradeService},
-        service::UpgradeServiceImpl,
+        service::{UpgradeServiceImpl, upgrade_step_payload},
     },
 };
 use autharie_macros::transactional;
@@ -27,7 +27,6 @@ use autharie_postgres::{
     catalog::PostgresReleaseRepository, deployments::PostgresDeploymentRepository,
     organisation::PostgresOrganisationRepository,
 };
-use serde_json::json;
 
 use crate::{
     AutharieService,
@@ -183,6 +182,9 @@ impl DataPlaneService for AutharieService {
         command: ReportDeploymentOutcomeCommand,
     ) -> Result<bool, CoreError> {
         let deployment_id = command.deployment_id;
+        let rolled_back = command.outcome == DeploymentOutcome::RolledBack;
+        let upgrade_run_id = command.upgrade_run_id;
+        let reason = command.reason.clone();
 
         let changed = DataPlaneServiceImpl::new(
             data_plane_repository,
@@ -195,6 +197,27 @@ impl DataPlaneService for AutharieService {
         .report_outcome(identity, command)
         .await?;
 
+        let upgrades = UpgradeServiceImpl::new(
+            PostgresDeploymentRepository::new(&tx),
+            PostgresReleaseRepository::new(&tx),
+            upgrade_run_repository,
+            PostgresOrganisationRepository::new(&tx),
+            AuthariePolicy::new(permissions_in(&tx)),
+        );
+
+        if rolled_back
+            && upgrades
+                .settle_rollback(
+                    deployment_id,
+                    upgrade_run_id,
+                    reason.as_deref(),
+                    chrono::Utc::now(),
+                )
+                .await?
+        {
+            return Ok(true);
+        }
+
         if !changed {
             return Ok(false);
         }
@@ -204,17 +227,14 @@ impl DataPlaneService for AutharieService {
         // where the next one starts: only once the data plane has reported the
         // last one running, which after the operator's health check means it
         // is actually serving.
-        let progress = UpgradeServiceImpl::new(
-            PostgresDeploymentRepository::new(&tx),
-            PostgresReleaseRepository::new(&tx),
-            upgrade_run_repository,
-            PostgresOrganisationRepository::new(&tx),
-            AuthariePolicy::new(permissions_in(&tx)),
-        )
-        .advance_upgrade(deployment_id)
-        .await?;
+        let progress = upgrades.advance_upgrade(deployment_id).await?;
 
-        if let UpgradeProgress::NextStep { deployment, to } = progress {
+        if let UpgradeProgress::NextStep {
+            run_id,
+            deployment,
+            to,
+        } = progress
+        {
             // Same transaction as the status change, for the reason the first
             // step records one: an action that outlives a rolled-back write
             // would have Genesis apply a version the control plane never
@@ -229,16 +249,7 @@ impl DataPlaneService for AutharieService {
                         id: deployment.id.0,
                     },
                     ActionPayload {
-                        data: json!({
-                            "deployment_id": deployment.id.0,
-                            "dataplane_id": deployment.dataplane_id.0,
-                            "organisation_id": deployment.organisation_id.0,
-                            "name": deployment.name.0.clone(),
-                            "kind": deployment.kind.to_string(),
-                            "namespace": deployment.namespace.clone(),
-                            "from_version": deployment.version.to_string(),
-                            "to_version": to.to_string(),
-                        }),
+                        data: upgrade_step_payload(run_id, &deployment, &to),
                     },
                     ActionVersion(1),
                     ActionSource::System,
