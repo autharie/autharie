@@ -115,6 +115,21 @@ Re-apply the previous Application specs (saved first with
 The database has moved forward by then: the old code may not start against
 the new schema, so restoring the dump from A1 is part of the rollback.
 
+### Narrowing the operator's Secrets
+
+By default the operator reads and writes Secrets in every namespace of the
+cluster. The chart can limit it to the namespaces it works in, in two steps so
+that nothing is cut off while the bindings are still being made.
+
+1. Upgrade the data plane. Genesis binds the operator to a secrets role in each
+   tenant namespace, including the ones that already exist, when it starts.
+   The operator keeps its cluster-wide rule.
+2. Check that every tenant namespace carries the binding:
+   `kubectl get rolebinding -A -l app.kubernetes.io/component=operator-secrets`.
+   Then set `operator.clusterWideSecrets: false` and upgrade again.
+
+To roll back, set `operator.clusterWideSecrets` back to `true`.
+
 ## Part B: free deployments for invited people
 
 A free deployment is a FerrisKey instance of its own, with its database on the

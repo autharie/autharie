@@ -22,7 +22,7 @@ use genesis_core::infrastructure::kubernetes::agents::KubeAgentsPort;
 use genesis_core::infrastructure::kubernetes::dataplane_upgrade::KubeDataplaneUpgradePort;
 use genesis_core::infrastructure::kubernetes::iam::KubeIamPort;
 use genesis_core::infrastructure::kubernetes::identity_instance::{
-    KubeIdentityInstancePort, TenantIsolation,
+    KubeIdentityInstancePort, OperatorAccess, TenantIsolation,
 };
 use genesis_core::infrastructure::kubernetes::identity_instance_upgrade::KubeIdentityInstanceUpgradePort;
 use genesis_core::infrastructure::kubernetes::portal_theme::KubePortalThemePort;
@@ -34,7 +34,7 @@ use genesis_core::infrastructure::message_bus::outcome_publisher::IggyOutcomePub
 use genesis_core::infrastructure::postgres::database_probe::SqlxDatabaseProbe;
 use kube::Client;
 use std::sync::Arc;
-use tracing::info;
+use tracing::{error, info};
 
 use crate::args::Args;
 
@@ -77,8 +77,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!(isolation = ?isolation, "tenant network isolation");
 
     let kube = Client::try_default().await?;
-    let identity_instances: Arc<dyn IdentityInstancePort> =
-        Arc::new(KubeIdentityInstancePort::new(kube.clone(), isolation));
+    let operator_access = OperatorAccess::binding(
+        args.operator.secrets_role.as_deref().unwrap_or_default(),
+        args.operator.service_account.as_deref().unwrap_or_default(),
+        args.operator.namespace.as_deref().unwrap_or_default(),
+    );
+    info!(operator_access = ?operator_access, "operator access to secrets");
+
+    let identity_instance_port =
+        KubeIdentityInstancePort::new(kube.clone(), isolation, operator_access);
+    match identity_instance_port
+        .bind_operator_where_instances_live()
+        .await
+    {
+        Ok(bindings) if bindings.failed > 0 => error!(
+            bound = bindings.bound,
+            failed = bindings.failed,
+            "the operator is not bound in every namespace that holds instances"
+        ),
+        Ok(bindings) => info!(
+            namespaces = bindings.bound,
+            "bound the operator where instances live"
+        ),
+        Err(failure) => {
+            error!(error = %failure, "failed to bind the operator where instances live")
+        }
+    }
+    let identity_instances: Arc<dyn IdentityInstancePort> = Arc::new(identity_instance_port);
     let upgrades: Arc<dyn IdentityInstanceUpgradePort> =
         Arc::new(KubeIdentityInstanceUpgradePort::new(kube.clone()));
     let dataplane_upgrades: Arc<dyn DataplaneUpgradePort> =

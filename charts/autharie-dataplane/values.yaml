@@ -181,6 +181,12 @@ genesis:
 
 operator:
   enabled: true
+  # true keeps the operator able to read and write Secrets in every namespace.
+  # Set it to false once every tenant namespace carries the binding Genesis
+  # creates (`kubectl get rolebinding -A -l app.kubernetes.io/component=operator-secrets`):
+  # the operator then reaches Secrets only in the namespaces it works in.
+  # Needs `genesis.enabled`, which creates those bindings.
+  clusterWideSecrets: true
   replicaCount: 1
   logFilter: info
   resources:

@@ -36,6 +36,36 @@ pub struct Args {
 
     #[command(flatten)]
     pub(crate) tenants: TenantArgs,
+
+    #[command(flatten)]
+    pub(crate) operator: OperatorArgs,
+}
+
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct OperatorArgs {
+    #[arg(
+        long = "operator-secrets-role",
+        env = "OPERATOR_SECRETS_ROLE",
+        name = "Operator secrets role",
+        help = "The ClusterRole giving the operator its Secrets in one namespace; unset, Genesis creates no binding"
+    )]
+    pub secrets_role: Option<String>,
+
+    #[arg(
+        long = "operator-service-account",
+        env = "OPERATOR_SERVICE_ACCOUNT",
+        name = "Operator service account",
+        help = "The operator's service account, bound in every tenant namespace; unset, Genesis creates no binding"
+    )]
+    pub service_account: Option<String>,
+
+    #[arg(
+        long = "operator-namespace",
+        env = "OPERATOR_NAMESPACE",
+        name = "Operator namespace",
+        help = "The namespace the operator's service account lives in; unset, Genesis creates no binding"
+    )]
+    pub namespace: Option<String>,
 }
 
 #[derive(clap::Args, Debug, Clone, Default)]
