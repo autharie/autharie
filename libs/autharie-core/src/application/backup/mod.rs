@@ -14,7 +14,8 @@ use autharie_domain::{
             AskForBackupCommand, RecordArchiveCommand, RecordArchiveFailureCommand,
             RecordDrillOutcomeCommand, SetBackupScheduleCommand,
         },
-        drill_schedule, plan_restore,
+        drill_schedule::{self, DrillTrigger},
+        plan_restore,
         ports::{BackupRepository, BackupScheduleRepository, BackupService},
         restore::{PlannedRestore, RestoreBackupCommand},
         schedule::refuse_if_one_is_already_coming,
@@ -640,14 +641,22 @@ impl BackupService for AutharieService {
     /// logic a real restore uses -- but nothing here creates a `Deployment`
     /// row: genesis builds the throwaway instance, measures it, and removes
     /// it on its own, and this only has to hand it what to restore.
-    #[transactional(backup, deployment, data_plane, action)]
-    async fn trigger_drill(&self, deployment_id: DeploymentId) -> Result<(), CoreError> {
+    #[transactional(backup, backup_schedule, deployment, data_plane, action)]
+    async fn trigger_drill(&self, deployment_id: DeploymentId) -> Result<DrillTrigger, CoreError> {
         let deployment = deployment_repository
             .get_by_id(deployment_id)
             .await?
             .ok_or(CoreError::DeploymentNotFound {
                 id: deployment_id.0,
             })?;
+
+        let now = chrono::Utc::now();
+        let claimed = backup_schedule_repository
+            .claim_drill(&deployment.id, now, now - drill_schedule::DRILL_RETRY_AFTER)
+            .await?;
+        if !claimed {
+            return Ok(DrillTrigger::AttemptedRecently);
+        }
 
         // Newest first: the drill proves the restore path this deployment
         // would actually be brought back from today, not an arbitrary past
@@ -697,7 +706,7 @@ impl BackupService for AutharieService {
             ))
             .await?;
 
-        Ok(())
+        Ok(DrillTrigger::Queued)
     }
 
     /// Records what a drill (#185) proved, or did not.
