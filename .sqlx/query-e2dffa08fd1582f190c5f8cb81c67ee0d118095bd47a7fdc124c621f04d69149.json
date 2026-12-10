@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM deployments\n            WHERE id = $1\n              AND status = 'deleted'\n              AND updated_at < $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e2dffa08fd1582f190c5f8cb81c67ee0d118095bd47a7fdc124c621f04d69149"
+}

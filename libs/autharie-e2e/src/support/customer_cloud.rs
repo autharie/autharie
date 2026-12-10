@@ -212,8 +212,19 @@ impl Platform {
 }
 
 impl DeploymentRepository for Platform {
-    async fn purge_deleted(&self, _: DateTime<Utc>) -> Result<u64, CoreError> {
-        Ok(0)
+    async fn list_purgeable(
+        &self,
+        _: DateTime<Utc>,
+    ) -> Result<Vec<autharie_domain::backups::ArchivePrefix>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn purge(
+        &self,
+        _: &autharie_domain::deployments::DeploymentId,
+        _: DateTime<Utc>,
+    ) -> Result<bool, CoreError> {
+        Ok(false)
     }
 
     async fn insert(&self, deployment: Deployment) -> Result<(), CoreError> {

@@ -20,7 +20,8 @@ use crate::{
         service::ActionServiceImpl,
     },
     backups::{
-        ArchiveDestination, BackupSchedule, StoreEncryption, ports::BackupScheduleRepository,
+        ArchiveDestination, ArchivePrefix, BackupSchedule, StoreEncryption,
+        ports::BackupScheduleRepository,
     },
     deployments::{
         Deployment, DeploymentId, DeploymentStatus,
@@ -362,7 +363,10 @@ impl DeploymentService for AutharieService {
     }
 
     #[transactional(deployment, user, data_plane, organisation, quota, offer_override)]
-    async fn purge_deleted_deployments(&self, retention: Duration) -> Result<u64, CoreError> {
+    async fn purgeable_deployments(
+        &self,
+        retention: Duration,
+    ) -> Result<Vec<ArchivePrefix>, CoreError> {
         DeploymentServiceImpl::new(
             deployment_repository,
             user_repository,
@@ -374,7 +378,28 @@ impl DeploymentService for AutharieService {
             quota_repository,
             offer_override_repository,
         )
-        .purge_deleted_deployments(retention)
+        .purgeable_deployments(retention)
+        .await
+    }
+
+    #[transactional(deployment, user, data_plane, organisation, quota, offer_override)]
+    async fn purge_deployment(
+        &self,
+        id: &DeploymentId,
+        retention: Duration,
+    ) -> Result<bool, CoreError> {
+        DeploymentServiceImpl::new(
+            deployment_repository,
+            user_repository,
+            data_plane_repository,
+            organisation_repository,
+            LocalClusterProvisioner,
+            self.placement_windows(),
+            AuthariePolicy::new(permissions_in(&tx)),
+            quota_repository,
+            offer_override_repository,
+        )
+        .purge_deployment(id, retention)
         .await
     }
 

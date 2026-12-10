@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use autharie_domain::{
     CoreError,
-    backups::BackupId,
+    backups::{ArchivePrefix, BackupId},
     dataplane::value_objects::DataPlaneId,
     deployments::{
         Deployment, DeploymentId, DeploymentKind, DeploymentName, DeploymentStatus,
@@ -307,26 +307,56 @@ impl<'tx> PostgresDeploymentRepository<'tx> {
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 impl DeploymentRepository for PostgresDeploymentRepository<'_> {
-    async fn purge_deleted(&self, before: DateTime<Utc>) -> Result<u64, CoreError> {
+    async fn list_purgeable(&self, before: DateTime<Utc>) -> Result<Vec<ArchivePrefix>, CoreError> {
+        let rows = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query!(
+                r#"
+            SELECT id, organisation_id
+            FROM deployments
+            WHERE status = 'deleted'
+              AND updated_at < $1
+            ORDER BY updated_at
+            "#,
+                before
+            )
+            .fetch_all(&mut ***tx)
+            .await
+        }
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to list purgeable deployments: {}", e),
+        })?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                ArchivePrefix::new(OrganisationId(row.organisation_id), DeploymentId(row.id))
+            })
+            .collect())
+    }
+
+    async fn purge(&self, id: &DeploymentId, before: DateTime<Utc>) -> Result<bool, CoreError> {
         let affected = {
             let mut tx = self.tx.lock().await;
             sqlx::query!(
                 r#"
             DELETE FROM deployments
-            WHERE status = 'deleted'
-              AND updated_at < $1
+            WHERE id = $1
+              AND status = 'deleted'
+              AND updated_at < $2
             "#,
+                id.0,
                 before
             )
             .execute(&mut ***tx)
             .await
         }
         .map_err(|e| CoreError::DatabaseError {
-            message: format!("Failed to purge deleted deployments: {}", e),
+            message: format!("Failed to purge a deleted deployment: {}", e),
         })?
         .rows_affected();
 
-        Ok(affected)
+        Ok(affected > 0)
     }
 
     async fn insert(&self, deployment: Deployment) -> Result<(), CoreError> {

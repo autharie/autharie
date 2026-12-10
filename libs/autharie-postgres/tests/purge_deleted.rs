@@ -27,117 +27,91 @@ use chrono::{Duration, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use autharie_persistence::in_scratch_tx;
+use autharie_persistence::{SharedTx, in_scratch_tx};
 
 mod support;
 use support::pool;
 
 const TEST_REGION: &str = "purge-deleted-test";
 
-/// Saves one deployment per status, ages them all past the retention window,
-/// purges, and reports which survived.
-async fn survivors_after_purge(
-    pool: &PgPool,
+async fn seed(
+    tx: &SharedTx<'_>,
     statuses: &[DeploymentStatus],
-) -> Vec<DeploymentStatus> {
-    let statuses = statuses.to_vec();
+) -> Result<Vec<Deployment>, CoreError> {
+    let dataplanes = PostgresDataPlaneRepository::new(tx);
+    let deployments = PostgresDeploymentRepository::new(tx);
 
-    let result: Result<Vec<DeploymentStatus>, CoreError> = in_scratch_tx(
-        pool,
-        |e| CoreError::DatabaseError {
+    // Deployments reference an organisation and a user. Neither has a
+    // repository this test needs, so both are inserted directly.
+    let organisation_id = OrganisationId(Uuid::new_v4());
+    let user_id = UserId(Uuid::new_v4());
+    {
+        let mut guard = tx.lock().await;
+        sqlx::query("INSERT INTO users (id, email, name, sub) VALUES ($1, $2, 'purge', $3)")
+            .bind(user_id.0)
+            .bind(format!("{}@purge.test", user_id.0))
+            .bind(user_id.0.to_string())
+            .execute(&mut ***guard)
+            .await
+            .map_err(|e| CoreError::DatabaseError {
+                message: e.to_string(),
+            })?;
+
+        sqlx::query(
+            "INSERT INTO organisations \
+             (id, name, slug, owner_id, status, plan, max_instances, max_users, \
+              max_storage_gb, created_at, updated_at) \
+             VALUES ($1, 'purge', $2, $3, 'active', 'free', 1, 1, 1, now(), now())",
+        )
+        .bind(organisation_id.0)
+        .bind(organisation_id.0.to_string())
+        .bind(user_id.0)
+        .execute(&mut ***guard)
+        .await
+        .map_err(|e| CoreError::DatabaseError {
             message: e.to_string(),
-        },
-        async |tx| {
-            let dataplanes = PostgresDataPlaneRepository::new(&tx);
-            let deployments = PostgresDeploymentRepository::new(&tx);
+        })?;
+    }
 
-            // Deployments reference an organisation and a user. Neither has a
-            // repository this test needs, so both are inserted directly.
-            let organisation_id = OrganisationId(Uuid::new_v4());
-            let user_id = UserId(Uuid::new_v4());
-            {
-                let mut guard = tx.lock().await;
-                sqlx::query(
-                    "INSERT INTO users (id, email, name, sub) VALUES ($1, $2, 'purge', $3)",
-                )
-                .bind(user_id.0)
-                .bind(format!("{}@purge.test", user_id.0))
-                .bind(user_id.0.to_string())
-                .execute(&mut ***guard)
-                .await
-                .map_err(|e| CoreError::DatabaseError {
-                    message: e.to_string(),
-                })?;
+    let dataplane = DataPlane::new(
+        DataPlaneAllocation::Shared,
+        Region::new(TEST_REGION),
+        Capacity::new(8_000, 16_384, 200).expect("non-zero capacity"),
+    );
+    dataplanes.save(&dataplane).await?;
 
-                sqlx::query(
-                    "INSERT INTO organisations \
-                     (id, name, slug, owner_id, status, plan, max_instances, max_users, \
-                      max_storage_gb, created_at, updated_at) \
-                     VALUES ($1, 'purge', $2, $3, 'active', 'free', 1, 1, 1, now(), now())",
-                )
-                .bind(organisation_id.0)
-                .bind(organisation_id.0.to_string())
-                .bind(user_id.0)
-                .execute(&mut ***guard)
-                .await
-                .map_err(|e| CoreError::DatabaseError {
-                    message: e.to_string(),
-                })?;
-            }
+    let mut saved = Vec::new();
+    for (index, status) in statuses.iter().enumerate() {
+        let deployment = deployment(
+            dataplane.id,
+            organisation_id,
+            user_id,
+            status.clone(),
+            index,
+        );
+        deployments.insert(deployment.clone()).await?;
+        saved.push(deployment);
+    }
 
-            let dataplane = DataPlane::new(
-                DataPlaneAllocation::Shared,
-                Region::new(TEST_REGION),
-                Capacity::new(8_000, 16_384, 200).expect("non-zero capacity"),
-            );
-            dataplanes.save(&dataplane).await?;
+    // Age every row past the retention window in one statement: the
+    // repository has no way to write `updated_at` directly, and the
+    // alternative is waiting a month.
+    {
+        let mut guard = tx.lock().await;
+        sqlx::query("UPDATE deployments SET updated_at = $1 WHERE dataplane_id = $2")
+            .bind(Utc::now() - Duration::days(90))
+            .bind(dataplane.id.0)
+            .execute(&mut ***guard)
+            .await
+            .map_err(|e| CoreError::DatabaseError {
+                message: e.to_string(),
+            })?;
+    }
 
-            let mut saved = Vec::new();
-            for (index, status) in statuses.iter().enumerate() {
-                let deployment = deployment(
-                    dataplane.id,
-                    organisation_id,
-                    user_id,
-                    status.clone(),
-                    index,
-                );
-                deployments.insert(deployment.clone()).await?;
-                saved.push(deployment);
-            }
+    Ok(saved)
+}
 
-            // Age every row past the retention window in one statement: the
-            // repository has no way to write `updated_at` directly, and the
-            // alternative is waiting a month.
-            {
-                let mut guard = tx.lock().await;
-                sqlx::query("UPDATE deployments SET updated_at = $1 WHERE dataplane_id = $2")
-                    .bind(Utc::now() - Duration::days(90))
-                    .bind(dataplane.id.0)
-                    .execute(&mut ***guard)
-                    .await
-                    .map_err(|e| CoreError::DatabaseError {
-                        message: e.to_string(),
-                    })?;
-            }
-
-            deployments
-                .purge_deleted(Utc::now() - Duration::days(30))
-                .await?;
-
-            let mut survivors = Vec::new();
-            for deployment in saved {
-                if let Some(found) = deployments.get_by_id(deployment.id).await? {
-                    survivors.push(found.status);
-                }
-            }
-
-            Ok(survivors)
-        },
-    )
-    .await;
-
-    let survivors = result.expect("the transaction committed");
-
+async fn cleanup(pool: &PgPool) {
     sqlx::query("DELETE FROM organisations WHERE name = 'purge'")
         .execute(pool)
         .await
@@ -151,6 +125,46 @@ async fn survivors_after_purge(
         .execute(pool)
         .await
         .expect("cleanup");
+}
+
+fn database_error(error: sqlx::Error) -> CoreError {
+    CoreError::DatabaseError {
+        message: error.to_string(),
+    }
+}
+
+/// Saves one deployment per status, ages them all past the retention window,
+/// purges, and reports which survived.
+async fn survivors_after_purge(
+    pool: &PgPool,
+    statuses: &[DeploymentStatus],
+) -> Vec<DeploymentStatus> {
+    let statuses = statuses.to_vec();
+
+    let result: Result<Vec<DeploymentStatus>, CoreError> =
+        in_scratch_tx(pool, database_error, async |tx| {
+            let deployments = PostgresDeploymentRepository::new(&tx);
+            let saved = seed(&tx, &statuses).await?;
+
+            let before = Utc::now() - Duration::days(30);
+            for prefix in deployments.list_purgeable(before).await? {
+                deployments.purge(prefix.deployment(), before).await?;
+            }
+
+            let mut survivors = Vec::new();
+            for deployment in saved {
+                if let Some(found) = deployments.get_by_id(deployment.id).await? {
+                    survivors.push(found.status);
+                }
+            }
+
+            Ok(survivors)
+        })
+        .await;
+
+    let survivors = result.expect("the transaction committed");
+
+    cleanup(pool).await;
 
     survivors
 }
@@ -229,4 +243,71 @@ async fn only_a_confirmed_deletion_is_purged() {
         4,
         "everything else survives, whatever its age: {survivors:?}"
     );
+}
+
+#[tokio::test]
+async fn only_a_confirmed_deletion_past_the_bound_is_listed_and_purged() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipped: DATABASE_URL is not set");
+        return;
+    };
+
+    let result: Result<_, CoreError> = in_scratch_tx(&pool, database_error, async |tx| {
+        let deployments = PostgresDeploymentRepository::new(&tx);
+        let saved = seed(
+            &tx,
+            &[
+                DeploymentStatus::Deleted,
+                DeploymentStatus::Deleted,
+                DeploymentStatus::Successful,
+            ],
+        )
+        .await?;
+        let (old, recent, live) = (&saved[0], &saved[1], &saved[2]);
+        {
+            let mut guard = tx.lock().await;
+            sqlx::query("UPDATE deployments SET updated_at = $1 WHERE id = $2")
+                .bind(Utc::now() - Duration::days(5))
+                .bind(recent.id.0)
+                .execute(&mut ***guard)
+                .await
+                .map_err(database_error)?;
+        }
+
+        let before = Utc::now() - Duration::days(30);
+        let listed = deployments.list_purgeable(before).await?;
+        let of_the_old = listed
+            .iter()
+            .find(|prefix| prefix.deployment() == &old.id)
+            .cloned();
+        let listed_ids: Vec<_> = listed.iter().map(|prefix| *prefix.deployment()).collect();
+
+        let refused_live = deployments.purge(&live.id, before).await?;
+        let refused_recent = deployments.purge(&recent.id, before).await?;
+        let purged_old = deployments.purge(&old.id, before).await?;
+        let purged_again = deployments.purge(&old.id, before).await?;
+
+        Ok((
+            of_the_old,
+            listed_ids,
+            (refused_live, refused_recent, purged_old, purged_again),
+            (old.clone(), recent.id, live.id),
+        ))
+    })
+    .await;
+
+    cleanup(&pool).await;
+
+    let (of_the_old, listed_ids, (refused_live, refused_recent, purged_old, purged_again), ids) =
+        result.expect("the transaction committed");
+    let (old, recent, live) = ids;
+
+    let of_the_old = of_the_old.expect("the old deletion is listed");
+    assert_eq!(of_the_old.organisation(), &old.organisation_id);
+    assert!(!listed_ids.contains(&recent));
+    assert!(!listed_ids.contains(&live));
+    assert!(!refused_live);
+    assert!(!refused_recent);
+    assert!(purged_old);
+    assert!(!purged_again);
 }

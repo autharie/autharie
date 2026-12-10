@@ -544,6 +544,37 @@ async fn the_database_refuses_an_archive_of_nothing() {
     }
 }
 
+#[tokio::test]
+async fn each_deployment_with_archives_is_listed_once_and_one_without_is_not() {
+    let pool = pool_or_skip!();
+
+    let listed: Result<_, CoreError> = in_scratch_tx(
+        &pool,
+        |e| CoreError::DatabaseError {
+            message: e.to_string(),
+        },
+        async |tx| {
+            let archived = seed(&tx).await?;
+            let bare = seed(&tx).await?;
+            let backups = PostgresBackupRepository::new(&tx);
+
+            for (key, days_ago) in [("autharie/a.json", 3), ("autharie/b.json", 2)] {
+                backups.record(archive(&archived, key, days_ago)).await?;
+            }
+
+            let listed = backups.deployments_with_archives().await?;
+
+            Ok((listed, archived.id, bare.id))
+        },
+    )
+    .await;
+
+    let (listed, archived, bare) = listed.expect("the transaction");
+
+    assert_eq!(listed.iter().filter(|id| **id == archived).count(), 1);
+    assert!(!listed.contains(&bare));
+}
+
 fn archive(deployment: &Deployment, key: &str, days_ago: i64) -> Backup {
     let finished_at = Utc::now() - chrono::Duration::days(days_ago);
 

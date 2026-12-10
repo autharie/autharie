@@ -1,5 +1,6 @@
 use crate::{
     CoreError,
+    backups::ArchivePrefix,
     dataplane::{
         credential::CloudCredentialId,
         entities::DataPlane,
@@ -748,9 +749,22 @@ where
         self.update_deployment(deployment.id, command).await
     }
 
-    async fn purge_deleted_deployments(&self, retention: Duration) -> Result<u64, CoreError> {
+    async fn purgeable_deployments(
+        &self,
+        retention: Duration,
+    ) -> Result<Vec<ArchivePrefix>, CoreError> {
         self.deployment_repository
-            .purge_deleted(Utc::now() - retention)
+            .list_purgeable(Utc::now() - retention)
+            .await
+    }
+
+    async fn purge_deployment(
+        &self,
+        id: &DeploymentId,
+        retention: Duration,
+    ) -> Result<bool, CoreError> {
+        self.deployment_repository
+            .purge(id, Utc::now() - retention)
             .await
     }
 
