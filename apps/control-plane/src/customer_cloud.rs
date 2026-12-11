@@ -144,6 +144,7 @@ mod tests {
             billing: None,
             support: None,
             dataplane_releases: None,
+            dump_store: None,
         }
     }
 

@@ -52,6 +52,10 @@ use crate::{
             __path_verify_domain_handler, add_domain_handler, delete_domain_handler,
             list_domains_handler, verify_domain_handler,
         },
+        dumps::{
+            __path_list_dumps_handler, __path_restore_dump_handler, list_dumps_handler,
+            restore_dump_handler,
+        },
         features::{__path_get_deployment_features_handler, get_deployment_features_handler},
         get_deployment::{__path_get_deployment_handler, get_deployment_handler},
         iam::{
@@ -121,6 +125,7 @@ pub mod cutover;
 pub mod delete_deployment;
 pub mod deployment_view;
 pub mod domains;
+pub mod dumps;
 pub mod features;
 pub mod get_deployment;
 pub mod iam;
@@ -164,6 +169,8 @@ pub mod webhooks;
         set_backup_schedule_handler,
         restore_backup_handler,
         ask_for_backup_handler,
+        list_dumps_handler,
+        restore_dump_handler,
         cutover_handler,
         resize_cluster_handler,
         get_subscription_handler,
@@ -247,6 +254,8 @@ pub fn deployment_routes(app_state: AppState) -> Router<AppState> {
         .typed_put(set_backup_schedule_handler)
         .typed_post(restore_backup_handler)
         .typed_post(ask_for_backup_handler)
+        .typed_get(list_dumps_handler)
+        .typed_post(restore_dump_handler)
         .typed_post(cutover_handler)
         .typed_put(resize_cluster_handler)
         .typed_get(get_subscription_handler)

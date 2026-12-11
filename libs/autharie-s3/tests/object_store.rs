@@ -241,3 +241,101 @@ fn store_encryption_is_read_from_configuration() {
     assert!(StoreEncryption::parse("kms:").is_err());
     assert!(StoreEncryption::parse("sometimes").is_err());
 }
+
+async fn put_dump(store: &S3ObjectStore, bucket: &BucketName, key: &str, body: &[u8]) {
+    store
+        .client()
+        .put_object()
+        .bucket(bucket.as_str())
+        .key(key)
+        .body(body.to_vec().into())
+        .send()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn dumps_are_listed_newest_first_with_their_sizes_and_only_for_their_deployment() {
+    use autharie_domain::backups::dumps::DumpStore;
+
+    let (store, bucket) = store_or_skip!();
+    store.ensure_bucket(&bucket).await.unwrap();
+
+    let mine = DeploymentId(Uuid::new_v4());
+    let theirs = DeploymentId(Uuid::new_v4());
+
+    put_dump(
+        &store,
+        &bucket,
+        &format!("dumps/{}/20261019T023000Z.dump", mine.0),
+        b"12345",
+    )
+    .await;
+    put_dump(
+        &store,
+        &bucket,
+        &format!("dumps/{}/20261021T023000Z.dump", mine.0),
+        b"1234567",
+    )
+    .await;
+    put_dump(
+        &store,
+        &bucket,
+        &format!("dumps/{}/20261020T023000Z.dump", mine.0),
+        b"123",
+    )
+    .await;
+    put_dump(
+        &store,
+        &bucket,
+        &format!("dumps/{}/20261022T023000Z.sql", mine.0),
+        b"nope",
+    )
+    .await;
+    put_dump(
+        &store,
+        &bucket,
+        &format!("dumps/{}/latest.dump", mine.0),
+        b"nope",
+    )
+    .await;
+    put_dump(
+        &store,
+        &bucket,
+        &format!("dumps/{}/20261023T023000Z.dump", theirs.0),
+        b"theirs",
+    )
+    .await;
+
+    let listed = store.list_dumps(&mine).await.unwrap();
+
+    let seen: Vec<(String, u64)> = listed
+        .iter()
+        .map(|dump| (dump.name.to_string(), dump.size_bytes))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("20261021T023000Z".to_string(), 7),
+            ("20261020T023000Z".to_string(), 3),
+            ("20261019T023000Z".to_string(), 5),
+        ]
+    );
+    assert_eq!(listed[0].taken_at, listed[0].name.taken_at());
+}
+
+#[tokio::test]
+async fn a_deployment_with_no_dumps_lists_none() {
+    use autharie_domain::backups::dumps::DumpStore;
+
+    let (store, bucket) = store_or_skip!();
+    store.ensure_bucket(&bucket).await.unwrap();
+
+    assert!(
+        store
+            .list_dumps(&DeploymentId(Uuid::new_v4()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

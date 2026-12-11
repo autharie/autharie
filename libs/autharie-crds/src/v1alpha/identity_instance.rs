@@ -121,6 +121,38 @@ pub struct IdentityInstanceSpec {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub iam_requests: Vec<IamRequestSpec>,
+
+    /// A dump to restore over a shared database, each id run once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dump_restore: Option<DumpRestoreRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DumpRestoreRequest {
+    pub id: String,
+
+    pub key: String,
+
+    pub requested_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum DumpRestorePhase {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DumpRestoreStatus {
+    pub id: String,
+
+    pub phase: DumpRestorePhase,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -582,6 +614,10 @@ pub struct IdentityInstanceStatus {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub portal_themes: Vec<PortalThemeStatus>,
+
+    /// What became of `spec.dumpRestore`. Absent until a restore was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dump_restore: Option<DumpRestoreStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1060,6 +1096,7 @@ mod tests {
             smtp: Vec::new(),
             portal_themes: Vec::new(),
             iam_requests: Vec::new(),
+            dump_restore: None,
         };
 
         assert_eq!(spec.provider, IdentityProvider::Keycloak);
@@ -1960,6 +1997,7 @@ mod tests {
                 smtp: Vec::new(),
                 portal_themes: Vec::new(),
                 iam_requests: Vec::new(),
+                dump_restore: None,
                 restore: None,
                 iam: None,
                 organisation_id: "org-123".to_string(),
@@ -1989,6 +2027,7 @@ mod tests {
                 backup: None,
             },
             status: Some(super::IdentityInstanceStatus {
+                dump_restore: None,
                 webhooks: Vec::new(),
                 realms: Vec::new(),
                 webhook_requests: Vec::new(),
@@ -2027,6 +2066,7 @@ mod tests {
                 smtp: Vec::new(),
                 portal_themes: Vec::new(),
                 iam_requests: Vec::new(),
+                dump_restore: None,
                 restore: None,
                 iam: None,
                 organisation_id: "org-123".to_string(),
@@ -2113,6 +2153,73 @@ mod tests {
         assert_eq!(
             value["iam"],
             json!({"phase": "Applied", "applied": "{}", "observedAt": "2026-01-01T00:00:00Z"})
+        );
+    }
+
+    #[test]
+    fn a_restore_request_is_named_in_camel_case_and_skipped_when_absent() {
+        let spec: IdentityInstanceSpec = serde_json::from_value(json!({
+            "organisationId": "org",
+            "provider": "ferriskey",
+            "version": "1.0.0",
+            "hostname": "auth.acme.test",
+            "database": { "managedCluster": { "storage": { "size": "1Gi" }, "resources": {} } },
+            "dumpRestore": { "id": "r-1", "key": "dumps/d/a.dump", "requestedAt": "2026-01-01T00:00:00Z" },
+        }))
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&spec).unwrap()["dumpRestore"],
+            json!({ "id": "r-1", "key": "dumps/d/a.dump", "requestedAt": "2026-01-01T00:00:00Z" })
+        );
+        let mut without = spec;
+        without.dump_restore = None;
+        assert!(
+            serde_json::to_value(&without)
+                .unwrap()
+                .get("dumpRestore")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_restore_status_phases_are_written_as_their_names() {
+        let status: IdentityInstanceStatus = serde_json::from_value(json!({
+            "dumpRestore": { "id": "r-1", "phase": "Succeeded" },
+        }))
+        .unwrap();
+
+        assert_eq!(
+            status.dump_restore,
+            Some(super::DumpRestoreStatus {
+                id: "r-1".to_string(),
+                phase: super::DumpRestorePhase::Succeeded,
+                message: None,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["dumpRestore"],
+            json!({ "id": "r-1", "phase": "Succeeded" })
+        );
+        for (phase, name) in [
+            (super::DumpRestorePhase::Running, "Running"),
+            (super::DumpRestorePhase::Failed, "Failed"),
+        ] {
+            assert_eq!(serde_json::to_value(phase).unwrap(), json!(name));
+        }
+    }
+
+    #[test]
+    fn the_generated_schema_knows_both_restore_fields() {
+        use kube::CustomResourceExt;
+
+        let crd = serde_json::to_value(IdentityInstance::crd()).unwrap();
+        let schema = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"];
+
+        assert!(schema["spec"]["properties"]["dumpRestore"]["properties"]["key"].is_object());
+        assert_eq!(
+            schema["status"]["properties"]["dumpRestore"]["properties"]["phase"]["enum"],
+            json!(["Running", "Succeeded", "Failed"])
         );
     }
 

@@ -379,6 +379,22 @@ impl SpyInstances {
 }
 
 impl IdentityInstancePort for SpyInstances {
+    fn restore_dump<'a>(
+        &'a self,
+        _reference: &'a IdentityInstanceRef,
+        _request: &'a genesis_core::domain::entities::dump_restore::DumpRestoreRequest,
+    ) -> BoxFuture<'a, Result<(), GenesisError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn withdraw_dump_restore<'a>(
+        &'a self,
+        _reference: &'a IdentityInstanceRef,
+        _id: &'a str,
+    ) -> BoxFuture<'a, Result<(), GenesisError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn take_archive<'a>(
         &'a self,
         _: &'a IdentityInstanceRef,

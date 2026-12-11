@@ -71,9 +71,51 @@ recovery that is deleted together with the thing it recovers is not one. The
 seven that were there stay seven: nothing runs any more to prune them, so
 removing them is a deliberate act of whoever operates the store.
 
+## Restoring from the console
+
+The console lists a deployment's dumps and can restore one in place. It is
+offered for a deployment on the shared database that is running, to whoever may
+take a backup of it: a member holding `manage_backups`, or a platform operator
+acting on the tenant. Listing the dumps needs only the right to see backups.
+
+The control plane records the request and sends it to the data plane. The
+operator stops the deployment's API, waits until no replica is left, and runs a
+job named `<instance>-restore-<start of the request id>` in the deployment's
+namespace. The job downloads the dump, then, with the tenant's own role and in
+one transaction, empties the `public` schema and loads the dump into it. The
+database ends up holding exactly what the dump holds: what was created after it
+is gone too, including tables a newer FerrisKey version added. If anything
+fails the transaction is rolled back and the database is left as it was.
+
+After a restore that succeeded, the operator runs the migrations of the version
+the deployment runs again, so a dump taken before an upgrade is brought to the
+current schema, and only then starts the API. Sign-ins are unavailable from the
+moment the API stops until it is back.
+
+```bash
+kubectl -n <tenant-namespace> get job
+kubectl -n <tenant-namespace> logs job/<job-name> -c download
+kubectl -n <tenant-namespace> logs job/<job-name> -c pg-restore
+```
+
+Only one restore runs at a time for a deployment. The operator does not start a
+request that is more than 30 minutes old, so one it could not serve in time (the
+deployment was stopped, the operator was down) fails instead of running later.
+A request the data plane never answers, because it is too old to know the
+action, fails by itself after two hours and frees the slot.
+
+What the restore does not bring back is what the platform itself wrote into
+FerrisKey through its API after the dump was taken. Webhooks and agents are
+compared with what FerrisKey holds on every pass, so the operator puts them
+back. The SMTP settings, the portal themes and the branding are not: the
+operator records the revision it applied and does not read FerrisKey back, so
+after restoring an old dump FerrisKey holds the dump's values while the platform
+believes its latest ones are applied. Save them again from the console.
+
 ## Restoring by hand
 
-There is no console restore yet. This is the manual way, to a database on the
+The manual way remains for what the console does not do, such as restoring to
+another database or inspecting a dump first. It targets a database on the
 shared cluster. Everything in angle brackets is a placeholder.
 
 1. Find the dump you want.

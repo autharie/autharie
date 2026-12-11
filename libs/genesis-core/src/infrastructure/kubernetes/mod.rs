@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod agents_status;
 pub mod dataplane_upgrade;
+pub mod dump_restore_status;
 pub mod iam;
 pub mod iam_status;
 pub mod identity_instance;

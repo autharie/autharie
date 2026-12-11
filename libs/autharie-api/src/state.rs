@@ -4,6 +4,7 @@ use autharie_core::{
     AutharieConfig, AutharieService, CloudProviders, PooledCredentialStore,
     cloud_credentials::ClusterResizers, create_service,
 };
+use autharie_s3::S3ObjectStore;
 use autharie_transit::TransitKeyProvider;
 use tracing::{error, warn};
 
@@ -51,6 +52,8 @@ pub struct AppState {
     /// `None` when no registry is configured: the version list then refuses
     /// plainly, as quickwit_search does.
     pub dataplane_releases: Option<Arc<DataplaneReleases>>,
+
+    pub dump_store: Option<S3ObjectStore>,
 }
 
 pub fn customer_cloud_providers(
@@ -192,6 +195,10 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
     let billing = BillingRuntime::from_args(&args.billing)?.map(Arc::new);
     let support = SupportRuntime::from_args(&args.support)?.map(Arc::new);
     let dataplane_releases = DataplaneReleases::from_args(&args.dataplane).map(Arc::new);
+    let dump_store = match args.object_store.config() {
+        Some(Ok(config)) => Some(S3ObjectStore::new(config)),
+        _ => None,
+    };
 
     Ok(AppState {
         args,
@@ -202,6 +209,7 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         billing,
         support,
         dataplane_releases,
+        dump_store,
     })
 }
 

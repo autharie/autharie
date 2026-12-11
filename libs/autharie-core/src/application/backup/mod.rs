@@ -1,3 +1,5 @@
+mod dumps;
+
 use autharie_auth::Identity;
 use autharie_domain::dataplane::herald_identity::speaking_for;
 use autharie_domain::{

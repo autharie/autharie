@@ -135,6 +135,12 @@ pub trait ControlPlaneRepository: Send + Sync {
         report: &DeploymentOutcomeReport,
     ) -> impl Future<Output = Result<(), HeraldError>> + Send;
 
+    fn report_dump_restore(
+        &self,
+        dp_id: &DataPlaneId,
+        report: &DeploymentOutcomeReport,
+    ) -> impl Future<Output = Result<(), HeraldError>> + Send;
+
     /// Carries what the cluster observed about one archive.
     ///
     /// Idempotent on the object key at the other end, which is what lets this

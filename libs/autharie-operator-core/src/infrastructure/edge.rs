@@ -306,6 +306,7 @@ mod tests {
                 smtp: Vec::new(),
                 portal_themes: Vec::new(),
                 iam_requests: Vec::new(),
+                dump_restore: None,
                 restore: None,
                 organisation_id: "org".to_string(),
                 provider: IdentityProvider::Ferriskey,

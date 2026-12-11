@@ -26,6 +26,9 @@ pub struct DeploymentOutcomeReport {
     #[serde(default)]
     pub reason: Option<String>,
 
+    #[serde(default)]
+    pub restore_id: Option<String>,
+
     /// The upgrade run a `rolled_back` report concludes. Carried through
     /// untouched, same as `version`.
     #[serde(default)]
@@ -40,6 +43,7 @@ impl DeploymentOutcomeReport {
             version,
             duration_seconds: None,
             reason: None,
+            restore_id: None,
             upgrade_run_id: None,
         }
     }

@@ -266,6 +266,21 @@ spec:
                 required:
                 - managedCluster
                 type: object
+              dumpRestore:
+                description: A dump to restore over a shared database, each id run once.
+                nullable: true
+                properties:
+                  id:
+                    type: string
+                  key:
+                    type: string
+                  requestedAt:
+                    type: string
+                required:
+                - id
+                - key
+                - requestedAt
+                type: object
               ferriskey:
                 nullable: true
                 properties:
@@ -795,6 +810,25 @@ spec:
                   - type
                   type: object
                 type: array
+              dumpRestore:
+                description: What became of `spec.dumpRestore`. Absent until a restore was asked for.
+                nullable: true
+                properties:
+                  id:
+                    type: string
+                  message:
+                    nullable: true
+                    type: string
+                  phase:
+                    enum:
+                    - Running
+                    - Succeeded
+                    - Failed
+                    type: string
+                required:
+                - id
+                - phase
+                type: object
               endpoint:
                 description: Public endpoint URL (e.g., https://auth.acme.com)
                 nullable: true

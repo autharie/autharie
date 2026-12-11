@@ -21,11 +21,14 @@ use crate::domain::entities::identity_instance::{
 use crate::domain::entities::outcome::DeploymentOutcomeReport;
 use crate::domain::error::GenesisError;
 use crate::domain::ports::{
-    AgentsOutcomePublisher, IamOutcomePublisher, IamPort, IamResultsPort, OutcomePublisher,
-    PortalThemeOutcomePublisher, SmtpOutcomePublisher, WebhookOutcomePublisher,
+    AgentsOutcomePublisher, IamOutcomePublisher, IamPort, IamResultsPort, IdentityInstancePort,
+    OutcomePublisher, PortalThemeOutcomePublisher, SmtpOutcomePublisher, WebhookOutcomePublisher,
 };
 use crate::infrastructure::kubernetes::agents_status::{
     AgentsTracker, Observation as AgentsObservation, build_report as build_agents_report,
+};
+use crate::infrastructure::kubernetes::dump_restore_status::{
+    report_for as dump_restore_report, settle as settle_dump_restore,
 };
 use crate::infrastructure::kubernetes::iam_status::{IamTracker, finished, settle};
 use crate::infrastructure::kubernetes::identity_instance_upgrade::observed as observed_upgrade;
@@ -71,6 +74,7 @@ pub struct IdentityInstanceStatusWatcher<W, I> {
     outcomes: Arc<dyn OutcomePublisher>,
     webhook_outcomes: Arc<W>,
     iam: Arc<I>,
+    instances: Arc<dyn IdentityInstancePort>,
 }
 
 impl<
@@ -87,13 +91,39 @@ impl<
         outcomes: Arc<dyn OutcomePublisher>,
         webhook_outcomes: Arc<W>,
         iam: Arc<I>,
+        instances: Arc<dyn IdentityInstancePort>,
     ) -> Self {
         Self {
             client,
             outcomes,
             webhook_outcomes,
             iam,
+            instances,
         }
+    }
+
+    async fn report_dump_restore(&self, instance: &IdentityInstance, deployment_id: Uuid) {
+        let (Some(name), Some(namespace)) = (
+            instance.metadata.name.as_deref(),
+            instance.metadata.namespace.as_deref(),
+        ) else {
+            return;
+        };
+        let Some(report) = dump_restore_report(deployment_id, instance) else {
+            return;
+        };
+
+        let reference = IdentityInstanceRef {
+            name: name.to_string(),
+            namespace: namespace.to_string(),
+        };
+        settle_dump_restore(
+            self.outcomes.as_ref(),
+            self.instances.as_ref(),
+            &reference,
+            report,
+        )
+        .await;
     }
 
     async fn report_iam(
@@ -359,6 +389,7 @@ impl<
             self.report_portal_themes(&instance, deployment_id, &mut portal_themes)
                 .await;
             self.report_iam(&instance, deployment_id, &mut iam).await;
+            self.report_dump_restore(&instance, deployment_id).await;
 
             let Some(settled) = outcome_for(instance.status.as_ref()) else {
                 forget_unsettled(&mut reported, deployment_id);
@@ -395,6 +426,7 @@ impl<
                 version: Some(version.clone()),
                 duration_seconds: None,
                 reason: verdict.reason,
+                restore_id: None,
                 upgrade_run_id: verdict.run_id,
             };
 

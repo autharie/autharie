@@ -23,6 +23,7 @@ use kube::{Api, Client};
 use tracing::{error, info};
 
 use crate::domain::entities::deployment_payload::DatabasePlacement;
+use crate::domain::entities::dump_restore::DumpRestoreRequest;
 use crate::domain::entities::iam_settings_payload::Branding;
 use crate::domain::entities::identity_instance::{
     DesiredArchive, DesiredIdentityInstance, IdentityInstanceProvider, IdentityInstanceRef,
@@ -480,6 +481,66 @@ impl IdentityInstancePort for KubeIdentityInstancePort {
         })
     }
 
+    fn restore_dump<'a>(
+        &'a self,
+        reference: &'a IdentityInstanceRef,
+        request: &'a DumpRestoreRequest,
+    ) -> BoxFuture<'a, Result<(), GenesisError>> {
+        Box::pin(async move {
+            let api: Api<IdentityInstance> =
+                Api::namespaced(self.client.clone(), &reference.namespace);
+
+            info!(
+                name = %reference.name,
+                namespace = %reference.namespace,
+                restore = %request.id,
+                "asking for a dump to be restored"
+            );
+
+            api.patch(
+                &reference.name,
+                &PatchParams::default(),
+                &Patch::Merge(&dump_restore_patch(request)),
+            )
+            .await
+            .map_err(|error| GenesisError::Kubernetes {
+                message: error.to_string(),
+            })?;
+
+            Ok(())
+        })
+    }
+
+    fn withdraw_dump_restore<'a>(
+        &'a self,
+        reference: &'a IdentityInstanceRef,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<(), GenesisError>> {
+        Box::pin(async move {
+            let api: Api<IdentityInstance> =
+                Api::namespaced(self.client.clone(), &reference.namespace);
+
+            info!(
+                name = %reference.name,
+                namespace = %reference.namespace,
+                restore = %id,
+                "withdrawing a settled dump restore request"
+            );
+
+            let patch = Patch::<()>::Json(withdraw_dump_restore_patch(id)?);
+
+            match api
+                .patch(&reference.name, &PatchParams::default(), &patch)
+                .await
+            {
+                Err(error) if !withdrawal_is_settled(&error) => Err(GenesisError::Kubernetes {
+                    message: error.to_string(),
+                }),
+                _ => Ok(()),
+            }
+        })
+    }
+
     fn take_archive<'a>(
         &'a self,
         reference: &'a IdentityInstanceRef,
@@ -767,6 +828,7 @@ fn to_identity_instance(desired: &DesiredIdentityInstance) -> IdentityInstance {
         smtp: Vec::new(),
         portal_themes: Vec::new(),
         iam_requests: Vec::new(),
+        dump_restore: None,
         // Carried whole from the action. Both paths are the source's, computed
         // by the control plane because it owns the archive layout -- rebuilding
         // either here would be a second implementation of the prefix rule, and
@@ -835,6 +897,32 @@ fn to_identity_instance(desired: &DesiredIdentityInstance) -> IdentityInstance {
 /// `iam: null` removes the whole field, so clearing leaves nothing behind. When
 /// set, the branding names every key (absent ones as null) because a merge
 /// patch merges objects rather than replacing them.
+pub fn dump_restore_patch(request: &DumpRestoreRequest) -> serde_json::Value {
+    serde_json::json!({
+        "spec": { "dumpRestore": {
+            "id": request.id,
+            "key": request.key,
+            "requestedAt": request.requested_at.to_rfc3339(),
+        } }
+    })
+}
+
+pub fn withdraw_dump_restore_patch<T: serde::de::DeserializeOwned>(
+    id: &str,
+) -> Result<T, GenesisError> {
+    serde_json::from_value(serde_json::json!([
+        { "op": "test", "path": "/spec/dumpRestore/id", "value": id },
+        { "op": "remove", "path": "/spec/dumpRestore" },
+    ]))
+    .map_err(|error| GenesisError::Internal {
+        message: error.to_string(),
+    })
+}
+
+fn withdrawal_is_settled(error: &kube::Error) -> bool {
+    matches!(error, kube::Error::Api(response) if response.code == 404 || response.code == 422)
+}
+
 pub fn iam_patch(branding: Option<&Branding>) -> serde_json::Value {
     let iam = match branding {
         Some(branding) => serde_json::json!({ "branding": branding.to_resource() }),
@@ -1367,6 +1455,69 @@ mod tests {
         for key in ["webhooks", "webhooksRevision", "webhookRequests"] {
             assert!(applied["spec"].get(key).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn the_applied_instance_never_names_the_dump_restore() {
+        let applied = serde_json::to_value(to_identity_instance(&desired(
+            IdentityInstanceProvider::Ferriskey,
+        )))
+        .expect("serialises");
+
+        assert!(applied["spec"].get("dumpRestore").is_none());
+    }
+
+    #[test]
+    fn the_dump_restore_patch_names_only_spec_dump_restore() {
+        let patch = dump_restore_patch(&DumpRestoreRequest {
+            id: "r-1".to_string(),
+            key: "dumps/d/a.dump".to_string(),
+            requested_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        });
+
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "spec": { "dumpRestore": {
+                    "id": "r-1",
+                    "key": "dumps/d/a.dump",
+                    "requestedAt": "2026-01-01T00:00:00+00:00",
+                } }
+            })
+        );
+    }
+
+    #[test]
+    fn the_withdrawal_tests_the_id_before_removing_the_request() {
+        let patch: serde_json::Value = withdraw_dump_restore_patch("r-1").unwrap();
+
+        assert_eq!(
+            patch,
+            serde_json::json!([
+                { "op": "test", "path": "/spec/dumpRestore/id", "value": "r-1" },
+                { "op": "remove", "path": "/spec/dumpRestore" },
+            ])
+        );
+        let typed: Result<Patch<()>, GenesisError> =
+            withdraw_dump_restore_patch("r-1").map(Patch::Json);
+        assert!(typed.is_ok());
+    }
+
+    #[test]
+    fn a_replaced_or_missing_request_counts_as_withdrawn() {
+        let answer = |code: u16| {
+            kube::Error::Api(ErrorResponse {
+                status: "Failure".to_string(),
+                message: String::new(),
+                reason: String::new(),
+                code,
+            })
+        };
+
+        assert!(withdrawal_is_settled(&answer(422)));
+        assert!(withdrawal_is_settled(&answer(404)));
+        assert!(!withdrawal_is_settled(&answer(500)));
+        assert!(!withdrawal_is_settled(&answer(409)));
     }
 
     #[test]

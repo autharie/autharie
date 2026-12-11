@@ -4,6 +4,7 @@ use crate::domain::entities::agents_payload::AgentsPayloadV1;
 use crate::domain::entities::dataplane_upgrade::{
     DataplaneUpgradeRef, DesiredDataplaneUpgrade, ExistingDataplaneUpgrade,
 };
+use crate::domain::entities::dump_restore::DumpRestoreRequest;
 use crate::domain::entities::iam_outcome::IamOutcomeReport;
 use crate::domain::entities::iam_payload::IamRequestEntry;
 use crate::domain::entities::iam_settings_payload::Branding;
@@ -73,6 +74,18 @@ pub trait IdentityInstancePort: Send + Sync {
         &'a self,
         reference: &'a IdentityInstanceRef,
         branding: Option<Branding>,
+    ) -> BoxFuture<'a, Result<(), GenesisError>>;
+
+    fn restore_dump<'a>(
+        &'a self,
+        reference: &'a IdentityInstanceRef,
+        request: &'a DumpRestoreRequest,
+    ) -> BoxFuture<'a, Result<(), GenesisError>>;
+
+    fn withdraw_dump_restore<'a>(
+        &'a self,
+        reference: &'a IdentityInstanceRef,
+        id: &'a str,
     ) -> BoxFuture<'a, Result<(), GenesisError>>;
 
     /// Asks for one archive of this instance, now.

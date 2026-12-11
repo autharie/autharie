@@ -303,6 +303,19 @@ impl From<CoreError> for ApiError {
                 reason: value.to_string(),
             },
 
+            CoreError::InvalidDumpName { .. } => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::DumpNotFound { .. } => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::DeploymentNotOnSharedDatabase { .. }
+            | CoreError::DeploymentNotRunning { .. }
+            | CoreError::DumpRestoreInFlight { .. }
+            | CoreError::NoArchiveBucket => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+
             CoreError::UnknownPlatformRight { .. } => ApiError::BadRequest {
                 reason: value.to_string(),
             },

@@ -153,6 +153,7 @@ fn state(pool: &PgPool, runtime: Option<SupportRuntime>) -> AppState {
         billing: None,
         support: runtime.map(Arc::new),
         dataplane_releases: None,
+        dump_store: None,
     }
 }
 
