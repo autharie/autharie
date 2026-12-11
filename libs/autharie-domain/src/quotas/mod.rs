@@ -172,21 +172,26 @@ pub fn default_quota(offer: Option<Offer>, kind: QuotaKind) -> Quota {
         QuotaKind::Users => Quota::Unlimited,
         QuotaKind::McpServers => match offer {
             Offer::Free => Quota::Limited(1),
-            Offer::Sandbox => Quota::Limited(3),
-            Offer::Standard => Quota::Limited(10),
+            Offer::Sandbox | Offer::Launch => Quota::Limited(3),
+            Offer::Standard | Offer::Starter => Quota::Limited(10),
             Offer::Scale => Quota::Limited(50),
             Offer::Private => Quota::Unlimited,
         },
         QuotaKind::Policies => match offer {
             Offer::Free => Quota::Limited(5),
-            Offer::Sandbox => Quota::Limited(20),
-            Offer::Standard => Quota::Limited(100),
+            Offer::Sandbox | Offer::Launch => Quota::Limited(20),
+            Offer::Standard | Offer::Starter => Quota::Limited(100),
             Offer::Scale => Quota::Limited(500),
             Offer::Private => Quota::Unlimited,
         },
         QuotaKind::Webhooks => match offer {
             Offer::Free => Quota::Limited(5),
-            Offer::Sandbox | Offer::Standard | Offer::Scale | Offer::Private => Quota::Limited(25),
+            Offer::Launch
+            | Offer::Sandbox
+            | Offer::Standard
+            | Offer::Scale
+            | Offer::Starter
+            | Offer::Private => Quota::Limited(25),
         },
     }
 }
@@ -335,6 +340,25 @@ pub struct EffectiveQuota {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_and_starter_take_the_quotas_of_sandbox_and_standard() {
+        for kind in [
+            QuotaKind::Users,
+            QuotaKind::McpServers,
+            QuotaKind::Policies,
+            QuotaKind::Webhooks,
+        ] {
+            assert_eq!(
+                default_quota(Some(Offer::Launch), kind),
+                default_quota(Some(Offer::Sandbox), kind)
+            );
+            assert_eq!(
+                default_quota(Some(Offer::Starter), kind),
+                default_quota(Some(Offer::Standard), kind)
+            );
+        }
+    }
 
     /// @offer-editor-A8
     #[test]

@@ -86,6 +86,11 @@ fn valid_description(raw: Option<&str>) -> Result<Option<String>, BillingError> 
 impl Tier {
     /// An offer cannot be made public without a data plane to run on.
     fn available_with_a_data_plane(self) -> Result<Self, BillingError> {
+        if self.offer.blueprint().is_some() && !self.data_planes.is_empty() {
+            return Err(BillingError::DedicatedOfferNamesDataPlanes {
+                code: self.code.to_string(),
+            });
+        }
         if self.availability == OfferVisibility::Available && !self.is_valid() {
             return Err(invalid(
                 "data_planes",
@@ -121,6 +126,11 @@ fn valid_price(price: Money) -> Result<Money, BillingError> {
 
 impl NewOffer {
     pub fn into_tier(self) -> Result<Tier, BillingError> {
+        if self.profile.is_retired() {
+            return Err(BillingError::RetiredOffer {
+                offer: self.profile.to_string(),
+            });
+        }
         let entered = valid_price(self.price)?;
         let vat_rate_bp = valid_vat_rate(self.vat_rate_bp)?;
 
@@ -851,6 +861,129 @@ mod tests {
         ));
         assert!(hidden.is_ok());
         assert!(!hidden.unwrap().is_valid());
+    }
+
+    /// @spec-offers-7
+    #[tokio::test]
+    async fn a_tier_on_a_retired_offer_is_refused_before_the_catalogue_is_called() {
+        for profile in [
+            Offer::Sandbox,
+            Offer::Standard,
+            Offer::Scale,
+            Offer::Private,
+        ] {
+            let log = new_log();
+
+            let refused = service(
+                MockTierRepository::new(),
+                Catalogue::working(&log),
+                operator(),
+            )
+            .create_offer(
+                caller(),
+                NewOffer {
+                    profile,
+                    ..new_offer()
+                },
+            )
+            .await;
+
+            assert!(
+                matches!(
+                    billing_error(refused),
+                    BillingError::RetiredOffer { ref offer } if *offer == profile.to_string()
+                ),
+                "{profile}"
+            );
+            assert!(entries(&log).is_empty(), "nothing reached the provider");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tier_that_already_sits_on_a_retired_offer_can_still_be_updated() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(
+            &mut tiers,
+            Some(Tier {
+                offer: Offer::Standard,
+                ..stored()
+            }),
+        );
+        writing(&mut tiers, &log);
+
+        let updated = service(tiers, Catalogue::working(&log), operator())
+            .update_offer(
+                caller(),
+                code(),
+                OfferChanges {
+                    limits: Some(TierLimits {
+                        deployments: Some(2),
+                        ..TierLimits::default()
+                    }),
+                    ..OfferChanges::default()
+                },
+            )
+            .await
+            .expect("a retired offer keeps its tiers editable");
+
+        assert_eq!(updated.offer, Offer::Standard);
+    }
+
+    /// @spec-offers-9
+    #[test]
+    fn an_available_starter_tier_names_no_data_plane_and_is_refused_with_one() {
+        let without = NewOffer {
+            profile: Offer::Starter,
+            data_planes: Vec::new(),
+            ..new_offer()
+        }
+        .into_tier()
+        .expect("the platform builds the cluster");
+        let with = NewOffer {
+            profile: Offer::Starter,
+            ..new_offer()
+        }
+        .into_tier();
+
+        assert!(without.is_selectable());
+        assert!(matches!(
+            with,
+            Err(BillingError::DedicatedOfferNamesDataPlanes { ref code })
+                if *code == self::code().to_string()
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_starter_tier_cannot_be_given_data_planes_by_an_update() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(
+            &mut tiers,
+            Some(Tier {
+                offer: Offer::Starter,
+                data_planes: Vec::new(),
+                ..stored()
+            }),
+        );
+        writing(&mut tiers, &log);
+
+        let refused = service(tiers, Catalogue::working(&log), operator())
+            .update_offer(
+                caller(),
+                code(),
+                OfferChanges {
+                    data_planes: Some(vec![plane()]),
+                    ..OfferChanges::default()
+                },
+            )
+            .await;
+
+        assert!(matches!(
+            billing_error(refused),
+            BillingError::DedicatedOfferNamesDataPlanes { .. }
+        ));
+        assert!(entries(&log).is_empty());
     }
 
     /// @offer-data-planes-A1

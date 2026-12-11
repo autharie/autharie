@@ -458,6 +458,8 @@ impl From<CoreError> for ApiError {
                 | BillingError::TierNotSelectable { .. }
                 | BillingError::TierDisallowsEngine { .. }
                 | BillingError::TierDisallowsHosting { .. }
+                | BillingError::RetiredOffer { .. }
+                | BillingError::DedicatedOfferNamesDataPlanes { .. }
                 | BillingError::InvalidTierCode { .. }
                 | BillingError::InvalidPeriod { .. }
                 | BillingError::InvalidHosting { .. }
@@ -687,6 +689,8 @@ impl From<CoreError> for ApiError {
             | CoreError::InvalidOrganisationStatus { .. }
             | CoreError::InvalidPlan { .. }
             | CoreError::InvalidOffer { .. }
+            | CoreError::InvalidClusterBlueprint { .. }
+            | CoreError::OfferOpenedByFlag { .. }
             | CoreError::InvalidEnvironment { .. }
             | CoreError::InvalidRetention { .. }
             | CoreError::InvalidArchiveReport { .. }

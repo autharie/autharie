@@ -9,7 +9,7 @@ use crate::{
         require_complete,
     },
     deployments::{Deployment, DeploymentId, DeploymentKind},
-    offers::Offer,
+    offers::{Offer, OfferAccess},
     organisation::{Organisation, OrganisationId},
 };
 
@@ -78,6 +78,10 @@ where
         let any_selectable = self.tiers.list().await?.iter().any(Tier::is_selectable);
 
         if !any_selectable {
+            if matches!(request.offer.access(), OfferAccess::Flag(_)) {
+                return Err(BillingError::TierRequired.into());
+            }
+
             let tier = self.legacy_tier(request.offer).await?;
 
             if tier.is_billable() {
@@ -1114,6 +1118,38 @@ mod tests {
         assert!(!choice.is_catalogue());
         assert_eq!(choice.tier().code.as_str(), "legacy-standard");
         assert!(fixture.asked.all().is_empty());
+    }
+
+    /// @spec-offers-8
+    #[tokio::test]
+    async fn a_flag_offer_without_a_selectable_tier_is_refused_for_want_of_a_tier() {
+        for offer in [Offer::Launch, Offer::Starter] {
+            let fixture = Fixture::new(vec![legacy(Offer::Standard, 0)]);
+            let organisation = organisation();
+
+            let refused = fixture
+                .lifecycle()
+                .choose(
+                    &caller(),
+                    TierRequest {
+                        offer,
+                        ..request(
+                            &organisation,
+                            None,
+                            &DeploymentKind::Ferriskey,
+                            Hosting::Shared,
+                        )
+                    },
+                )
+                .await
+                .expect_err("a tier is required");
+
+            assert!(
+                matches!(refused, CoreError::Billing(BillingError::TierRequired)),
+                "{offer}"
+            );
+            assert!(fixture.ledger.is_empty());
+        }
     }
 
     #[tokio::test]

@@ -23,9 +23,20 @@ use utoipa::ToSchema;
 
 use crate::{
     CoreError,
-    dataplane::value_objects::{DataPlaneMode, DeploymentResources},
+    dataplane::{
+        blueprint::ClusterBlueprint,
+        value_objects::{DataPlaneMode, DeploymentResources},
+    },
+    deployments::topology::Topology,
+    features::Feature,
     organisation::value_objects::Plan,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferAccess {
+    Plan(&'static [Plan]),
+    Flag(Feature),
+}
 
 /// Where an instance's database runs.
 ///
@@ -56,12 +67,14 @@ impl fmt::Display for DatabasePlacement {
 #[serde(rename_all = "snake_case")]
 pub enum Offer {
     Free,
+    Launch,
     /// Enough to try the product against, on a cluster shared with others.
     Sandbox,
     /// The ordinary one.
     Standard,
     /// The same posture with room to grow into.
     Scale,
+    Starter,
     /// A cluster of the organisation's own.
     Private,
 }
@@ -72,11 +85,13 @@ impl Offer {
     /// Kept here rather than derived, and the exhaustiveness test below walks
     /// it: an offer missing from this list is one a customer can hold and no
     /// screen can show.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Free,
+        Self::Launch,
         Self::Sandbox,
         Self::Standard,
         Self::Scale,
+        Self::Starter,
         Self::Private,
     ];
 
@@ -92,6 +107,16 @@ impl Offer {
                 cpu_millis: 100,
                 memory_mib: 256,
                 storage_gib: 1,
+            },
+            Self::Launch => DeploymentResources {
+                cpu_millis: 250,
+                memory_mib: 512,
+                storage_gib: 5,
+            },
+            Self::Starter => DeploymentResources {
+                cpu_millis: 1000,
+                memory_mib: 2048,
+                storage_gib: 10,
             },
             Self::Sandbox => DeploymentResources {
                 cpu_millis: 250,
@@ -119,8 +144,10 @@ impl Offer {
     /// would need translating in both directions for ever.
     pub fn mode(self) -> DataPlaneMode {
         match self {
-            Self::Free | Self::Sandbox | Self::Standard | Self::Scale => DataPlaneMode::Shared,
-            Self::Private => DataPlaneMode::Dedicated,
+            Self::Free | Self::Launch | Self::Sandbox | Self::Standard | Self::Scale => {
+                DataPlaneMode::Shared
+            }
+            Self::Starter | Self::Private => DataPlaneMode::Dedicated,
         }
     }
 
@@ -130,12 +157,52 @@ impl Offer {
     /// the plans it is available to. One direction, so the two cannot come to
     /// disagree.
     pub fn open_to(self) -> &'static [Plan] {
+        match self.access() {
+            OfferAccess::Plan(plans) => plans,
+            OfferAccess::Flag(_) => &[],
+        }
+    }
+
+    pub fn access(self) -> OfferAccess {
         match self {
-            Self::Free => &[Plan::Free],
-            Self::Sandbox => &[Plan::Starter, Plan::Business, Plan::Enterprise],
-            Self::Standard => &[Plan::Starter, Plan::Business, Plan::Enterprise],
-            Self::Scale => &[Plan::Business, Plan::Enterprise],
-            Self::Private => &[Plan::Enterprise],
+            Self::Free => OfferAccess::Plan(&[Plan::Free]),
+            Self::Launch => OfferAccess::Flag(Feature::OfferLaunch),
+            Self::Sandbox => OfferAccess::Plan(&[Plan::Starter, Plan::Business, Plan::Enterprise]),
+            Self::Standard => OfferAccess::Plan(&[Plan::Starter, Plan::Business, Plan::Enterprise]),
+            Self::Scale => OfferAccess::Plan(&[Plan::Business, Plan::Enterprise]),
+            Self::Starter => OfferAccess::Flag(Feature::OfferStarter),
+            Self::Private => OfferAccess::Plan(&[Plan::Enterprise]),
+        }
+    }
+
+    pub fn is_retired(self) -> bool {
+        matches!(
+            self,
+            Self::Sandbox | Self::Standard | Self::Scale | Self::Private
+        )
+    }
+
+    pub fn blueprint(self) -> Option<ClusterBlueprint> {
+        match self {
+            Self::Starter => Some(ClusterBlueprint::Starter),
+            Self::Free
+            | Self::Launch
+            | Self::Sandbox
+            | Self::Standard
+            | Self::Scale
+            | Self::Private => None,
+        }
+    }
+
+    pub fn topology(self) -> Topology {
+        match self {
+            Self::Starter => Topology::HIGH_AVAILABILITY,
+            Self::Free
+            | Self::Launch
+            | Self::Sandbox
+            | Self::Standard
+            | Self::Scale
+            | Self::Private => Topology::SINGLE,
         }
     }
 
@@ -153,9 +220,12 @@ impl Offer {
     pub fn database(self) -> DatabasePlacement {
         match self {
             Self::Free => DatabasePlacement::Shared,
-            Self::Sandbox | Self::Standard | Self::Scale | Self::Private => {
-                DatabasePlacement::Managed
-            }
+            Self::Launch
+            | Self::Sandbox
+            | Self::Standard
+            | Self::Scale
+            | Self::Starter
+            | Self::Private => DatabasePlacement::Managed,
         }
     }
 
@@ -170,7 +240,12 @@ impl Offer {
         // `ALL` is written cheapest first, and the test below holds that.
         Self::ALL
             .into_iter()
-            .find(|offer| offer.database() == DatabasePlacement::Managed && offer.mode() == mode)
+            .find(|offer| {
+                matches!(offer.access(), OfferAccess::Plan(_))
+                    && offer.blueprint().is_none()
+                    && offer.database() == DatabasePlacement::Managed
+                    && offer.mode() == mode
+            })
             .unwrap_or(Self::Private)
     }
 
@@ -188,9 +263,11 @@ impl fmt::Display for Offer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Free => write!(f, "free"),
+            Self::Launch => write!(f, "launch"),
             Self::Sandbox => write!(f, "sandbox"),
             Self::Standard => write!(f, "standard"),
             Self::Scale => write!(f, "scale"),
+            Self::Starter => write!(f, "starter"),
             Self::Private => write!(f, "private"),
         }
     }
@@ -202,9 +279,11 @@ impl std::str::FromStr for Offer {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_lowercase().as_str() {
             "free" => Ok(Self::Free),
+            "launch" => Ok(Self::Launch),
             "sandbox" => Ok(Self::Sandbox),
             "standard" => Ok(Self::Standard),
             "scale" => Ok(Self::Scale),
+            "starter" => Ok(Self::Starter),
             "private" => Ok(Self::Private),
             other => Err(CoreError::InvalidOffer {
                 value: other.to_string(),
@@ -220,7 +299,10 @@ impl std::str::FromStr for Offer {
 /// catalogue listing both ask here, so a closed offer is never listed as open
 /// nor the reverse.
 pub fn open(offer: Offer, plan: Plan, organisation_override: Option<bool>) -> bool {
-    organisation_override.unwrap_or_else(|| offer.is_open_to(plan))
+    match offer.access() {
+        OfferAccess::Flag(_) => false,
+        OfferAccess::Plan(_) => organisation_override.unwrap_or_else(|| offer.is_open_to(plan)),
+    }
 }
 
 /// One offer as the platform panel shows it for an organisation.
@@ -262,10 +344,16 @@ impl Plan {
 mod tests {
     use super::*;
 
+    fn plan_offers() -> impl Iterator<Item = Offer> {
+        Offer::ALL
+            .into_iter()
+            .filter(|offer| matches!(offer.access(), OfferAccess::Plan(_)))
+    }
+
     #[test]
     fn without_an_override_the_plan_decides() {
         for plan in Plan::ALL {
-            for offer in Offer::ALL {
+            for offer in plan_offers() {
                 assert_eq!(open(offer, plan, None), offer.is_open_to(plan));
             }
         }
@@ -297,7 +385,13 @@ mod tests {
     fn every_offer_answers_all_three_questions() {
         for offer in Offer::ALL {
             assert!(offer.resources().cpu_millis > 0, "{offer} gives no cpu");
-            assert!(!offer.open_to().is_empty(), "{offer} is open to nobody");
+            assert!(
+                match offer.access() {
+                    OfferAccess::Plan(plans) => !plans.is_empty(),
+                    OfferAccess::Flag(_) => true,
+                },
+                "{offer} is open to nobody"
+            );
             // `mode()` is total by construction; naming it here is what makes
             // the loop fail to compile rather than fail at runtime when a
             // variant is added.
@@ -461,5 +555,163 @@ mod tests {
         assert!(Offer::Free.resources().memory_mib < Offer::Sandbox.resources().memory_mib);
         assert!(Offer::Sandbox.resources().memory_mib < Offer::Standard.resources().memory_mib);
         assert!(Offer::Standard.resources().memory_mib < Offer::Scale.resources().memory_mib);
+    }
+
+    #[test]
+    fn every_offer_is_listed_cheapest_first_in_the_order_the_spec_states() {
+        assert_eq!(
+            Offer::ALL,
+            [
+                Offer::Free,
+                Offer::Launch,
+                Offer::Sandbox,
+                Offer::Standard,
+                Offer::Scale,
+                Offer::Starter,
+                Offer::Private,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_new_offers_are_spelled_launch_and_starter() {
+        assert_eq!(Offer::Launch.to_string(), "launch");
+        assert_eq!(Offer::Starter.to_string(), "starter");
+        assert_eq!("launch".parse::<Offer>().unwrap(), Offer::Launch);
+        assert_eq!("starter".parse::<Offer>().unwrap(), Offer::Starter);
+        assert_eq!(
+            serde_json::to_value(Offer::Launch).unwrap(),
+            serde_json::json!("launch")
+        );
+        assert_eq!(
+            serde_json::to_value(Offer::Starter).unwrap(),
+            serde_json::json!("starter")
+        );
+    }
+
+    #[test]
+    fn the_access_of_every_offer_is_a_plan_list_or_a_flag() {
+        assert_eq!(Offer::Free.access(), OfferAccess::Plan(&[Plan::Free]));
+        assert_eq!(
+            Offer::Launch.access(),
+            OfferAccess::Flag(Feature::OfferLaunch)
+        );
+        assert_eq!(
+            Offer::Sandbox.access(),
+            OfferAccess::Plan(&[Plan::Starter, Plan::Business, Plan::Enterprise])
+        );
+        assert_eq!(
+            Offer::Standard.access(),
+            OfferAccess::Plan(&[Plan::Starter, Plan::Business, Plan::Enterprise])
+        );
+        assert_eq!(
+            Offer::Scale.access(),
+            OfferAccess::Plan(&[Plan::Business, Plan::Enterprise])
+        );
+        assert_eq!(
+            Offer::Starter.access(),
+            OfferAccess::Flag(Feature::OfferStarter)
+        );
+        assert_eq!(
+            Offer::Private.access(),
+            OfferAccess::Plan(&[Plan::Enterprise])
+        );
+    }
+
+    #[test]
+    fn only_the_four_old_paid_offers_are_retired() {
+        for offer in Offer::ALL {
+            let expected = matches!(
+                offer,
+                Offer::Sandbox | Offer::Standard | Offer::Scale | Offer::Private
+            );
+            assert_eq!(offer.is_retired(), expected, "{offer}");
+        }
+    }
+
+    #[test]
+    fn only_starter_has_a_blueprint() {
+        for offer in Offer::ALL {
+            let expected = (offer == Offer::Starter).then_some(ClusterBlueprint::Starter);
+            assert_eq!(offer.blueprint(), expected, "{offer}");
+        }
+    }
+
+    #[test]
+    fn only_starter_is_highly_available() {
+        for offer in Offer::ALL {
+            let expected = if offer == Offer::Starter {
+                Topology::HIGH_AVAILABILITY
+            } else {
+                Topology::SINGLE
+            };
+            assert_eq!(offer.topology(), expected, "{offer}");
+        }
+    }
+
+    #[test]
+    fn launch_is_shared_and_starter_is_dedicated_both_with_a_managed_database() {
+        assert_eq!(Offer::Launch.mode(), DataPlaneMode::Shared);
+        assert_eq!(Offer::Launch.database(), DatabasePlacement::Managed);
+        assert_eq!(Offer::Starter.mode(), DataPlaneMode::Dedicated);
+        assert_eq!(Offer::Starter.database(), DatabasePlacement::Managed);
+    }
+
+    #[test]
+    fn launch_and_starter_are_sized_as_the_spec_states() {
+        assert_eq!(
+            Offer::Launch.resources(),
+            DeploymentResources {
+                cpu_millis: 250,
+                memory_mib: 512,
+                storage_gib: 5,
+            }
+        );
+        assert_eq!(
+            Offer::Starter.resources(),
+            DeploymentResources {
+                cpu_millis: 1000,
+                memory_mib: 2048,
+                storage_gib: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn a_flag_offer_is_open_to_no_plan_and_listed_for_none() {
+        for offer in [Offer::Launch, Offer::Starter] {
+            assert!(offer.open_to().is_empty(), "{offer}");
+            for plan in Plan::ALL {
+                assert!(!offer.is_open_to(plan), "{offer} {plan}");
+                assert!(!plan.offers().contains(&offer), "{offer} {plan}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_override_cannot_open_a_flag_offer() {
+        for offer in [Offer::Launch, Offer::Starter] {
+            for plan in Plan::ALL {
+                assert!(!open(offer, plan, Some(true)), "{offer} {plan}");
+                assert!(!open(offer, plan, None), "{offer} {plan}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_fallback_for_a_deployment_with_no_offer_never_has_a_flag_or_a_blueprint() {
+        for mode in [DataPlaneMode::Shared, DataPlaneMode::Dedicated] {
+            let offer = Offer::cheapest_with_mode(mode);
+            assert!(matches!(offer.access(), OfferAccess::Plan(_)), "{offer}");
+            assert!(offer.blueprint().is_none(), "{offer}");
+        }
+        assert_eq!(
+            Offer::cheapest_with_mode(DataPlaneMode::Shared),
+            Offer::Sandbox
+        );
+        assert_eq!(
+            Offer::cheapest_with_mode(DataPlaneMode::Dedicated),
+            Offer::Private
+        );
     }
 }

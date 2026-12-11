@@ -120,6 +120,14 @@ pub enum BillingError {
     #[error("tier '{code}' does not allow {hosting} hosting")]
     TierDisallowsHosting { code: String, hosting: String },
 
+    #[error("the {offer} offer is retired: a new tier cannot use it")]
+    RetiredOffer { offer: String },
+
+    #[error(
+        "tier '{code}' is on an offer that gets a cluster of its own: it cannot name data planes"
+    )]
+    DedicatedOfferNamesDataPlanes { code: String },
+
     #[error(
         "a paid tier needs a complete billing account: a name, an e-mail, an address and a valid payment method"
     )]

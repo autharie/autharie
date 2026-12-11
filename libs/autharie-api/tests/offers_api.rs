@@ -389,7 +389,7 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
                 "description": "For teams",
                 "price_minor": 4900,
                 "limits": {"deployments": 3, "mcp_servers": 10},
-                "profile": "standard",
+                "profile": "launch",
                 "availability": "hidden"
             })),
         )
@@ -415,7 +415,7 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
                 "webhooks": null
             })
         );
-        assert_eq!(created["profile"], "standard");
+        assert_eq!(created["profile"], "launch");
         assert_eq!(created["availability"], "hidden");
         assert_eq!(created["legacy"], false);
 

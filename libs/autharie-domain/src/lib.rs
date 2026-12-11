@@ -177,6 +177,12 @@ pub enum CoreError {
     #[error("'{value}' is not an offer")]
     InvalidOffer { value: String },
 
+    #[error("'{value}' is not a cluster blueprint")]
+    InvalidClusterBlueprint { value: String },
+
+    #[error("the {offer} offer is opened by the {feature} feature flag, not by an override")]
+    OfferOpenedByFlag { offer: String, feature: String },
+
     #[error("'{value}' is not an environment")]
     InvalidEnvironment { value: String },
 
