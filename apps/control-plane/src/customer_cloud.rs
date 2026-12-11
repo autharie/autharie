@@ -4,7 +4,7 @@ use autharie_api::{args::Args, state::AppState};
 use autharie_core::{
     FerrisKeyHeraldIdentities, HelmBootstrapper, PooledCredentialStore, PooledDataPlanes,
     PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
-    customer_clusters::{CustomerClusterWorker, ProvisionReport, TeardownReport, WorkerSettings},
+    clusters::{ClusterWorker, ProvisionReport, TeardownReport, WorkerSettings},
 };
 use autharie_transit::TransitKeyProvider;
 use tokio::time::{MissedTickBehavior, interval};
@@ -65,7 +65,7 @@ async fn teardown_loop(worker: &Worker, every: Duration) {
     }
 }
 
-type Worker = CustomerClusterWorker<
+type Worker = ClusterWorker<
     PostgresClusterQueue,
     ScalewayProvisioner<
         PooledCredentialStore,
@@ -104,7 +104,7 @@ fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
         }
     };
 
-    Some(CustomerClusterWorker::new(
+    Some(ClusterWorker::new(
         PostgresClusterQueue::new(pool),
         provisioner,
         FerrisKeyHeraldIdentities::new(realm),

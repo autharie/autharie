@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason\n            FROM data_planes\n            ORDER BY region ASC, id ASC\n            ",
+  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address\n            FROM data_planes\n            ORDER BY region ASC, id ASC\n            ",
   "describe": {
     "columns": [
       {
@@ -92,6 +92,16 @@
         "ordinal": 17,
         "name": "failure_reason",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 18,
+        "name": "blueprint",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 19,
+        "name": "egress_address",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -115,8 +125,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "d6b00bc657df5a2c55a4b47d84b4080112d5b6d2b36b9617e2c18b465e963a51"
+  "hash": "00049c83099dcdc4c6bb7f014211d583189f56b70ea1c35f6b9756e94d914406"
 }

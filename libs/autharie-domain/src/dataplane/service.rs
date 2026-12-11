@@ -613,6 +613,8 @@ mod tests {
 
     fn plane(status: DataPlaneStatus, last_seen_at: Option<chrono::DateTime<Utc>>) -> DataPlane {
         DataPlane {
+            blueprint: None,
+            egress_address: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),
@@ -1213,6 +1215,8 @@ mod tests {
 
     fn dataplane_in(region: &str, status: DataPlaneStatus) -> DataPlane {
         DataPlane {
+            blueprint: None,
+            egress_address: None,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,

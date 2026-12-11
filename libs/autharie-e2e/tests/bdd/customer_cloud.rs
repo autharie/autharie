@@ -6,7 +6,7 @@ use autharie_core::{
         DeleteCloudCredential, EstimateClusterCost, ListCloudCredentials, ProfileSpec,
         RegisterCloudCredential, ResizeCustomerCluster, ResolveCustomerCloud,
     },
-    customer_clusters::{ProvisionReport, TeardownReport},
+    clusters::{ProvisionReport, TeardownReport},
 };
 use autharie_domain::{
     CoreError,
@@ -76,7 +76,6 @@ type Service = DeploymentServiceImpl<
     Users,
     Platform,
     OneOrganisation,
-    NeverProvisions,
     AllowAll,
     NoQuotaOverrides,
     NoOfferOverrides,
@@ -165,7 +164,6 @@ impl CustomerCloudWorld {
             Users,
             self.platform.clone(),
             OneOrganisation::on(Plan::Starter),
-            self.spy.clone(),
             PlacementWindows::new(chrono::Duration::seconds(90), chrono::Duration::minutes(30)),
             AllowAll,
             NoQuotaOverrides,

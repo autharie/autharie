@@ -4,7 +4,7 @@ use clap::Parser;
 
 use autharie_core::{
     AuthConfig, AutharieConfig, DataPlaneConfig, DatabaseConfig, HelmConfig, ScalewayConfig,
-    customer_clusters::WorkerSettings, version::Version,
+    clusters::WorkerSettings, version::Version,
 };
 use url::Url;
 

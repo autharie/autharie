@@ -14,6 +14,9 @@ fn parse_kind(raw: &str) -> Result<ResourceKind, CoreError> {
         "cluster" => Ok(ResourceKind::Cluster),
         "node_pool" => Ok(ResourceKind::NodePool),
         "private_network" => Ok(ResourceKind::PrivateNetwork),
+        "public_gateway" => Ok(ResourceKind::PublicGateway),
+        "gateway_ip" => Ok(ResourceKind::GatewayIp),
+        "gateway_network" => Ok(ResourceKind::GatewayNetwork),
         other => Err(CoreError::InternalError(format!(
             "unknown provisioned resource kind '{other}'"
         ))),

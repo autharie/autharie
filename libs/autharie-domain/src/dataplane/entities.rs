@@ -5,6 +5,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::{
     CoreError,
+    dataplane::blueprint::ClusterBlueprint,
     dataplane::provisioner::ProvisionedCluster,
     dataplane::value_objects::{
         Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneLiveness, DataPlaneStatus, Region,
@@ -55,6 +56,11 @@ pub struct DataPlane {
     pub gateway_address: Option<String>,
 
     pub failure_reason: Option<String>,
+
+    pub blueprint: Option<ClusterBlueprint>,
+
+    #[schema(value_type = Option<String>)]
+    pub egress_address: Option<std::net::IpAddr>,
 }
 
 impl DataPlane {
@@ -79,6 +85,20 @@ impl DataPlane {
             operator_version: None,
             gateway_address: None,
             failure_reason: None,
+            blueprint: None,
+            egress_address: None,
+        }
+    }
+
+    pub fn to_build(
+        allocation: DataPlaneAllocation,
+        region: Region,
+        capacity: Capacity,
+        blueprint: ClusterBlueprint,
+    ) -> Self {
+        Self {
+            blueprint: Some(blueprint),
+            ..Self::new(allocation, region, capacity)
         }
     }
 
@@ -152,6 +172,7 @@ impl DataPlane {
 
         self.herald = Some(cluster.herald);
         self.capacity = cluster.capacity;
+        self.egress_address = cluster.egress_address;
         true
     }
 
@@ -225,6 +246,8 @@ mod tests {
             operator_version: None,
             gateway_address: None,
             failure_reason: None,
+            blueprint: None,
+            egress_address: None,
         }
     }
 
@@ -328,6 +351,7 @@ mod tests {
                 subject: "sub-x".to_string(),
             },
             capacity: Capacity::new(8000, 32768, 20).expect("capacity"),
+            egress_address: Some(std::net::IpAddr::from([51, 15, 0, 7])),
         }
     }
 
@@ -341,7 +365,33 @@ mod tests {
         assert_eq!(plane.status, DataPlaneStatus::Provisioning);
         assert_eq!(plane.herald, Some(cluster.herald));
         assert_eq!(plane.capacity, cluster.capacity);
+        assert_eq!(plane.egress_address, cluster.egress_address);
         assert_eq!(plane.last_seen_at, None);
+    }
+
+    #[test]
+    fn a_plane_to_build_starts_provisioning_with_its_blueprint() {
+        let plane = DataPlane::to_build(
+            DataPlaneAllocation::Shared,
+            Region::new("fr-par"),
+            Capacity::new(5000, 10240, 10).expect("capacity"),
+            ClusterBlueprint::Launch,
+        );
+
+        assert_eq!(plane.status, DataPlaneStatus::Provisioning);
+        assert_eq!(plane.blueprint, Some(ClusterBlueprint::Launch));
+        assert_eq!(plane.egress_address, None);
+    }
+
+    #[test]
+    fn a_registered_plane_has_no_blueprint() {
+        let plane = DataPlane::new(
+            DataPlaneAllocation::Shared,
+            Region::new("fr-par"),
+            Capacity::new(5000, 10240, 10).expect("capacity"),
+        );
+
+        assert_eq!(plane.blueprint, None);
     }
 
     #[test]

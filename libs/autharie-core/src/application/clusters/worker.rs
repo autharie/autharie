@@ -5,14 +5,14 @@ use autharie_domain::{
     dataplane::{
         entities::DataPlane,
         ports::HeraldIdentityProvisioner,
-        provisioner::{ClusterProvisioner, ProvisionRequest, ProvisionTarget},
+        provisioner::{ClusterProvisioner, ProvisionRequest},
         value_objects::{DataPlaneId, DataPlaneStatus},
     },
 };
 use futures::future::join_all;
 use tracing::{error, info, warn};
 
-use super::ports::{ClaimedCluster, CustomerClusterQueue};
+use super::ports::{ClaimedCluster, ClusterQueue};
 
 const GENERIC_FAILURE: &str = "the cluster could not be created because of an internal error";
 
@@ -54,16 +54,16 @@ enum Outcome {
     Deferred,
 }
 
-pub struct CustomerClusterWorker<Q, P, I> {
+pub struct ClusterWorker<Q, P, I> {
     queue: Q,
     provisioner: P,
     identities: I,
     settings: WorkerSettings,
 }
 
-impl<Q, P, I> CustomerClusterWorker<Q, P, I>
+impl<Q, P, I> ClusterWorker<Q, P, I>
 where
-    Q: CustomerClusterQueue,
+    Q: ClusterQueue,
     P: ClusterProvisioner,
     I: HeraldIdentityProvisioner,
 {
@@ -136,7 +136,7 @@ where
                     error!(
                         data_plane_id = %data_plane.id,
                         %error,
-                        "tearing a customer cluster down failed, it is retried on the next pass"
+                        "tearing a cluster down failed, it is retried on the next pass"
                     );
                     report.retrying += 1;
                 }
@@ -148,7 +148,7 @@ where
     async fn confirm_deletion(&self, id: &DataPlaneId, report: &mut TeardownReport) {
         match self.queue.confirm_deleted(id).await {
             Ok(true) => {
-                info!(data_plane_id = %id, "deployment on a released customer cluster marked deleted");
+                info!(data_plane_id = %id, "deployment on a released cluster marked deleted");
                 report.confirmed += 1;
             }
             Ok(false) => {}
@@ -166,9 +166,7 @@ where
     async fn provision_one(&self, claimed: ClaimedCluster) -> Outcome {
         let ClaimedCluster {
             mut data_plane,
-            deployment_id,
-            credential_id,
-            profile,
+            target,
             resources,
         } = claimed;
         let id = data_plane.id;
@@ -182,23 +180,13 @@ where
             return Outcome::Deferred;
         }
 
-        info!(data_plane_id = %id, "provisioning a customer cluster");
+        info!(data_plane_id = %id, "provisioning a cluster");
         let request = ProvisionRequest {
             data_plane_id: id,
-            organisation_id: match data_plane.allocation.owner() {
-                Some(organisation_id) => organisation_id,
-                None => {
-                    error!(data_plane_id = %id, "a claimed data plane has no organisation");
-                    return Outcome::Deferred;
-                }
-            },
+            owner: data_plane.allocation.owner(),
             region: data_plane.region.clone(),
             minimum: resources,
-            target: ProvisionTarget::Customer {
-                credential_id,
-                profile,
-                deployment_id,
-            },
+            target,
         };
 
         match self.provisioner.provision(request).await {
@@ -209,7 +197,7 @@ where
                 }
                 match self.queue.complete(&data_plane).await {
                     Ok(true) => {
-                        info!(data_plane_id = %id, "customer cluster provisioned, waiting for its first heartbeat");
+                        info!(data_plane_id = %id, "cluster provisioned, waiting for its first heartbeat");
                         Outcome::Provisioned
                     }
                     Ok(false) => {
@@ -224,7 +212,7 @@ where
             }
             Err(error) => {
                 let reason = readable_reason(&error);
-                warn!(data_plane_id = %id, %error, "provisioning a customer cluster failed");
+                warn!(data_plane_id = %id, %error, "provisioning a cluster failed");
                 match self.queue.fail(&id, &reason).await {
                     Ok(_) => Outcome::Failed,
                     Err(failure) => {
@@ -245,7 +233,7 @@ where
         if data_plane.status != DataPlaneStatus::Failed {
             self.queue.disable(&id).await?;
         }
-        info!(data_plane_id = %id, "customer cluster released");
+        info!(data_plane_id = %id, "cluster released");
         Ok(())
     }
 }

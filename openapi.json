@@ -21534,6 +21534,13 @@
           }
         }
       },
+      "ClusterBlueprint": {
+        "type": "string",
+        "enum": [
+          "launch",
+          "starter"
+        ]
+      },
       "ClusterMode": {
         "type": "string",
         "enum": [
@@ -22396,6 +22403,16 @@
           "allocation": {
             "$ref": "#/components/schemas/DataPlaneAllocation"
           },
+          "blueprint": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClusterBlueprint"
+              }
+            ]
+          },
           "capacity": {
             "$ref": "#/components/schemas/Capacity"
           },
@@ -22403,6 +22420,12 @@
             "type": "string",
             "format": "date-time",
             "description": "When this data plane was registered. What `Provisioning` is measured\nagainst: without it, a plane that never came up is indistinguishable\nfrom one created a second ago."
+          },
+          "egress_address": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "failure_reason": {
             "type": [
@@ -22481,6 +22504,31 @@
                   "organisation_id"
                 ],
                 "properties": {
+                  "organisation_id": {
+                    "$ref": "#/components/schemas/OrganisationId"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A cluster the platform built for one deployment, and deletes with it.",
+            "required": [
+              "exclusive"
+            ],
+            "properties": {
+              "exclusive": {
+                "type": "object",
+                "description": "A cluster the platform built for one deployment, and deletes with it.",
+                "required": [
+                  "organisation_id",
+                  "deployment_id"
+                ],
+                "properties": {
+                  "deployment_id": {
+                    "$ref": "#/components/schemas/DeploymentId"
+                  },
                   "organisation_id": {
                     "$ref": "#/components/schemas/OrganisationId"
                   }
@@ -23657,7 +23705,9 @@
         "type": "string",
         "enum": [
           "customer_cloud",
-          "agents"
+          "agents",
+          "offer_launch",
+          "offer_starter"
         ]
       },
       "FeatureResponse": {
@@ -26623,9 +26673,11 @@
         "description": "One offer.\n\nNamed for what a customer recognises rather than for the infrastructure\nbehind it -- except [`Offer::Private`], where the isolation *is* what is\nbeing bought and hiding it would be coy.",
         "enum": [
           "free",
+          "launch",
           "sandbox",
           "standard",
           "scale",
+          "starter",
           "private"
         ]
       },

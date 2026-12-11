@@ -5,6 +5,9 @@ pub enum ResourceKind {
     Cluster,
     NodePool,
     PrivateNetwork,
+    PublicGateway,
+    GatewayIp,
+    GatewayNetwork,
 }
 
 impl ResourceKind {
@@ -13,6 +16,9 @@ impl ResourceKind {
             Self::Cluster => "cluster",
             Self::NodePool => "node_pool",
             Self::PrivateNetwork => "private_network",
+            Self::PublicGateway => "public_gateway",
+            Self::GatewayIp => "gateway_ip",
+            Self::GatewayNetwork => "gateway_network",
         }
     }
 }
@@ -44,4 +50,24 @@ pub trait ClusterInventory: Send + Sync {
         data_plane_id: &DataPlaneId,
         resource: &ProvisionedResource,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_resource_kind_has_the_name_the_column_accepts() {
+        let names = [
+            (ResourceKind::Cluster, "cluster"),
+            (ResourceKind::NodePool, "node_pool"),
+            (ResourceKind::PrivateNetwork, "private_network"),
+            (ResourceKind::PublicGateway, "public_gateway"),
+            (ResourceKind::GatewayIp, "gateway_ip"),
+            (ResourceKind::GatewayNetwork, "gateway_network"),
+        ];
+        for (kind, name) in names {
+            assert_eq!(kind.as_str(), name);
+        }
+    }
 }

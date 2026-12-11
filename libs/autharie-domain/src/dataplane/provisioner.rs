@@ -1,6 +1,7 @@
 use crate::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         cluster_profile::ClusterProfile,
         credential::CloudCredentialId,
         herald_identity::HeraldBinding,
@@ -37,7 +38,7 @@ pub trait ClusterProvisioner: Send + Sync {
 
 pub struct ProvisionRequest {
     pub data_plane_id: DataPlaneId,
-    pub organisation_id: OrganisationId,
+    pub owner: Option<OrganisationId>,
     pub region: Region,
     /// What the first deployment needs. A provisioner sizes the cluster to at
     /// least this, and is free to size it larger.
@@ -49,13 +50,14 @@ pub struct ProvisionRequest {
 pub struct ProvisionedCluster {
     pub herald: HeraldBinding,
     pub capacity: Capacity,
+    pub egress_address: Option<std::net::IpAddr>,
 }
 
 /// Whose infrastructure the cluster is made in.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProvisionTarget {
-    /// The platform's own account, as every provisioner did before customers
-    /// brought their own.
-    Platform,
+    /// The platform's own account, building the cluster a blueprint names.
+    Platform { blueprint: ClusterBlueprint },
     /// The customer's account. The adapter resolves the credential itself, so
     /// the secret never travels through the request.
     Customer {

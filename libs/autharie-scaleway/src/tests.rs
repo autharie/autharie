@@ -136,7 +136,7 @@ impl Harness {
     fn request(&self, profile: ClusterProfile) -> ProvisionRequest {
         ProvisionRequest {
             data_plane_id: self.data_plane_id,
-            organisation_id: self.organisation_id,
+            owner: Some(self.organisation_id),
             region: Region::new("fr-par"),
             minimum: DeploymentResources::DEFAULT,
             target: ProvisionTarget::Customer {

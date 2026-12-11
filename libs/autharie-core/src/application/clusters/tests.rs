@@ -1,5 +1,6 @@
 use std::{
     io::Write,
+    net::IpAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -7,6 +8,7 @@ use std::{
 use autharie_domain::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         cloud_provider::{
             ControlPlaneKind, ControlPlaneOffer, ControlPlaneOfferId, Money, NodeType,
         },
@@ -31,13 +33,18 @@ use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 use super::{
-    ClaimedCluster, CustomerClusterQueue, CustomerClusterWorker, ProvisionReport, TeardownReport,
-    WorkerSettings,
+    ClaimedCluster, ClusterQueue, ClusterWorker, ProvisionReport, TeardownReport, WorkerSettings,
 };
 
 const SECRET: &str = "SCW-SECRET-KEY-0123456789";
 
 type Journal = Arc<Mutex<Vec<String>>>;
+type RecordedRequest = (
+    DataPlaneId,
+    Option<OrganisationId>,
+    Region,
+    DeploymentResources,
+);
 
 fn profile() -> ClusterProfile {
     ClusterProfile::restore(
@@ -78,9 +85,32 @@ fn claimed(plane: DataPlane) -> ClaimedCluster {
     };
     ClaimedCluster {
         data_plane: plane,
-        deployment_id,
-        credential_id,
-        profile: profile(),
+        target: ProvisionTarget::Customer {
+            credential_id,
+            profile: profile(),
+            deployment_id,
+        },
+        resources: DeploymentResources::DEFAULT,
+    }
+}
+
+fn launch_plane() -> DataPlane {
+    DataPlane::to_build(
+        DataPlaneAllocation::Shared,
+        Region::new("fr-par"),
+        Capacity::new(1, 1, 1)
+            .and_then(|capacity| capacity.with_max_deployments(50))
+            .expect("capacity"),
+        ClusterBlueprint::Launch,
+    )
+}
+
+fn claimed_launch(plane: DataPlane) -> ClaimedCluster {
+    ClaimedCluster {
+        data_plane: plane,
+        target: ProvisionTarget::Platform {
+            blueprint: ClusterBlueprint::Launch,
+        },
         resources: DeploymentResources::DEFAULT,
     }
 }
@@ -91,7 +121,10 @@ fn built() -> ProvisionedCluster {
             client_id: "herald-x".to_string(),
             subject: "sub-x".to_string(),
         },
-        capacity: Capacity::new(8_000, 32_768, 20).expect("capacity"),
+        capacity: Capacity::new(8_000, 32_768, 20)
+            .and_then(|capacity| capacity.with_max_deployments(50))
+            .expect("capacity"),
+        egress_address: Some(IpAddr::from([51, 15, 0, 7])),
     }
 }
 
@@ -187,7 +220,7 @@ impl FakeQueue {
     }
 }
 
-impl CustomerClusterQueue for FakeQueue {
+impl ClusterQueue for FakeQueue {
     async fn claim(&self, lease: Duration, _limit: u32) -> Result<Vec<ClaimedCluster>, CoreError> {
         let mut state = self.state.lock().expect("lock");
         state.leases.push(lease);
@@ -281,8 +314,8 @@ struct FakeProvisioner {
     journal: Journal,
     provision: Mutex<Vec<Result<ProvisionedCluster, CoreError>>>,
     deprovision: Mutex<Vec<Result<(), CoreError>>>,
-    requests: Mutex<Vec<(DataPlaneId, OrganisationId, Region, DeploymentResources)>>,
-    targets: Mutex<Vec<(CloudCredentialId, DeploymentId)>>,
+    requests: Mutex<Vec<RecordedRequest>>,
+    targets: Mutex<Vec<ProvisionTarget>>,
 }
 
 impl FakeProvisioner {
@@ -312,21 +345,11 @@ impl ClusterProvisioner for &FakeProvisioner {
         self.journal.lock().expect("lock").push("provision".into());
         self.requests.lock().expect("lock").push((
             request.data_plane_id,
-            request.organisation_id,
+            request.owner,
             request.region.clone(),
             request.minimum,
         ));
-        if let ProvisionTarget::Customer {
-            credential_id,
-            deployment_id,
-            ..
-        } = request.target
-        {
-            self.targets
-                .lock()
-                .expect("lock")
-                .push((credential_id, deployment_id));
-        }
+        self.targets.lock().expect("lock").push(request.target);
         let mut outcomes = self.provision.lock().expect("lock");
         if outcomes.is_empty() {
             return Ok(built());
@@ -405,7 +428,7 @@ async fn a_provisioned_cluster_gets_its_binding_and_capacity_and_stays_provision
     let queue = FakeQueue::new().with_claim(claimed(plane));
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let report = worker.provision_pending().await.expect("a pass");
 
@@ -436,7 +459,7 @@ async fn the_request_is_built_from_the_plane_and_the_deployment() {
     let queue = FakeQueue::new().with_claim(cluster.clone());
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue, &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue, &provisioner, &identities, settings());
 
     worker.provision_pending().await.expect("a pass");
 
@@ -445,15 +468,64 @@ async fn the_request_is_built_from_the_plane_and_the_deployment() {
         requests[0],
         (
             plane.id,
-            plane.allocation.owner().expect("owner"),
+            plane.allocation.owner(),
             Region::new("fr-par"),
             DeploymentResources::DEFAULT
         )
     );
+    assert_eq!(provisioner.targets.lock().expect("lock")[0], cluster.target);
+}
+
+/// @spec-offers-12
+#[tokio::test]
+async fn a_claimed_launch_plane_is_built_for_no_owner_and_ends_with_its_binding_capacity_and_egress_address()
+ {
+    let journal = journal();
+    let plane = launch_plane();
+    let id = plane.id;
+    let queue = FakeQueue::new().with_claim(claimed_launch(plane));
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.provision_pending().await.expect("a pass");
+
+    assert_eq!(report.provisioned, 1);
     assert_eq!(
         provisioner.targets.lock().expect("lock")[0],
-        (cluster.credential_id, cluster.deployment_id)
+        ProvisionTarget::Platform {
+            blueprint: ClusterBlueprint::Launch
+        }
     );
+    assert_eq!(provisioner.requests.lock().expect("lock")[0].1, None);
+    let completed = queue.completed();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].id, id);
+    assert_eq!(completed[0].herald, Some(built().herald));
+    assert_eq!(completed[0].capacity, built().capacity);
+    assert_eq!(completed[0].capacity.max_deployments(), Some(50));
+    assert_eq!(completed[0].egress_address, built().egress_address);
+}
+
+#[tokio::test]
+async fn a_failing_launch_build_fails_the_plane_with_the_error_text() {
+    let journal = journal();
+    let plane = launch_plane();
+    let id = plane.id;
+    let queue = FakeQueue::new().with_claim(claimed_launch(plane));
+    let provisioner = FakeProvisioner::new(&journal)
+        .provisioning(Err(ProvisionError::NodePoolNeverConverged.into()));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.provision_pending().await.expect("a pass");
+
+    assert_eq!(report.failed, 1);
+    assert_eq!(
+        queue.failed(),
+        vec![(id, ProvisionError::NodePoolNeverConverged.to_string())]
+    );
+    assert!(queue.completed().is_empty());
 }
 
 #[tokio::test]
@@ -462,7 +534,7 @@ async fn leftovers_of_an_earlier_attempt_are_released_before_building_again() {
     let queue = FakeQueue::new().with_claim(claimed(customer_plane()));
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue, &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue, &provisioner, &identities, settings());
 
     worker.provision_pending().await.expect("a pass");
 
@@ -476,7 +548,7 @@ async fn leftovers_that_cannot_be_released_defer_the_plane_without_failing_it() 
     let provisioner = FakeProvisioner::new(&journal)
         .deprovisioning(Err(CoreError::InternalError("api down".to_string())));
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let report = worker.provision_pending().await.expect("a pass");
 
@@ -502,8 +574,7 @@ async fn each_provision_error_ends_as_a_failed_plane_with_its_readable_reason_sp
         let queue = FakeQueue::new().with_claim(claimed(plane));
         let provisioner = FakeProvisioner::new(&journal).provisioning(Err(error.clone().into()));
         let identities = FakeIdentities::new(&journal);
-        let worker =
-            CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+        let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
         let report = worker.provision_pending().await.expect("a pass");
 
@@ -522,7 +593,7 @@ async fn a_credential_the_store_cannot_find_is_said_plainly() {
     let provisioner = FakeProvisioner::new(&journal)
         .provisioning(Err(CredentialError::NotFound { id: credential }.into()));
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     worker.provision_pending().await.expect("a pass");
 
@@ -539,7 +610,7 @@ async fn an_untyped_failure_never_reaches_the_reason_verbatim() {
     let provisioner = FakeProvisioner::new(&journal)
         .provisioning(Err(CoreError::InternalError(format!("helm said {SECRET}"))));
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     worker.provision_pending().await.expect("a pass");
 
@@ -559,7 +630,7 @@ async fn a_plane_failed_or_disabled_meanwhile_is_left_as_it_is() {
         .refusing_completion();
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let report = worker.provision_pending().await.expect("a pass");
 
@@ -582,7 +653,7 @@ async fn teardown_releases_the_cluster_revokes_the_identity_and_disables_the_pla
     let queue = FakeQueue::new().with_plane(plane);
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let first = worker.teardown_released().await.expect("a pass");
 
@@ -604,7 +675,7 @@ async fn a_second_teardown_pass_does_nothing_spec_ccp_14() {
     let queue = FakeQueue::new().with_plane(deleted_plane_with_herald());
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
     worker.teardown_released().await.expect("a pass");
     let before = steps(&journal);
 
@@ -621,7 +692,7 @@ async fn a_plane_without_a_recorded_binding_is_still_revoked_for_an_orphaned_ide
     let queue = FakeQueue::new().with_plane(customer_plane());
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue, &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue, &provisioner, &identities, settings());
 
     worker.teardown_released().await.expect("a pass");
 
@@ -637,7 +708,7 @@ async fn a_failing_teardown_keeps_the_plane_and_is_retried() {
     let provisioner = FakeProvisioner::new(&journal)
         .deprovisioning(Err(CoreError::InternalError("api down".to_string())));
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let first = worker.teardown_released().await.expect("a pass");
 
@@ -671,7 +742,7 @@ async fn a_revocation_that_fails_stops_the_teardown_before_the_plane_is_disabled
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
     *identities.refusing.lock().expect("lock") = 1;
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let report = worker.teardown_released().await.expect("a pass");
 
@@ -687,7 +758,7 @@ async fn a_failed_plane_is_released_but_keeps_its_failed_status_and_reason() {
     let queue = FakeQueue::new().with_plane(plane);
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let report = worker.teardown_released().await.expect("a pass");
 
@@ -706,7 +777,7 @@ async fn a_released_cluster_marks_its_deployment_deleted_and_a_second_pass_does_
         .with_deleting_deployment(id);
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let first = worker.teardown_released().await.expect("a pass");
     let second = worker.teardown_released().await.expect("a pass");
@@ -734,7 +805,7 @@ async fn a_failed_plane_whose_deployment_was_deleted_ends_deleted_too() {
         .with_deleting_deployment(id);
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     worker.teardown_released().await.expect("a pass");
 
@@ -752,7 +823,7 @@ async fn a_failed_status_update_is_retried_alone_after_the_teardown_stays_done()
         .refusing_confirmations(1);
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let first = worker.teardown_released().await.expect("a pass");
     let after_first = steps(&journal);
@@ -816,15 +887,15 @@ async fn the_worker_logs_what_happened_and_never_a_secret() {
         .deprovisioning(Ok(()))
         .deprovisioning(Err(CoreError::InternalError("api down".to_string())));
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue, &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue, &provisioner, &identities, settings());
 
     worker.provision_pending().await.expect("a pass");
     worker.teardown_released().await.expect("a pass");
 
     let logs = String::from_utf8(capture.0.lock().expect("lock").clone()).expect("utf8 logs");
-    assert!(logs.contains("provisioning a customer cluster failed"));
+    assert!(logs.contains("provisioning a cluster failed"));
     assert!(logs.contains("the provider rejected the credential"));
-    assert!(logs.contains("tearing a customer cluster down failed"));
+    assert!(logs.contains("tearing a cluster down failed"));
     assert!(!logs.contains(SECRET));
 }
 
@@ -835,7 +906,7 @@ async fn a_pass_fails_the_silent_planes_and_counts_them() {
     let queue = FakeQueue::new().with_silent_plane(silent);
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let report = worker.provision_pending().await.expect("a pass");
 
@@ -857,7 +928,7 @@ async fn a_failing_silent_sweep_does_not_stop_the_claim() {
         .with_claim(claimed(customer_plane()));
     let provisioner = FakeProvisioner::new(&journal);
     let identities = FakeIdentities::new(&journal);
-    let worker = CustomerClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
 
     let report = worker.provision_pending().await.expect("a pass");
 

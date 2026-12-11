@@ -5,7 +5,8 @@ use autharie_domain::{
     dataplane::{
         entities::DataPlane,
         ports::DataPlaneRepository,
-        value_objects::{DataPlaneAllocation, DataPlaneId},
+        provisioner::ProvisionTarget,
+        value_objects::{DataPlaneAllocation, DataPlaneId, DeploymentResources},
     },
     deployments::{distribution::Distribution, ports::DeploymentRepository},
 };
@@ -18,11 +19,13 @@ use chrono::Utc;
 use sqlx::PgPool;
 use tracing::error;
 
-use crate::customer_clusters::{ClaimedCluster, CustomerClusterQueue};
+use crate::clusters::{ClaimedCluster, ClusterQueue};
 
 const MISSING_DEPLOYMENT: &str = "the deployment this cluster was for no longer exists";
 const NOT_CUSTOMER_CLOUD: &str =
     "the deployment this cluster was for is not a customer cloud deployment";
+const NO_BLUEPRINT: &str = "the cluster to build has no blueprint";
+const NOT_BUILT_BY_THE_PLATFORM: &str = "the platform does not build this kind of cluster";
 
 #[derive(Clone)]
 pub struct PostgresClusterQueue {
@@ -39,35 +42,70 @@ async fn resolve(
     tx: &SharedTx<'_>,
     data_plane: DataPlane,
 ) -> Result<Result<ClaimedCluster, &'static str>, CoreError> {
-    let DataPlaneAllocation::Customer {
-        deployment_id,
-        credential_id,
-        ..
-    } = data_plane.allocation
-    else {
-        return Ok(Err(NOT_CUSTOMER_CLOUD));
-    };
-
-    let Some(deployment) = PostgresDeploymentRepository::new(tx)
-        .get_by_id(deployment_id)
-        .await?
-    else {
-        return Ok(Err(MISSING_DEPLOYMENT));
-    };
-
-    match deployment.distribution {
-        Distribution::CustomerCloud { profile, .. } => Ok(Ok(ClaimedCluster {
-            data_plane,
+    match data_plane.allocation {
+        DataPlaneAllocation::Customer {
             deployment_id,
             credential_id,
-            profile,
-            resources: deployment.resources,
-        })),
-        _ => Ok(Err(NOT_CUSTOMER_CLOUD)),
+            ..
+        } => {
+            let Some(deployment) = PostgresDeploymentRepository::new(tx)
+                .get_by_id(deployment_id)
+                .await?
+            else {
+                return Ok(Err(MISSING_DEPLOYMENT));
+            };
+
+            match deployment.distribution {
+                Distribution::CustomerCloud { profile, .. } => Ok(Ok(ClaimedCluster {
+                    data_plane,
+                    target: ProvisionTarget::Customer {
+                        credential_id,
+                        profile,
+                        deployment_id,
+                    },
+                    resources: deployment.resources,
+                })),
+                _ => Ok(Err(NOT_CUSTOMER_CLOUD)),
+            }
+        }
+        DataPlaneAllocation::Exclusive { deployment_id, .. } => {
+            let Some(blueprint) = data_plane.blueprint else {
+                return Ok(Err(NO_BLUEPRINT));
+            };
+            let Some(deployment) = PostgresDeploymentRepository::new(tx)
+                .get_by_id(deployment_id)
+                .await?
+            else {
+                return Ok(Err(MISSING_DEPLOYMENT));
+            };
+
+            Ok(Ok(ClaimedCluster {
+                data_plane,
+                target: ProvisionTarget::Platform { blueprint },
+                resources: deployment.resources,
+            }))
+        }
+        DataPlaneAllocation::Shared => {
+            let Some(blueprint) = data_plane.blueprint else {
+                return Ok(Err(NO_BLUEPRINT));
+            };
+            let resources = DeploymentResources {
+                cpu_millis: data_plane.capacity.cpu_millis(),
+                memory_mib: data_plane.capacity.memory_mib(),
+                storage_gib: data_plane.capacity.storage_gib(),
+            };
+
+            Ok(Ok(ClaimedCluster {
+                data_plane,
+                target: ProvisionTarget::Platform { blueprint },
+                resources,
+            }))
+        }
+        DataPlaneAllocation::Dedicated { .. } => Ok(Err(NOT_BUILT_BY_THE_PLATFORM)),
     }
 }
 
-impl CustomerClusterQueue for PostgresClusterQueue {
+impl ClusterQueue for PostgresClusterQueue {
     async fn claim(&self, lease: Duration, limit: u32) -> Result<Vec<ClaimedCluster>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
             let claims = PostgresClusterClaims::new(&tx);
@@ -165,7 +203,9 @@ impl CustomerClusterQueue for PostgresClusterQueue {
             else {
                 return Ok(false);
             };
-            let DataPlaneAllocation::Customer { deployment_id, .. } = data_plane.allocation else {
+            let (DataPlaneAllocation::Customer { deployment_id, .. }
+            | DataPlaneAllocation::Exclusive { deployment_id, .. }) = data_plane.allocation
+            else {
                 return Ok(false);
             };
 

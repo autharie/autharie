@@ -13,8 +13,8 @@ use autharie_auth::Identity;
 use autharie_core::{
     CloudProviders, EnvelopeCredentialStore, FixedCloudProvider, FixedVerdict, HelmBootstrapper,
     HelmConfig, HelmOutcome, HelmRunner, ScalewayConfig, ScalewayProvisioner,
-    customer_clusters::WorkerSettings,
-    customer_clusters::{ClaimedCluster, CustomerClusterQueue, CustomerClusterWorker},
+    clusters::WorkerSettings,
+    clusters::{ClaimedCluster, ClusterQueue, ClusterWorker},
 };
 use autharie_domain::{
     CoreError,
@@ -41,7 +41,7 @@ use autharie_domain::{
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         inventory::{ClusterInventory, ProvisionedResource},
         ports::{DataPlaneRepository, HeraldBindingStore, HeraldIdentityProvisioner, Removal},
-        provisioner::{ClusterProvisioner, ProvisionRequest, ProvisionedCluster},
+        provisioner::{ClusterProvisioner, ProvisionRequest, ProvisionTarget, ProvisionedCluster},
         value_objects::{
             DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus, DeploymentResources,
             PlacementRequest, PlaneLoad, Region,
@@ -555,7 +555,7 @@ impl SealedSecretRepository for Platform {
     }
 }
 
-impl CustomerClusterQueue for Platform {
+impl ClusterQueue for Platform {
     async fn claim(&self, _: Duration, limit: u32) -> Result<Vec<ClaimedCluster>, CoreError> {
         let mut state = self.state();
         let State {
@@ -594,9 +594,11 @@ impl CustomerClusterQueue for Platform {
             claimed.push(plane.id);
             found.push(ClaimedCluster {
                 data_plane: plane.clone(),
-                deployment_id,
-                credential_id,
-                profile: profile.clone(),
+                target: ProvisionTarget::Customer {
+                    credential_id,
+                    profile: profile.clone(),
+                    deployment_id,
+                },
                 resources: deployment.resources,
             });
         }
@@ -1167,7 +1169,7 @@ pub type Provisioner<'a> = ScalewayProvisioner<
     HelmBootstrapper<Identities, Platform, Runner>,
 >;
 
-pub type Worker<'a> = CustomerClusterWorker<Platform, Provisioner<'a>, Identities>;
+pub type Worker<'a> = ClusterWorker<Platform, Provisioner<'a>, Identities>;
 
 pub fn scaleway_config(base_url: &str) -> ScalewayConfig {
     ScalewayConfig {
@@ -1210,7 +1212,7 @@ pub fn worker<'a>(
     identities: &Identities,
     runner: &Runner,
 ) -> Worker<'a> {
-    CustomerClusterWorker::new(
+    ClusterWorker::new(
         platform.clone(),
         provisioner(base_url, platform, keys, identities, runner),
         identities.clone(),

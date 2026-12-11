@@ -140,7 +140,7 @@ where
         layout: &Layout,
         id: &DataPlaneId,
         region: &Region,
-        organisation_id: OrganisationId,
+        owner: Option<OrganisationId>,
         profile: &ClusterProfile,
     ) -> Result<HeraldBinding, CoreError> {
         let name = format!("autharie-{id}");
@@ -243,7 +243,7 @@ where
             .bootstrapper
             .bootstrap(BootstrapRequest {
                 data_plane_id: *id,
-                organisation_id,
+                owner,
                 region: region.clone(),
                 kubeconfig: SecretString::new(kubeconfig),
             })
@@ -314,7 +314,10 @@ where
         resources.sort_by_key(|resource| match resource.kind {
             ResourceKind::NodePool => 0,
             ResourceKind::Cluster => 1,
-            ResourceKind::PrivateNetwork => 2,
+            ResourceKind::GatewayNetwork => 2,
+            ResourceKind::PublicGateway => 3,
+            ResourceKind::GatewayIp => 4,
+            ResourceKind::PrivateNetwork => 5,
         });
         for resource in &resources {
             self.delete_resource(session, layout, resource).await?;
@@ -341,6 +344,14 @@ where
             ResourceKind::NodePool => (layout.pool(id), &[]),
             ResourceKind::Cluster => (layout.cluster(id), &[("with_additional_resources", "true")]),
             ResourceKind::PrivateNetwork => (layout.private_network(id), &[]),
+            ResourceKind::PublicGateway
+            | ResourceKind::GatewayIp
+            | ResourceKind::GatewayNetwork => {
+                return Err(CoreError::InternalError(format!(
+                    "the scaleway provisioner does not release {} resources yet",
+                    resource.kind.as_str()
+                )));
+            }
         };
         match session.delete(&path, query).await {
             Ok(()) => {}
@@ -349,7 +360,10 @@ where
         }
         match resource.kind {
             ResourceKind::NodePool | ResourceKind::Cluster => self.wait_gone(session, &path).await,
-            ResourceKind::PrivateNetwork => Ok(()),
+            ResourceKind::PrivateNetwork
+            | ResourceKind::PublicGateway
+            | ResourceKind::GatewayIp
+            | ResourceKind::GatewayNetwork => Ok(()),
         }
     }
 
@@ -392,7 +406,7 @@ where
     async fn provision(&self, request: ProvisionRequest) -> Result<ProvisionedCluster, CoreError> {
         let ProvisionRequest {
             data_plane_id,
-            organisation_id,
+            owner,
             region,
             minimum,
             target,
@@ -415,17 +429,14 @@ where
             .await?;
 
         match self
-            .build(
-                &session,
-                &layout,
-                &data_plane_id,
-                &region,
-                organisation_id,
-                &profile,
-            )
+            .build(&session, &layout, &data_plane_id, &region, owner, &profile)
             .await
         {
-            Ok(herald) => Ok(ProvisionedCluster { herald, capacity }),
+            Ok(herald) => Ok(ProvisionedCluster {
+                herald,
+                capacity,
+                egress_address: None,
+            }),
             Err(error) => {
                 warn!(data_plane_id = %data_plane_id, %error, "provisioning failed, rolling back");
                 self.rollback(&session, &layout, &data_plane_id).await;

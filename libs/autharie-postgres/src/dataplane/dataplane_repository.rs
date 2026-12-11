@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -6,6 +8,7 @@ use autharie_domain::dataplane::herald_identity::HeraldBinding;
 use autharie_domain::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         credential::CloudCredentialId,
         credential_repository::DataPlaneFailures,
         entities::DataPlane,
@@ -42,6 +45,8 @@ struct DataPlaneRow {
     deployment_id: Option<Uuid>,
     credential_id: Option<Uuid>,
     failure_reason: Option<String>,
+    blueprint: Option<String>,
+    egress_address: Option<String>,
 }
 
 impl DataPlaneRow {
@@ -74,7 +79,27 @@ impl DataPlaneRow {
             })
             .transpose()?;
 
+        let blueprint = self
+            .blueprint
+            .as_deref()
+            .map(str::parse::<ClusterBlueprint>)
+            .transpose()?;
+        let egress_address = self
+            .egress_address
+            .as_deref()
+            .map(|raw| {
+                raw.parse::<IpAddr>().map_err(|e| {
+                    CoreError::InternalError(format!(
+                        "data plane {} has an unreadable egress address: {e}",
+                        self.id
+                    ))
+                })
+            })
+            .transpose()?;
+
         Ok(DataPlane {
+            blueprint,
+            egress_address,
             id: DataPlaneId(self.id),
             allocation,
             region: Region::new(self.region),
@@ -134,7 +159,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    gateway_address,
                    deployment_id,
                    credential_id,
-                   failure_reason
+                   failure_reason,
+                   blueprint,
+                   egress_address
             FROM data_planes
             WHERE id = $1
             "#,
@@ -173,7 +200,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    gateway_address,
                    deployment_id,
                    credential_id,
-                   failure_reason
+                   failure_reason,
+                   blueprint,
+                   egress_address
             FROM data_planes
             WHERE herald_subject = $1
             "#,
@@ -215,7 +244,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    gateway_address,
                    deployment_id,
                    credential_id,
-                   failure_reason
+                   failure_reason,
+                   blueprint,
+                   egress_address
             FROM data_planes
             WHERE region = $1
               AND mode = 'shared'
@@ -280,7 +311,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            dp.gateway_address,
                            dp.deployment_id,
                            dp.credential_id,
-                           dp.failure_reason
+                           dp.failure_reason,
+                           dp.blueprint,
+                           dp.egress_address
                     FROM data_planes dp
                     LEFT JOIN deployments d
                       ON d.dataplane_id = dp.id
@@ -337,7 +370,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            dp.gateway_address,
                            dp.deployment_id,
                            dp.credential_id,
-                           dp.failure_reason
+                           dp.failure_reason,
+                           dp.blueprint,
+                           dp.egress_address
                     FROM data_planes dp
                     LEFT JOIN deployments d
                       ON d.dataplane_id = dp.id
@@ -402,7 +437,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    gateway_address,
                    deployment_id,
                    credential_id,
-                   failure_reason
+                   failure_reason,
+                   blueprint,
+                   egress_address
             FROM data_planes
             ORDER BY region ASC, id ASC
             "#
@@ -512,6 +549,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
 
     async fn save(&self, dataplane: &DataPlane) -> Result<(), CoreError> {
         let (mode, deployment_id, credential_id) = allocation_to_row(&dataplane.allocation);
+        let egress_address = dataplane.egress_address.map(|address| address.to_string());
         let now = Utc::now();
         {
             let mut tx = self.tx.lock().await;
@@ -534,9 +572,11 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 gateway_address,
                 deployment_id,
                 credential_id,
-                failure_reason
+                failure_reason,
+                blueprint,
+                egress_address
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
             ON CONFLICT (id)
             DO UPDATE SET
                 mode = $2,
@@ -572,6 +612,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 deployment_id,
                 credential_id,
                 dataplane.failure_reason.as_deref(),
+                dataplane.blueprint.map(ClusterBlueprint::as_str),
+                egress_address,
             )
             .execute(&mut ***tx)
             .await
@@ -679,7 +721,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         let exists = sqlx::query_scalar!(
             r#"
             SELECT EXISTS (
-                SELECT 1 FROM data_planes WHERE region = $1 AND mode <> 'customer'
+                SELECT 1 FROM data_planes WHERE region = $1 AND mode NOT IN ('customer', 'exclusive')
             ) AS "exists!"
             "#,
             region.as_str()
@@ -777,7 +819,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    gateway_address,
                    deployment_id,
                    credential_id,
-                   failure_reason
+                   failure_reason,
+                   blueprint,
+                   egress_address
             FROM data_planes
             WHERE region = $1
               AND mode = 'dedicated'
@@ -858,6 +902,9 @@ fn allocation_to_row(
     match allocation {
         DataPlaneAllocation::Shared => ("shared", None, None),
         DataPlaneAllocation::Dedicated { .. } => ("dedicated", None, None),
+        DataPlaneAllocation::Exclusive { deployment_id, .. } => {
+            ("exclusive", Some(deployment_id.0), None)
+        }
         DataPlaneAllocation::Customer {
             deployment_id,
             credential_id,
@@ -887,6 +934,16 @@ fn parse_allocation(
         }),
         ("dedicated", ..) => Err(CoreError::InternalError(
             "dedicated data plane has no organisation or carries a customer cluster".to_string(),
+        )),
+        ("exclusive", Some(organisation), Some(deployment), None) => {
+            Ok(DataPlaneAllocation::Exclusive {
+                organisation_id: OrganisationId(organisation),
+                deployment_id: DeploymentId(deployment),
+            })
+        }
+        ("exclusive", ..) => Err(CoreError::InternalError(
+            "exclusive data plane lacks its organisation or deployment, or carries a credential"
+                .to_string(),
         )),
         ("customer", Some(organisation), Some(deployment), Some(credential)) => {
             Ok(DataPlaneAllocation::Customer {
