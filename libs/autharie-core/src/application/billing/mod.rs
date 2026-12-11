@@ -22,6 +22,8 @@ use autharie_domain::{
         Deployment, DeploymentId,
         ports::{DeploymentPolicy, DeploymentRepository},
     },
+    features::{Feature, ports::FeatureRepository},
+    offers::{Offer, OfferAccess, require_open},
     organisation::{OrganisationId, ports::OrganisationRepository},
 };
 use autharie_macros::transactional;
@@ -58,6 +60,13 @@ pub enum StatementView {
     Stored(Statement),
 }
 
+fn offer_listed(offer: Offer, enabled: &[Feature]) -> bool {
+    match offer.access() {
+        OfferAccess::Plan(_) => true,
+        OfferAccess::Flag(feature) => enabled.contains(&feature),
+    }
+}
+
 async fn live_deployment<D: DeploymentRepository>(
     deployments: &D,
     organisation_id: OrganisationId,
@@ -75,7 +84,7 @@ async fn live_deployment<D: DeploymentRepository>(
 }
 
 impl SubscriptionService for AutharieService {
-    #[transactional(tier)]
+    #[transactional(tier, feature_flag)]
     async fn list_tiers(
         &self,
         identity: Identity,
@@ -88,11 +97,13 @@ impl SubscriptionService for AutharieService {
         )
         .await?;
 
+        let enabled = feature_flag_repository.enabled_for(organisation_id).await?;
+
         Ok(tier_repository
             .list()
             .await?
             .into_iter()
-            .filter(|tier| tier.is_selectable())
+            .filter(|tier| tier.is_selectable() && offer_listed(tier.offer, &enabled))
             .collect())
     }
 
@@ -129,7 +140,8 @@ impl SubscriptionService for AutharieService {
         billing_account,
         data_plane,
         backup_schedule,
-        action
+        action,
+        feature_flag
     )]
     async fn change_subscription(
         &self,
@@ -156,6 +168,7 @@ impl SubscriptionService for AutharieService {
             })?;
 
         let now = chrono::Utc::now();
+        let target = tier_repository.find(&tier).await?;
         let lifecycle = SubscriptionLifecycle::new(
             tier_repository,
             subscription_repository,
@@ -164,6 +177,15 @@ impl SubscriptionService for AutharieService {
         );
 
         let before = lifecycle.terms_of(deployment.id).await?;
+
+        if let Some(target) = &target
+            && before
+                .as_ref()
+                .is_none_or(|terms| terms.tier != target.code)
+        {
+            require_open(&feature_flag_repository, organisation_id, target.offer).await?;
+        }
+
         let subscription = lifecycle
             .change(&identity, &organisation, &deployment, &tier, now)
             .await?;
@@ -232,15 +254,24 @@ impl AutharieService {
         .await
     }
 
-    #[transactional(tier)]
+    #[transactional(tier, feature_flag)]
     pub async fn list_selectable_offers(&self) -> Result<Vec<Tier>, CoreError> {
-        OfferAdminServiceImpl::new(
+        let defaults = feature_flag_repository.defaults().await?;
+        let enabled: Vec<Feature> = defaults
+            .into_iter()
+            .filter_map(|(feature, on)| on.then_some(feature))
+            .collect();
+
+        Ok(OfferAdminServiceImpl::new(
             tier_repository,
             DetachedCatalogue,
             PlatformRightsPolicy::new(),
         )
         .list_selectable_offers()
-        .await
+        .await?
+        .into_iter()
+        .filter(|tier| offer_listed(tier.offer, &enabled))
+        .collect())
     }
 
     #[transactional(tier)]

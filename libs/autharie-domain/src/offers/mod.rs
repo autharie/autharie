@@ -28,8 +28,8 @@ use crate::{
         value_objects::{DataPlaneMode, DeploymentResources},
     },
     deployments::topology::Topology,
-    features::Feature,
-    organisation::value_objects::Plan,
+    features::{Feature, ports::FeatureRepository, service::require_enabled},
+    organisation::{OrganisationId, value_objects::Plan},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +305,17 @@ pub fn open(offer: Offer, plan: Plan, organisation_override: Option<bool>) -> bo
     }
 }
 
+pub async fn require_open<F: FeatureRepository>(
+    features: &F,
+    organisation_id: OrganisationId,
+    offer: Offer,
+) -> Result<(), CoreError> {
+    match offer.access() {
+        OfferAccess::Plan(_) => Ok(()),
+        OfferAccess::Flag(feature) => require_enabled(features, organisation_id, feature).await,
+    }
+}
+
 /// One offer as the platform panel shows it for an organisation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub struct OrganisationOffer {
@@ -342,7 +353,112 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::HashMap,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
     use super::*;
+    use crate::features::ports::FlagChange;
+
+    #[derive(Default)]
+    struct Features {
+        defaults: HashMap<Feature, bool>,
+        overrides: HashMap<Feature, bool>,
+        reads: AtomicUsize,
+    }
+
+    impl FeatureRepository for Features {
+        async fn defaults(&self) -> Result<HashMap<Feature, bool>, CoreError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.defaults.clone())
+        }
+
+        async fn set_default(&self, _: Feature, _: bool, _: &FlagChange) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        async fn overrides(&self, _: OrganisationId) -> Result<HashMap<Feature, bool>, CoreError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.overrides.clone())
+        }
+
+        async fn set_override(
+            &self,
+            _: OrganisationId,
+            _: Feature,
+            _: Option<bool>,
+            _: &FlagChange,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        async fn override_tallies(
+            &self,
+        ) -> Result<HashMap<Feature, crate::features::OverrideTally>, CoreError> {
+            Ok(HashMap::new())
+        }
+    }
+
+    fn organisation() -> OrganisationId {
+        OrganisationId(uuid::Uuid::now_v7())
+    }
+
+    #[tokio::test]
+    async fn a_plan_offer_is_open_without_reading_any_flag() {
+        let features = Features::default();
+
+        for offer in plan_offers() {
+            require_open(&features, organisation(), offer)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(features.reads.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_flag_offer_is_refused_naming_its_flag_when_the_flag_is_off() {
+        let features = Features::default();
+
+        let refusal = require_open(&features, organisation(), Offer::Starter)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            refusal,
+            CoreError::FeatureNotEnabled { ref feature } if feature == "offer_starter"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_flag_offer_is_open_when_the_organisation_override_is_on() {
+        let features = Features {
+            overrides: HashMap::from([(Feature::OfferLaunch, true)]),
+            ..Features::default()
+        };
+
+        require_open(&features, organisation(), Offer::Launch)
+            .await
+            .unwrap();
+        assert!(
+            require_open(&features, organisation(), Offer::Starter)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_flag_offer_is_open_when_the_installation_default_is_on() {
+        let features = Features {
+            defaults: HashMap::from([(Feature::OfferStarter, true)]),
+            ..Features::default()
+        };
+
+        require_open(&features, organisation(), Offer::Starter)
+            .await
+            .unwrap();
+    }
 
     fn plan_offers() -> impl Iterator<Item = Offer> {
         Offer::ALL

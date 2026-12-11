@@ -2,9 +2,13 @@ use std::{sync::Arc, time::Duration};
 
 use autharie_api::{
     args::Args,
-    handlers::deployments::{
-        create_deployment::create_deployment_handler, delete_deployment::delete_deployment_handler,
-        iam_settings::set_iam_settings_handler, subscription::put_subscription_handler,
+    handlers::{
+        billing::tiers::list_tiers_handler,
+        deployments::{
+            create_deployment::create_deployment_handler,
+            delete_deployment::delete_deployment_handler, get_deployment::get_deployment_handler,
+            iam_settings::set_iam_settings_handler, subscription::put_subscription_handler,
+        },
     },
     state::AppState,
 };
@@ -193,6 +197,8 @@ impl Installation {
             .typed_delete(delete_deployment_handler)
             .typed_put(set_iam_settings_handler)
             .typed_put(put_subscription_handler)
+            .typed_get(get_deployment_handler)
+            .typed_get(list_tiers_handler)
             .layer(Extension(user(self.owner)))
             .with_state(AppState {
                 args: Arc::new(args),
@@ -309,6 +315,82 @@ impl Installation {
         .expect("a tier");
 
         code
+    }
+
+    async fn flag_tier(&self, offer: &str, price: i64) -> String {
+        let code = self.tier(offer, price).await;
+        if offer != "starter" {
+            sqlx::query(
+                "INSERT INTO billing_tier_data_planes (tier_code, data_plane_id) \
+                 SELECT $1, id FROM data_planes WHERE region = $2 AND mode = 'shared'",
+            )
+            .bind(&code)
+            .bind(&self.region)
+            .execute(&self.pool)
+            .await
+            .expect("a tier on the shared data plane");
+        }
+
+        code
+    }
+
+    async fn flag(&self, organisation: Uuid, key: &str, enabled: bool) {
+        sqlx::query(
+            "INSERT INTO organisation_feature_flags \
+             (organisation_id, key, enabled, updated_at, updated_by) \
+             VALUES ($1, $2, $3, now(), 'the test') \
+             ON CONFLICT (organisation_id, key) DO UPDATE SET enabled = EXCLUDED.enabled",
+        )
+        .bind(organisation)
+        .bind(key)
+        .bind(enabled)
+        .execute(&self.pool)
+        .await
+        .expect("a flag override");
+    }
+
+    async fn ask_for(&self, organisation: Uuid, offer: &str, tier: &str) -> (StatusCode, Value) {
+        let mut command = self.command("flagged", offer);
+        command["tier"] = json!(tier);
+
+        call(
+            &self.app(),
+            Method::POST,
+            &self.deployments(organisation),
+            Some(command),
+        )
+        .await
+    }
+
+    async fn rows_of(&self, organisation: Uuid) -> (i64, i64, i64) {
+        sqlx::query_as(
+            "SELECT \
+             (SELECT count(*) FROM data_planes WHERE organisation_id = $1), \
+             (SELECT count(*) FROM deployments WHERE organisation_id = $1), \
+             (SELECT count(*) FROM billing_subscriptions WHERE organisation_id = $1)",
+        )
+        .bind(organisation)
+        .fetch_one(&self.pool)
+        .await
+        .expect("the rows")
+    }
+
+    async fn listed_tiers(&self, organisation: Uuid) -> Vec<String> {
+        let (status, body) = call(
+            &self.app(),
+            Method::GET,
+            &format!("/organisations/{organisation}/billing/tiers"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        body["data"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(|tier| tier["code"].as_str().map(str::to_string))
+            .collect()
     }
 
     async fn change(
@@ -1138,6 +1220,147 @@ async fn a_stopped_deployment_is_resized_and_stays_stopped() {
         assert_eq!(updates.len(), 1, "{updates:?}");
         assert_eq!(updates[0]["stopped"], json!(true));
         assert_eq!(updates[0]["cpu_millis"], json!(2000));
+    })
+    .await;
+}
+
+/// @spec-offers-1
+#[tokio::test]
+async fn a_deployment_on_a_flag_offer_is_refused_without_the_flag_and_writes_nothing() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        installation
+            .flag(organisation, "offer_starter", false)
+            .await;
+        let starter = installation.flag_tier("starter", 4_900).await;
+        let before = installation.rows_of(organisation).await;
+
+        let (status, refused) = installation
+            .ask_for(organisation, "starter", &starter)
+            .await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["code"], "E_FEATURE_NOT_ENABLED", "{refused}");
+        assert!(refused.to_string().contains("offer_starter"), "{refused}");
+        assert_eq!(installation.rows_of(organisation).await, before);
+    })
+    .await;
+}
+
+/// @spec-offers-2
+#[tokio::test]
+async fn a_flag_offer_is_accepted_once_its_flag_is_on_for_the_organisation() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        let starter = installation.flag_tier("starter", 4_900).await;
+        installation.flag(organisation, "offer_launch", true).await;
+        installation.flag(organisation, "offer_starter", true).await;
+
+        let (status, accepted) = installation.ask_for(organisation, "launch", &launch).await;
+        assert_eq!(status, StatusCode::CREATED, "{accepted}");
+        assert_eq!(accepted["data"]["offer"], "launch", "{accepted}");
+
+        let (_, answer) = installation
+            .ask_for(organisation, "starter", &starter)
+            .await;
+        assert_ne!(answer["code"], "E_FEATURE_NOT_ENABLED", "{answer}");
+    })
+    .await;
+}
+
+/// @spec-offers-3
+#[tokio::test]
+async fn the_tier_list_of_an_organisation_hides_a_flag_offer_until_its_flag_is_on() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        let standard = installation.tier("standard", 4_900).await;
+        installation.flag(organisation, "offer_launch", false).await;
+
+        let hidden = installation.listed_tiers(organisation).await;
+        assert!(!hidden.contains(&launch), "{hidden:?}");
+        assert!(hidden.contains(&standard), "{hidden:?}");
+
+        installation.flag(organisation, "offer_launch", true).await;
+
+        let shown = installation.listed_tiers(organisation).await;
+        assert!(shown.contains(&launch), "{shown:?}");
+        assert!(shown.contains(&standard), "{shown:?}");
+    })
+    .await;
+}
+
+/// @spec-offers-5
+#[tokio::test]
+async fn changing_to_a_flag_offer_without_its_flag_is_refused_and_the_subscription_stays() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        let deployment = installation.create(organisation, "stay", "standard").await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        installation.flag(organisation, "offer_launch", false).await;
+        let before = installation.subscriptions_of(deployment).await;
+        let size = installation.size_of(deployment).await;
+
+        let (status, refused) = installation.change(organisation, deployment, &launch).await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["code"], "E_FEATURE_NOT_ENABLED", "{refused}");
+        assert_eq!(installation.subscriptions_of(deployment).await, before);
+        assert_eq!(installation.size_of(deployment).await, size);
+        nothing_moved(installation, deployment, organisation).await;
+    })
+    .await;
+}
+
+/// @spec-offers-6
+#[tokio::test]
+async fn turning_a_flag_off_leaves_the_deployments_already_on_it_untouched() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        installation.flag(organisation, "offer_launch", true).await;
+        let (status, created) = installation.ask_for(organisation, "launch", &launch).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let deployment: Uuid = created["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+        let status_before = installation.status_of(deployment).await;
+        let subscriptions = installation.subscriptions_of(deployment).await;
+
+        installation.flag(organisation, "offer_launch", false).await;
+
+        let (status, read) = call(
+            &installation.app(),
+            Method::GET,
+            &installation.deployment(organisation, deployment),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        assert_eq!(installation.status_of(deployment).await, status_before);
+        assert_eq!(
+            installation.subscriptions_of(deployment).await,
+            subscriptions
+        );
+
+        let (status, same) = installation.change(organisation, deployment, &launch).await;
+        assert_eq!(status, StatusCode::OK, "{same}");
+        assert_eq!(
+            installation.subscriptions_of(deployment).await,
+            subscriptions
+        );
     })
     .await;
 }

@@ -7,7 +7,7 @@ use autharie_domain::billing::{
     Hosting,
     lifecycle::{SubscriptionLifecycle, TierChoice, TierRequest},
 };
-use autharie_domain::offers::DatabasePlacement;
+use autharie_domain::offers::{DatabasePlacement, require_open};
 use autharie_domain::organisation::ports::OrganisationRepository;
 use autharie_postgres::organisation::PostgresOrganisationRepository;
 
@@ -330,6 +330,13 @@ impl DeploymentService for AutharieService {
                 },
             )
             .await?;
+
+        require_open(
+            &feature_flag_repository,
+            command.organisation_id,
+            choice.tier().offer,
+        )
+        .await?;
 
         let command = match &choice {
             TierChoice::Catalogue(tier) => command.subscribed_to(tier)?,
