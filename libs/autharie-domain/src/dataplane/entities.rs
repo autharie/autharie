@@ -171,7 +171,16 @@ impl DataPlane {
         }
 
         self.herald = Some(cluster.herald);
-        self.capacity = cluster.capacity;
+        self.capacity = match (
+            cluster.capacity.max_deployments(),
+            self.capacity.max_deployments(),
+        ) {
+            (None, Some(bound)) => cluster
+                .capacity
+                .with_max_deployments(bound)
+                .unwrap_or(cluster.capacity),
+            _ => cluster.capacity,
+        };
         self.egress_address = cluster.egress_address;
         true
     }
@@ -367,6 +376,33 @@ mod tests {
         assert_eq!(plane.capacity, cluster.capacity);
         assert_eq!(plane.egress_address, cluster.egress_address);
         assert_eq!(plane.last_seen_at, None);
+    }
+
+    #[test]
+    fn a_provisioned_plane_keeps_the_deployment_bound_it_was_asked_for() {
+        let mut plane = dataplane(None, DataPlaneStatus::Provisioning);
+        plane.capacity = Capacity::new(1, 1, 1)
+            .and_then(|capacity| capacity.with_max_deployments(50))
+            .expect("capacity");
+        let cluster = built();
+
+        assert!(plane.provisioned(cluster.clone()));
+
+        assert_eq!(plane.capacity.cpu_millis(), cluster.capacity.cpu_millis());
+        assert_eq!(plane.capacity.memory_mib(), cluster.capacity.memory_mib());
+        assert_eq!(plane.capacity.storage_gib(), cluster.capacity.storage_gib());
+        assert_eq!(plane.capacity.max_deployments(), Some(50));
+    }
+
+    #[test]
+    fn a_provisioned_plane_without_a_bound_takes_the_cluster_capacity_as_it_is() {
+        let mut plane = dataplane(None, DataPlaneStatus::Provisioning);
+        let cluster = built();
+
+        assert!(plane.provisioned(cluster.clone()));
+
+        assert_eq!(plane.capacity, cluster.capacity);
+        assert_eq!(plane.capacity.max_deployments(), None);
     }
 
     #[test]

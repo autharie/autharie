@@ -7,6 +7,7 @@ use crate::audit::fleet::{
     FleetAuditAction, FleetAuditEntry, FleetAuditEntryId, FleetTarget, ports::FleetAuditRepository,
     service::fleet_actor,
 };
+use crate::dataplane::blueprint::ClusterBlueprint;
 use crate::dataplane::herald_identity::{RegisteredDataPlane, speaking_for};
 use crate::dataplane::ports::{HeraldIdentityProvisioner, Removal};
 use crate::deployments::DeploymentStatus;
@@ -18,8 +19,9 @@ use crate::{
         entities::DataPlane,
         ports::{DataPlaneRepository, DataPlaneService},
         value_objects::{
-            CreateDataplaneCommand, DataPlaneAllocation, DataPlaneId, DataPlaneStatus,
-            ListDataPlaneDeploymentsCommand, Region, ServiceIntent,
+            BuildDataplaneCommand, Capacity, CreateDataplaneCommand, DataPlaneAllocation,
+            DataPlaneId, DataPlaneStatus, ListDataPlaneDeploymentsCommand, PlatformBuilds, Region,
+            ServiceIntent,
         },
     },
     deployments::{
@@ -61,6 +63,8 @@ where
     /// read the row a second time to find out, and a read that exists only for
     /// the trail is one a later refactor moves to the wrong side of the write.
     fleet_audit: F,
+
+    platform_builds: PlatformBuilds,
 }
 
 impl<DP, D, P, I, F> DataPlaneServiceImpl<DP, D, P, I, F>
@@ -86,7 +90,13 @@ where
             policy,
             identities,
             fleet_audit,
+            platform_builds: PlatformBuilds::Unavailable,
         }
+    }
+
+    pub fn with_platform_builds(mut self, platform_builds: PlatformBuilds) -> Self {
+        self.platform_builds = platform_builds;
+        self
     }
 
     /// Writes one entry against a cluster.
@@ -174,6 +184,47 @@ where
             dataplane,
             herald_secret,
         })
+    }
+
+    async fn build_dataplane(
+        &self,
+        identity: Identity,
+        command: BuildDataplaneCommand,
+    ) -> Result<DataPlane, CoreError> {
+        self.policy
+            .require(identity.clone(), PlatformRight::OperateFleet)
+            .await?;
+
+        if self.platform_builds == PlatformBuilds::Unavailable {
+            return Err(CoreError::ProvisioningUnavailable {
+                reason: "platform clusters are not configured on this installation".to_string(),
+            });
+        }
+
+        if command.blueprint != ClusterBlueprint::Launch {
+            return Err(CoreError::BlueprintNotShared {
+                blueprint: command.blueprint.to_string(),
+            });
+        }
+
+        let capacity = Capacity::new(1, 1, 1)?.with_max_deployments(command.max_deployments)?;
+        let dataplane = DataPlane::to_build(
+            DataPlaneAllocation::Shared,
+            command.region,
+            capacity,
+            ClusterBlueprint::Launch,
+        );
+        self.dataplane_repository.save(&dataplane).await?;
+
+        self.record(
+            &identity,
+            FleetAuditAction::DataPlaneBuildRequested,
+            dataplane.id,
+            None,
+        )
+        .await?;
+
+        Ok(dataplane)
     }
 
     async fn set_dataplane_service(
@@ -500,9 +551,10 @@ where
 mod tests {
     use super::*;
     use crate::audit::fleet::fixtures::Recording;
+    use crate::dataplane::blueprint::ClusterBlueprint;
     use crate::dataplane::herald_identity::NoIdentities;
     use crate::dataplane::ports::Removal;
-    use crate::dataplane::value_objects::{Capacity, DataPlaneAllocation};
+    use crate::dataplane::value_objects::DataPlaneAllocation;
     use crate::platform::fixtures::Granting;
     use crate::{
         dataplane::ports::MockDataPlaneRepository,
@@ -789,6 +841,166 @@ mod tests {
         let change = entry.change.expect("a status change");
         assert_eq!(change.before(), &json!({ "status": "disabled" }));
         assert_eq!(change.after(), &json!({ "status": "provisioning" }));
+    }
+
+    fn builder(
+        dataplanes: MockDataPlaneRepository,
+        granting: Granting,
+        builds: PlatformBuilds,
+    ) -> (
+        DataPlaneServiceImpl<
+            MockDataPlaneRepository,
+            MockDeploymentRepository,
+            Granting,
+            NoIdentities,
+            Recording,
+        >,
+        Recording,
+    ) {
+        let recorded = Recording::new();
+        let service = DataPlaneServiceImpl::new(
+            dataplanes,
+            MockDeploymentRepository::new(),
+            Duration::seconds(90),
+            granting,
+            Some(NoIdentities),
+            recorded.clone(),
+        )
+        .with_platform_builds(builds);
+
+        (service, recorded)
+    }
+
+    fn build_command(blueprint: ClusterBlueprint, max_deployments: u32) -> BuildDataplaneCommand {
+        BuildDataplaneCommand {
+            blueprint,
+            region: Region::new("fr-par"),
+            max_deployments,
+        }
+    }
+
+    fn operating() -> Granting {
+        Granting::only(crate::platform::PlatformRight::OperateFleet)
+    }
+
+    /// @spec-offers-10
+    #[tokio::test]
+    async fn an_operator_asking_for_a_launch_plane_saves_one_to_build_and_records_it() {
+        let (dataplanes, written) = holding(plane(DataPlaneStatus::Active, None));
+        let (service, recorded) = builder(dataplanes, operating(), PlatformBuilds::Available);
+
+        let built = service
+            .build_dataplane(
+                identity("somebody"),
+                build_command(ClusterBlueprint::Launch, 50),
+            )
+            .await
+            .expect("requested");
+
+        assert_eq!(built.allocation, DataPlaneAllocation::Shared);
+        assert_eq!(built.status, DataPlaneStatus::Provisioning);
+        assert_eq!(built.blueprint, Some(ClusterBlueprint::Launch));
+        assert_eq!(built.capacity.max_deployments(), Some(50));
+        assert_eq!(built.herald, None);
+
+        let saved = written.lock().expect("the writes");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, built.id);
+        assert_eq!(saved[0].blueprint, Some(ClusterBlueprint::Launch));
+
+        let entry = recorded.only();
+        assert_eq!(entry.action, FleetAuditAction::DataPlaneBuildRequested);
+        assert_eq!(entry.target, FleetTarget::DataPlane { id: built.id });
+    }
+
+    /// @spec-offers-10
+    #[tokio::test]
+    async fn asking_for_a_build_without_the_fleet_right_saves_nothing() {
+        let mut dataplanes = MockDataPlaneRepository::new();
+        dataplanes.expect_save().never();
+        let (service, recorded) = builder(
+            dataplanes,
+            Granting::only(crate::platform::PlatformRight::ViewEstate),
+            PlatformBuilds::Available,
+        );
+
+        let refused = service
+            .build_dataplane(
+                identity("somebody"),
+                build_command(ClusterBlueprint::Launch, 50),
+            )
+            .await
+            .expect_err("a reader asked for a build");
+
+        let CoreError::MissingPlatformRight { right } = refused else {
+            panic!("the refusal did not name a right: {refused}");
+        };
+        assert_eq!(right, "operate_fleet");
+        assert!(recorded.entries().is_empty());
+    }
+
+    /// @spec-offers-11
+    #[tokio::test]
+    async fn asking_for_a_build_without_platform_clusters_is_refused_and_writes_nothing() {
+        let mut dataplanes = MockDataPlaneRepository::new();
+        dataplanes.expect_save().never();
+        let (service, recorded) = builder(dataplanes, operating(), PlatformBuilds::Unavailable);
+
+        let refused = service
+            .build_dataplane(
+                identity("somebody"),
+                build_command(ClusterBlueprint::Launch, 50),
+            )
+            .await
+            .expect_err("no platform account");
+
+        assert!(
+            matches!(refused, CoreError::ProvisioningUnavailable { .. }),
+            "{refused}"
+        );
+        assert!(recorded.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_starter_cluster_cannot_be_built_as_a_shared_plane() {
+        let mut dataplanes = MockDataPlaneRepository::new();
+        dataplanes.expect_save().never();
+        let (service, recorded) = builder(dataplanes, operating(), PlatformBuilds::Available);
+
+        let refused = service
+            .build_dataplane(
+                identity("somebody"),
+                build_command(ClusterBlueprint::Starter, 50),
+            )
+            .await
+            .expect_err("starter is not shared");
+
+        assert!(
+            matches!(&refused, CoreError::BlueprintNotShared { blueprint } if blueprint == "starter"),
+            "{refused}"
+        );
+        assert!(recorded.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_plane_bounded_to_no_deployments_is_refused() {
+        let mut dataplanes = MockDataPlaneRepository::new();
+        dataplanes.expect_save().never();
+        let (service, recorded) = builder(dataplanes, operating(), PlatformBuilds::Available);
+
+        let refused = service
+            .build_dataplane(
+                identity("somebody"),
+                build_command(ClusterBlueprint::Launch, 0),
+            )
+            .await
+            .expect_err("zero deployments");
+
+        assert!(
+            matches!(refused, CoreError::InvalidDataPlaneCapacity),
+            "{refused}"
+        );
+        assert!(recorded.entries().is_empty());
     }
 
     #[tokio::test]

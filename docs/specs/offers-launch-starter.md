@@ -58,6 +58,7 @@ Decisions: ADR 0017 (native adapter builds platform clusters), ADR 0018 (one clu
 - Launch hardening: `ResourceQuota`, `LimitRange`, egress `NetworkPolicy` per namespace.
 - Starter ingress through NAT rule 443 and `hostPort`, and the NAT failover controller. Starter ingress is the chart's `LoadBalancer` service.
 - Automatic creation of the next Launch cluster when one is full.
+- Decommissioning a healthy built shared plane. A built shared plane that ended `failed` is torn down by the worker; removing a Launch cluster that served customers is a later spec.
 - PITR, cert-manager DNS-01, restricting each cluster's API server to the hub egress IP.
 - OpenTofu, Argo CD and Kargo for these clusters (ADR 0017).
 - Retiring `Plan`. It keeps driving member and deployment quotas and rollout targeting.
@@ -97,7 +98,7 @@ Decisions: ADR 0017 (native adapter builds platform clusters), ADR 0018 (one clu
 - `DataPlaneAllocation::Exclusive { organisation_id, deployment_id }`. `mode()` is `Dedicated`, `receives_platform_certificate()` is true, `owner()` is the organisation.
 - `DataPlane` gains `blueprint: Option<ClusterBlueprint>` and `egress_address: Option<IpAddr>`. `DataPlane::to_build(allocation, region, capacity, blueprint)` is the only constructor that sets a blueprint.
 - `ProvisionedCluster` gains `egress_address: Option<IpAddr>`.
-- `DataPlaneService::build_dataplane(identity, BuildDataplaneCommand)`: requires `PlatformRight::OperateFleet`, refuses with `CoreError::ProvisioningUnavailable` when platform builds are not configured, saves a `Shared` plane in `Provisioning` with `blueprint = Launch` and the requested `max_deployments`, records `FleetAuditAction::DataPlaneBuildRequested`.
+- `DataPlaneService::build_dataplane(identity, BuildDataplaneCommand)`: requires `PlatformRight::OperateFleet`, refuses with `CoreError::ProvisioningUnavailable` when platform builds are not configured, refuses a blueprint other than `Launch` with `CoreError::BlueprintNotShared`, saves a `Shared` plane in `Provisioning` with `blueprint = Launch`, a placeholder capacity and the requested `max_deployments`, records `FleetAuditAction::DataPlaneBuildRequested`. `DataPlane::provisioned` keeps the plane's `max_deployments` when the built cluster reports none.
 
 `deployments`:
 
@@ -108,7 +109,7 @@ Decisions: ADR 0017 (native adapter builds platform clusters), ADR 0018 (one clu
 ### Application
 
 - `AutharieService::create_deployment` and `change_subscription` call `offers::require_open` with the tier's offer, after `lifecycle.choose` or `lifecycle.change` resolved the tier and before anything is written. The recovery path does not call it.
-- `customer_clusters` becomes `clusters`: `CustomerClusterQueue` is `ClusterQueue`, `CustomerClusterWorker` is `ClusterWorker`, `ClaimedCluster` carries a `ProvisionTarget`. The worker's steps are unchanged. Teardown also covers exclusive planes of deleted deployments and built shared planes an operator deleted.
+- `customer_clusters` becomes `clusters`: `CustomerClusterQueue` is `ClusterQueue`, `CustomerClusterWorker` is `ClusterWorker`, `ClaimedCluster` carries a `ProvisionTarget`. The worker's steps are unchanged. Teardown also covers exclusive planes of deleted deployments and built shared planes that ended `failed`.
 - The worker starts when customer cloud is active or platform builds are active. A claimed plane whose target is not active is failed with a readable reason.
 - A deployment on an exclusive plane gets the default `BackupSchedule` and the archive section of the payload, as on a shared plane.
 - When a plane built for one deployment ends `failed` (`queue.fail` or `fail_silent`), the worker closes that deployment's open subscription at that instant through `SubscriptionLifecycle::close_open`. The time between creation and the failure stays billed, prorated.
@@ -211,9 +212,9 @@ Status:
 | --- | --- |
 | W1 offer-model | integrated 2026-12-11 |
 | W3 cluster-queue | integrated 2026-12-11 |
-| W2 offer-flags | pending |
-| W4 scaleway-platform | pending |
-| W5 launch-build | pending |
+| W2 offer-flags | integrated 2026-12-12 |
+| W4 scaleway-platform | integrated 2026-12-12 |
+| W5 launch-build | integrated 2026-12-12 |
 | W6 starter-placement | pending |
 
 Orchestrator-owned files: `autharie-domain/src/lib.rs`, `billing/mod.rs` (error enums), `autharie-api/src/errors.rs`, `features/mod.rs`, `dataplane/blueprint.rs`, `autharie-core/migrations/`.
@@ -323,3 +324,4 @@ REQUIRE_DATABASE_URL=1 make test-integration
 
 Amended: 2026-12-11 a failed build closes the deployment's subscription (acceptance 26 and 27).
 Amended: 2026-12-11 Starter ingress stays the chart's load balancer, decided rather than open.
+Amended: 2026-12-12 decommissioning a healthy built shared plane is out of scope; only a failed one is torn down.

@@ -180,6 +180,11 @@ pub enum CoreError {
     #[error("'{value}' is not a cluster blueprint")]
     InvalidClusterBlueprint { value: String },
 
+    #[error(
+        "the {blueprint} blueprint builds a cluster for one deployment: it cannot be asked for as a shared data plane"
+    )]
+    BlueprintNotShared { blueprint: String },
+
     #[error("the {offer} offer is opened by the {feature} feature flag, not by an override")]
     OfferOpenedByFlag { offer: String, feature: String },
 

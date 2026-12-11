@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use autharie_core::{
     AutharieConfig, AutharieService, CloudProviders, PooledCredentialStore,
-    cloud_credentials::ClusterResizers, create_service,
+    cloud_credentials::ClusterResizers, create_service, dataplane::value_objects::PlatformBuilds,
 };
 use autharie_s3::S3ObjectStore;
 use autharie_transit::TransitKeyProvider;
@@ -114,6 +114,14 @@ pub fn customer_cluster_resizers(
     }
 }
 
+fn platform_builds(args: &Args) -> PlatformBuilds {
+    if args.platform_clusters_active() {
+        PlatformBuilds::Available
+    } else {
+        PlatformBuilds::Unavailable
+    }
+}
+
 fn platform_labels(args: &Args) -> Vec<String> {
     let Some(zone) = args.ovh.domain() else {
         return Vec::new();
@@ -166,6 +174,7 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
     let service = service
         .with_cloud_providers(cloud)
         .with_cluster_resizers(resizers)
+        .with_platform_builds(platform_builds(&args))
         .with_announcement_images(announcement_images(&args));
 
     // Best-effort, like every other optional integration here: a cluster
@@ -345,6 +354,14 @@ mod tests {
         args.quickwit.url = "http://quickwit.observability:7280".to_string();
 
         assert_eq!(platform_labels(&args), ["id", "control"]);
+    }
+
+    #[test]
+    fn platform_builds_follow_the_platform_account_being_configured() {
+        assert_eq!(
+            platform_builds(&Args::default()),
+            PlatformBuilds::Unavailable
+        );
     }
 
     #[test]

@@ -194,13 +194,24 @@ impl<'tx> PostgresClusterClaims<'tx> {
             SELECT dp.id AS "id!"
             FROM data_planes dp
             LEFT JOIN deployments d ON d.id = dp.deployment_id
-            WHERE dp.mode IN ('customer', 'exclusive')
-              AND (dp.provisioning_claimed_until IS NULL
+            WHERE (dp.provisioning_claimed_until IS NULL
                    OR dp.provisioning_claimed_until < now())
               AND (
-                    ((d.id IS NULL OR d.deleted_at IS NOT NULL)
-                     AND dp.status NOT IN ('disabled', 'failed'))
-                 OR ((d.id IS NULL OR d.deleted_at IS NOT NULL OR dp.status = 'failed')
+                    (dp.mode IN ('customer', 'exclusive')
+                     AND (
+                            ((d.id IS NULL OR d.deleted_at IS NOT NULL)
+                             AND dp.status NOT IN ('disabled', 'failed'))
+                         OR ((d.id IS NULL OR d.deleted_at IS NOT NULL OR dp.status = 'failed')
+                             AND EXISTS (
+                                 SELECT 1
+                                 FROM cluster_inventory ci
+                                 WHERE ci.data_plane_id = dp.id
+                                   AND ci.released_at IS NULL
+                             ))
+                     ))
+                 OR (dp.mode = 'shared'
+                     AND dp.blueprint IS NOT NULL
+                     AND dp.status = 'failed'
                      AND EXISTS (
                          SELECT 1
                          FROM cluster_inventory ci

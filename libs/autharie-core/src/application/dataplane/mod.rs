@@ -12,7 +12,8 @@ use autharie_domain::{
         ports::DataPlaneService,
         service::DataPlaneServiceImpl,
         value_objects::{
-            CreateDataplaneCommand, DataPlaneId, ListDataPlaneDeploymentsCommand, ServiceIntent,
+            BuildDataplaneCommand, CreateDataplaneCommand, DataPlaneId,
+            ListDataPlaneDeploymentsCommand, ServiceIntent,
         },
     },
     deployments::Deployment,
@@ -50,6 +51,25 @@ impl DataPlaneService for AutharieService {
             fleet_audit_repository,
         )
         .create_dataplane(identity, command)
+        .await
+    }
+
+    #[transactional(data_plane, deployment, fleet_audit)]
+    async fn build_dataplane(
+        &self,
+        identity: Identity,
+        command: BuildDataplaneCommand,
+    ) -> Result<DataPlane, CoreError> {
+        DataPlaneServiceImpl::new(
+            data_plane_repository,
+            deployment_repository,
+            self.heartbeat_window(),
+            PlatformRightsPolicy::new(),
+            self.herald_identities(),
+            fleet_audit_repository,
+        )
+        .with_platform_builds(self.platform_builds())
+        .build_dataplane(identity, command)
         .await
     }
 

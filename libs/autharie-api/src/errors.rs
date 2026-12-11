@@ -397,9 +397,11 @@ impl From<CoreError> for ApiError {
             CoreError::ClusterResizeNotRecorded { .. } => ApiError::InternalServerError {
                 reason: value.to_string(),
             },
-            CoreError::DeploymentNameReserved { .. } => ApiError::Unprocessable {
-                reason: value.to_string(),
-            },
+            CoreError::DeploymentNameReserved { .. } | CoreError::BlueprintNotShared { .. } => {
+                ApiError::Unprocessable {
+                    reason: value.to_string(),
+                }
+            }
             CoreError::DeploymentNameTaken
             | CoreError::OrganisationLimitReached { .. } => ApiError::Conflict {
                 reason: value.to_string(),

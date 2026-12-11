@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 
 use autharie_domain::backups::StoreEncryption;
-use autharie_domain::dataplane::value_objects::PlacementWindows;
+use autharie_domain::dataplane::value_objects::{PlacementWindows, PlatformBuilds};
 use autharie_domain::{ArchiveConfig, DataPlaneConfig};
 
 use std::sync::Arc;
@@ -103,6 +103,8 @@ pub struct AutharieService {
 
     resizers: ClusterResizers,
 
+    platform_builds: PlatformBuilds,
+
     credential_keys: Option<Arc<TransitKeyProvider>>,
 
     platform_labels: Vec<String>,
@@ -153,6 +155,7 @@ impl AutharieService {
             domain: None,
             cloud: CloudProviders::default(),
             resizers: ClusterResizers::default(),
+            platform_builds: PlatformBuilds::Unavailable,
             credential_keys: None,
             platform_labels: Vec::new(),
             announcement_images: AnnouncementImages::default(),
@@ -211,6 +214,15 @@ impl AutharieService {
     pub fn with_cluster_resizers(mut self, resizers: ClusterResizers) -> Self {
         self.resizers = resizers;
         self
+    }
+
+    pub fn with_platform_builds(mut self, platform_builds: PlatformBuilds) -> Self {
+        self.platform_builds = platform_builds;
+        self
+    }
+
+    pub(crate) fn platform_builds(&self) -> PlatformBuilds {
+        self.platform_builds
     }
 
     pub(crate) fn cluster_resizers(&self) -> &ClusterResizers {

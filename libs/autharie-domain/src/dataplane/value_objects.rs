@@ -7,7 +7,9 @@ use uuid::Uuid;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::{
-    CoreError, dataplane::credential::CloudCredentialId, deployments::DeploymentId,
+    CoreError,
+    dataplane::{blueprint::ClusterBlueprint, credential::CloudCredentialId},
+    deployments::DeploymentId,
     organisation::OrganisationId,
 };
 
@@ -272,6 +274,18 @@ impl Capacity {
     pub fn admits(&self, used_count: u32) -> bool {
         self.max_deployments.is_none_or(|max| used_count < max)
     }
+}
+
+pub struct BuildDataplaneCommand {
+    pub blueprint: ClusterBlueprint,
+    pub region: Region,
+    pub max_deployments: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlatformBuilds {
+    Available,
+    Unavailable,
 }
 
 pub struct CreateDataplaneCommand {

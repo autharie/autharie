@@ -87,6 +87,8 @@ pub enum FleetAuditAction {
     /// A cluster joined the fleet.
     #[serde(rename = "dataplane.registered")]
     DataPlaneRegistered,
+    #[serde(rename = "dataplane.build_requested")]
+    DataPlaneBuildRequested,
     /// No new work placed here; what runs stays.
     #[serde(rename = "dataplane.drained")]
     DataPlaneDrained,
@@ -136,8 +138,9 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::DataPlaneRegistered,
+        Self::DataPlaneBuildRequested,
         Self::DataPlaneDrained,
         Self::DataPlaneDisabled,
         Self::DataPlaneReturnedToService,
@@ -161,6 +164,7 @@ impl fmt::Display for FleetAuditAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Self::DataPlaneRegistered => "dataplane.registered",
+            Self::DataPlaneBuildRequested => "dataplane.build_requested",
             Self::DataPlaneDrained => "dataplane.drained",
             Self::DataPlaneDisabled => "dataplane.disabled",
             Self::DataPlaneReturnedToService => "dataplane.returned_to_service",
@@ -189,6 +193,7 @@ impl FromStr for FleetAuditAction {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "dataplane.registered" => Ok(Self::DataPlaneRegistered),
+            "dataplane.build_requested" => Ok(Self::DataPlaneBuildRequested),
             "dataplane.drained" => Ok(Self::DataPlaneDrained),
             "dataplane.disabled" => Ok(Self::DataPlaneDisabled),
             "dataplane.returned_to_service" => Ok(Self::DataPlaneReturnedToService),
@@ -294,6 +299,14 @@ mod tests {
                 action
             );
         }
+    }
+
+    #[test]
+    fn a_requested_build_is_stored_as_dataplane_build_requested() {
+        assert_eq!(
+            FleetAuditAction::DataPlaneBuildRequested.to_string(),
+            "dataplane.build_requested"
+        );
     }
 
     /// The column and the wire say the same thing. They are written by two

@@ -617,6 +617,43 @@ async fn a_plane_being_provisioned_is_not_torn_down_and_a_disabled_one_is_left_a
     wipe(&pool).await;
 }
 
+#[tokio::test]
+async fn a_failed_built_shared_plane_with_unreleased_inventory_is_torn_down() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let failed_holding = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let failed_released = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let active = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let disabled = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let registered_failed = seed_shared_plane(&pool, None).await;
+    record(&pool, failed_holding, "failed-built").await;
+    record(&pool, active, "active-built").await;
+    record(&pool, registered_failed, "registered-failed").await;
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let claims = PostgresClusterClaims::new(&tx);
+        claims.fail_provisioning(&failed_holding, "quota").await?;
+        claims.fail_provisioning(&failed_released, "quota").await?;
+        claims
+            .fail_provisioning(&registered_failed, "quota")
+            .await?;
+        claims.disable(&disabled).await?;
+        Ok(())
+    })
+    .await
+    .expect("the setup ran");
+    sqlx::query("UPDATE data_planes SET status = 'active' WHERE id = $1")
+        .bind(active.0)
+        .execute(&pool)
+        .await
+        .expect("the plane was activated");
+
+    let listed: HashSet<_> = candidates(&pool).await.into_iter().collect();
+
+    assert_eq!(listed, HashSet::from([failed_holding]));
+    wipe(&pool).await;
+}
+
 async fn awaiting(pool: &PgPool) -> Vec<DataPlaneId> {
     let listed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
         PostgresClusterClaims::new(&tx)

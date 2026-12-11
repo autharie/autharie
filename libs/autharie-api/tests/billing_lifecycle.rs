@@ -9,6 +9,7 @@ use autharie_api::{
             delete_deployment::delete_deployment_handler, get_deployment::get_deployment_handler,
             iam_settings::set_iam_settings_handler, subscription::put_subscription_handler,
         },
+        platform::build_dataplane::build_dataplane_handler,
     },
     state::AppState,
 };
@@ -17,7 +18,9 @@ use autharie_core::{
     AutharieService,
     dataplane::{
         ports::DataPlaneService,
-        value_objects::{Capacity, CreateDataplaneCommand, DataPlaneAllocation, Region},
+        value_objects::{
+            Capacity, CreateDataplaneCommand, DataPlaneAllocation, PlatformBuilds, Region,
+        },
     },
 };
 use axum::{
@@ -211,6 +214,103 @@ impl Installation {
                 dataplane_releases: None,
                 dump_store: None,
             })
+    }
+
+    fn build_app(&self, who: Identity, builds: PlatformBuilds) -> Router {
+        Router::new()
+            .typed_post(build_dataplane_handler)
+            .layer(Extension(who))
+            .with_state(AppState {
+                args: Arc::new(Args::default()),
+                service: self.service().with_platform_builds(builds),
+                certificate_source: None,
+                quickwit_search: None,
+                quickwit_traces: None,
+                billing: None,
+                support: None,
+                dataplane_releases: None,
+                dump_store: None,
+            })
+    }
+
+    async fn ask_to_build(
+        &self,
+        who: Identity,
+        builds: PlatformBuilds,
+        blueprint: &str,
+        max_deployments: u32,
+    ) -> (StatusCode, Value) {
+        call(
+            &self.build_app(who, builds),
+            Method::POST,
+            "/platform/dataplanes",
+            Some(json!({
+                "blueprint": blueprint,
+                "region": self.region,
+                "max_deployments": max_deployments,
+            })),
+        )
+        .await
+    }
+
+    async fn planes_in_region(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM data_planes WHERE region = $1")
+            .bind(&self.region)
+            .fetch_one(&self.pool)
+            .await
+            .expect("the planes")
+    }
+
+    async fn build_requests_for(&self, plane: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM fleet_audit_log \
+             WHERE target_dataplane_id = $1 AND action = 'dataplane.build_requested'",
+        )
+        .bind(plane)
+        .fetch_one(&self.pool)
+        .await
+        .expect("the trail")
+    }
+
+    async fn built_plane(&self, max_deployments: u32) -> Uuid {
+        let (status, accepted) = self
+            .ask_to_build(
+                operator(self.operator),
+                PlatformBuilds::Available,
+                "launch",
+                max_deployments,
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+        let plane: Uuid = accepted["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+
+        sqlx::query(
+            "UPDATE data_planes SET status = 'active', last_seen_at = now(), \
+             herald_client_id = $2, herald_subject = $3, gateway_address = $4, \
+             capacity_cpu_millis = 64000, capacity_memory_mib = 131072, \
+             capacity_storage_gib = 2000 WHERE id = $1",
+        )
+        .bind(plane)
+        .bind(format!("herald-{plane}"))
+        .bind(Uuid::new_v4().to_string())
+        .bind(GATEWAY)
+        .execute(&self.pool)
+        .await
+        .expect("a built plane that reports");
+
+        plane
+    }
+
+    async fn plane_of(&self, deployment: Uuid) -> Uuid {
+        sqlx::query_scalar("SELECT dataplane_id FROM deployments WHERE id = $1")
+            .bind(deployment)
+            .fetch_one(&self.pool)
+            .await
+            .expect("the deployment")
     }
 
     fn deployments(&self, organisation: Uuid) -> String {
@@ -458,6 +558,8 @@ impl Installation {
             }
         }
         for statement in [
+            "DELETE FROM fleet_audit_log WHERE target_dataplane_id IN \
+             (SELECT id FROM data_planes WHERE region LIKE $1 || '%')",
             "DELETE FROM actions WHERE dataplane_id IN \
              (SELECT id FROM data_planes WHERE region LIKE $1 || '%')",
             "DELETE FROM data_planes WHERE region LIKE $1 || '%'",
@@ -1361,6 +1463,162 @@ async fn turning_a_flag_off_leaves_the_deployments_already_on_it_untouched() {
             installation.subscriptions_of(deployment).await,
             subscriptions
         );
+    })
+    .await;
+}
+
+/// @spec-offers-10
+#[tokio::test]
+async fn an_operator_asking_for_a_launch_plane_gets_one_to_build_and_the_trail_says_so() {
+    scenario(async |installation| {
+        let (status, accepted) = installation
+            .ask_to_build(
+                operator(installation.operator),
+                PlatformBuilds::Available,
+                "launch",
+                50,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+        assert_eq!(accepted["data"]["blueprint"], "launch", "{accepted}");
+        assert_eq!(accepted["data"]["status"], "provisioning", "{accepted}");
+        let plane: Uuid = accepted["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+        let (mode, herald): (String, Option<String>) =
+            sqlx::query_as("SELECT mode, herald_client_id FROM data_planes WHERE id = $1")
+                .bind(plane)
+                .fetch_one(&installation.pool)
+                .await
+                .expect("the row");
+        assert_eq!(mode, "shared");
+        assert_eq!(
+            herald, None,
+            "the worker mints the identity, not the request"
+        );
+        assert_eq!(installation.build_requests_for(plane).await, 1);
+    })
+    .await;
+}
+
+/// @spec-offers-10
+#[tokio::test]
+async fn somebody_who_does_not_operate_the_fleet_cannot_ask_for_a_plane_to_build() {
+    scenario(async |installation| {
+        let (status, refused) = installation
+            .ask_to_build(
+                user(installation.owner),
+                PlatformBuilds::Available,
+                "launch",
+                50,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(installation.planes_in_region().await, 0);
+    })
+    .await;
+}
+
+/// @spec-offers-11
+#[tokio::test]
+async fn without_platform_clusters_a_build_is_refused_and_no_row_exists() {
+    scenario(async |installation| {
+        let (status, refused) = installation
+            .ask_to_build(
+                operator(installation.operator),
+                PlatformBuilds::Unavailable,
+                "launch",
+                50,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(installation.planes_in_region().await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_blueprint_that_is_not_shared_or_not_known_builds_nothing() {
+    scenario(async |installation| {
+        let (status, refused) = installation
+            .ask_to_build(
+                operator(installation.operator),
+                PlatformBuilds::Available,
+                "starter",
+                50,
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+
+        let (status, refused) = installation
+            .ask_to_build(
+                operator(installation.operator),
+                PlatformBuilds::Available,
+                "business",
+                50,
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+        assert_eq!(installation.planes_in_region().await, 0);
+    })
+    .await;
+}
+
+/// @spec-offers-15
+#[tokio::test]
+async fn a_launch_deployment_lands_on_the_built_plane() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(50).await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        installation.flag(organisation, "offer_launch", true).await;
+
+        let (status, created) = installation.ask_for(organisation, "launch", &launch).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let deployment: Uuid = created["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+        assert_eq!(installation.plane_of(deployment).await, plane);
+        assert_eq!(installation.planes_in_region().await, 1);
+    })
+    .await;
+}
+
+/// @spec-offers-16
+#[tokio::test]
+async fn a_built_plane_at_its_deployment_bound_refuses_the_next_launch_deployment() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(1).await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        installation.flag(organisation, "offer_launch", true).await;
+
+        let (status, first) = installation.ask_for(organisation, "launch", &launch).await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let before = installation.rows_of(organisation).await;
+
+        let (status, refused) = installation.ask_for(organisation, "launch", &launch).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(installation.rows_of(organisation).await, before);
+        let hosted: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM deployments WHERE dataplane_id = $1")
+                .bind(plane)
+                .fetch_one(&installation.pool)
+                .await
+                .expect("the count");
+        assert_eq!(hosted, 1);
     })
     .await;
 }
