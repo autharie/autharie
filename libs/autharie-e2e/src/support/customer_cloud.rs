@@ -2,10 +2,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
@@ -41,7 +38,7 @@ use autharie_domain::{
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         inventory::{ClusterInventory, ProvisionedResource},
         ports::{DataPlaneRepository, HeraldBindingStore, HeraldIdentityProvisioner, Removal},
-        provisioner::{ClusterProvisioner, ProvisionRequest, ProvisionTarget, ProvisionedCluster},
+        provisioner::ProvisionTarget,
         value_objects::{
             DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus, DeploymentResources,
             PlacementRequest, PlaneLoad, Region,
@@ -879,36 +876,6 @@ impl HelmRunner for Runner {
             code: Some(0),
             last_line: String::new(),
         })
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct NeverProvisions {
-    calls: Arc<AtomicUsize>,
-}
-
-impl NeverProvisions {
-    pub fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl ClusterProvisioner for NeverProvisions {
-    async fn provision(&self, _: ProvisionRequest) -> Result<ProvisionedCluster, CoreError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err(CoreError::InternalError(
-            "the create request must not provision".to_string(),
-        ))
-    }
-
-    async fn deprovision(&self, _: &DataPlaneId) -> Result<(), CoreError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-
-    async fn resize(&self, _: &DataPlaneId, _: &ClusterProfile) -> Result<(), CoreError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
     }
 }
 

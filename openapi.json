@@ -24181,6 +24181,12 @@
           "data": {
             "$ref": "#/components/schemas/DeploymentView"
           },
+          "egress_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "provisioning": {
             "oneOf": [
               {

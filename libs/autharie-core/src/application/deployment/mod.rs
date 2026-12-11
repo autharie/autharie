@@ -29,7 +29,7 @@ use crate::{
         distribution::Distribution,
         ports::{DeploymentPolicy, DeploymentRepository, DeploymentService},
         power::{DeploymentPower, DeploymentPowerService, START, STOP},
-        provisioning::Provisioning,
+        provisioning::BuiltPlane,
         service::DeploymentServiceImpl,
     },
     features::{Feature, service::require_enabled},
@@ -566,7 +566,7 @@ impl DeploymentService for AutharieService {
         identity: Identity,
         organisation_id: OrganisationId,
         deployment_id: DeploymentId,
-    ) -> Result<Option<Provisioning>, CoreError> {
+    ) -> Result<Option<BuiltPlane>, CoreError> {
         DeploymentServiceImpl::new(
             deployment_repository,
             user_repository,

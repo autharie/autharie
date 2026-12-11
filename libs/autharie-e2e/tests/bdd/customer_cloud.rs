@@ -37,9 +37,9 @@ use autharie_domain::{
 };
 use autharie_e2e::support::{
     customer_cloud::{
-        AllowAll, Audit, Grants, Identities, Keys, MEDIUM, MUTUALIZED, NeverProvisions,
-        NoOfferOverrides, NoQuotaOverrides, Platform, REGION, Runner, SMALL, Users, capture,
-        credential_json, member, providers, provisioner, worker,
+        AllowAll, Audit, Grants, Identities, Keys, MEDIUM, MUTUALIZED, NoOfferOverrides,
+        NoQuotaOverrides, Platform, REGION, Runner, SMALL, Users, capture, credential_json, member,
+        providers, provisioner, worker,
     },
     iam::OneOrganisation,
     platform::caller,
@@ -88,7 +88,6 @@ pub struct CustomerCloudWorld {
     keys: Keys,
     identities: Identities,
     runner: Runner,
-    spy: NeverProvisions,
     server: Server,
     organisation: OrganisationId,
     verdict: FixedVerdict,
@@ -124,7 +123,6 @@ impl CustomerCloudWorld {
             keys: Keys::default(),
             identities: Identities::default(),
             runner: Runner::default(),
-            spy: NeverProvisions::default(),
             server: Server::default(),
             organisation: OrganisationId(Uuid::new_v4()),
             verdict: FixedVerdict::Accept,
@@ -311,14 +309,13 @@ impl CustomerCloudWorld {
             .await
             .expect("the provisioning view")
             .expect("a customer cloud deployment");
-        serde_json::to_value(view).expect("json")
+        serde_json::to_value(view.provisioning).expect("json")
     }
 
     fn nothing_created(&self) {
         assert!(self.platform.deployments().is_empty());
         assert!(self.platform.planes().is_empty());
         assert!(self.platform.inventory().is_empty());
-        assert_eq!(self.spy.calls(), 0);
     }
 }
 
@@ -957,9 +954,8 @@ fn pending_and_provisioning(world: &mut CustomerCloudWorld, status: String) {
     assert!(plane.last_seen_at.is_none());
 }
 
-#[then("the create request did not provision anything")]
-fn the_create_did_not_provision(world: &mut CustomerCloudWorld) {
-    assert_eq!(world.spy.calls(), 0);
+#[then("the create request built no cluster")]
+fn the_create_built_no_cluster(world: &mut CustomerCloudWorld) {
     assert!(world.platform.inventory().is_empty());
     assert!(world.runner.calls().is_empty());
     assert!(world.identities.minted().is_empty());

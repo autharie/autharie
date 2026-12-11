@@ -15,7 +15,17 @@ use autharie_api::{
 };
 use autharie_auth::{Identity, User};
 use autharie_core::{
-    AutharieService,
+    ArchiveConfig, DataPlaneConfig, deployments::DeploymentId, offers::Offer,
+    organisation::OrganisationId,
+};
+use autharie_core::{
+    AutharieService, PostgresClusterQueue,
+    backups::{BucketName, StoreEncryption},
+    billing::{
+        BillingPeriod, Money, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
+        TierCode, rate,
+    },
+    clusters::ClusterQueue,
     dataplane::{
         ports::DataPlaneService,
         value_objects::{
@@ -100,6 +110,8 @@ type SubscriptionRow = (
     DateTime<Utc>,
     Option<DateTime<Utc>>,
 );
+
+type PlaneRow = (String, Option<String>, String, Option<Uuid>, Option<Uuid>);
 
 struct Installation {
     pool: PgPool,
@@ -191,7 +203,27 @@ impl Installation {
         .expect("a data plane that reports");
     }
 
+    fn archiving_service(&self) -> AutharieService {
+        AutharieService::with_config(
+            self.pool.clone(),
+            DataPlaneConfig {
+                heartbeat_window: chrono::Duration::seconds(90),
+                provisioning_timeout: chrono::Duration::minutes(10),
+                deleted_retention: chrono::Duration::days(30),
+            },
+            ArchiveConfig {
+                bucket: Some(BucketName::new("starter-archive-test").expect("a bucket")),
+                encryption: StoreEncryption::Managed,
+            },
+        )
+        .with_domain(Some(DOMAIN.to_string()))
+    }
+
     fn app(&self) -> Router {
+        self.app_over(self.service())
+    }
+
+    fn app_over(&self, service: AutharieService) -> Router {
         let mut args = Args::default();
         args.dataplane.default_region = self.region.clone();
 
@@ -205,7 +237,7 @@ impl Installation {
             .layer(Extension(user(self.owner)))
             .with_state(AppState {
                 args: Arc::new(args),
-                service: self.service(),
+                service,
                 certificate_source: None,
                 quickwit_search: None,
                 quickwit_traces: None,
@@ -538,9 +570,181 @@ impl Installation {
         .expect("the actions")
     }
 
+    async fn account_with(&self, organisation: Uuid, payment_method: &str) {
+        sqlx::query(
+            "INSERT INTO billing_accounts \
+             (organisation_id, name, email, address_line1, postal_code, city, country, \
+              payment_method) \
+             VALUES ($1, 'Billing', 'billing@acme.test', '1 rue de la Paix', '75002', \
+                     'Paris', 'FR', $2)",
+        )
+        .bind(organisation)
+        .bind(payment_method)
+        .execute(&self.pool)
+        .await
+        .expect("a billing account");
+    }
+
+    async fn starter_ready(&self, organisation: Uuid) -> String {
+        self.account(organisation).await;
+        self.flag(organisation, "offer_starter", true).await;
+        let tier = self.flag_tier("starter", 4_900).await;
+        sqlx::query("UPDATE billing_tiers SET limits = '{\"deployments\": 5}' WHERE code = $1")
+            .bind(&tier)
+            .execute(&self.pool)
+            .await
+            .expect("a tier that allows several deployments");
+
+        tier
+    }
+
+    async fn ask_for_with(
+        &self,
+        app: &Router,
+        organisation: Uuid,
+        offer: &str,
+        tier: &str,
+    ) -> (StatusCode, Value) {
+        let mut command = self.command("flagged", offer);
+        command["tier"] = json!(tier);
+
+        call(
+            app,
+            Method::POST,
+            &self.deployments(organisation),
+            Some(command),
+        )
+        .await
+    }
+
+    async fn starter_deployment(&self, organisation: Uuid, tier: &str) -> Uuid {
+        let (status, created) = self.ask_for(organisation, "starter", tier).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+
+        created["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid")
+    }
+
+    async fn exclusive_planes_of(&self, organisation: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM data_planes WHERE organisation_id = $1 AND mode = 'exclusive'",
+        )
+        .bind(organisation)
+        .fetch_one(&self.pool)
+        .await
+        .expect("the planes")
+    }
+
+    async fn read(&self, organisation: Uuid, deployment: Uuid) -> Value {
+        let (status, read) = call(
+            &self.app(),
+            Method::GET,
+            &self.deployment(organisation, deployment),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+
+        read
+    }
+
+    fn queue(&self) -> PostgresClusterQueue {
+        PostgresClusterQueue::new(self.pool.clone())
+    }
+
+    async fn creations_of(&self, deployment: Uuid) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT payload FROM actions \
+             WHERE deployment_id = $1 AND action_type = 'deployment.create' \
+             ORDER BY created_at",
+        )
+        .bind(deployment)
+        .fetch_all(&self.pool)
+        .await
+        .expect("the actions")
+    }
+
+    async fn schedules_of(&self, deployment: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM backup_schedules WHERE deployment_id = $1")
+            .bind(deployment)
+            .fetch_one(&self.pool)
+            .await
+            .expect("the schedules")
+    }
+
+    async fn age_subscription(&self, deployment: Uuid, seconds: f64) {
+        sqlx::query(
+            "UPDATE billing_subscriptions \
+             SET starts_at = now() - make_interval(secs => $2) WHERE deployment_id = $1",
+        )
+        .bind(deployment)
+        .bind(seconds)
+        .execute(&self.pool)
+        .await
+        .expect("an older subscription");
+    }
+
+    async fn go_silent(&self, plane: Uuid) {
+        sqlx::query(
+            "UPDATE data_planes SET herald_client_id = $2, herald_subject = $3, \
+             provisioning_claimed_until = NULL, last_seen_at = NULL, \
+             updated_at = now() - interval '2 hours' WHERE id = $1",
+        )
+        .bind(plane)
+        .bind(format!("herald-{plane}"))
+        .bind(Uuid::new_v4().to_string())
+        .execute(&self.pool)
+        .await
+        .expect("a plane that never called in");
+    }
+
+    async fn make_customer_cloud(&self, plane: Uuid, organisation: Uuid) {
+        let credential = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cloud_credential_secrets \
+             (id, organisation_id, provider, ciphertext, nonce, wrapped_dek, key_provider, \
+              key_name, key_version) \
+             VALUES ($1, $2, 'scaleway', '\\x01020304', '\\x000000000000000000000000', \
+                     'vault:v1:opaque', 'platform', 'cloud-credentials', 1)",
+        )
+        .bind(credential)
+        .bind(organisation)
+        .execute(&self.pool)
+        .await
+        .expect("a sealed credential");
+        sqlx::query(
+            "INSERT INTO cloud_credentials \
+             (id, organisation_id, provider, label, scope_checked_at) \
+             VALUES ($1, $2, 'scaleway', 'test', now())",
+        )
+        .bind(credential)
+        .bind(organisation)
+        .execute(&self.pool)
+        .await
+        .expect("a credential");
+        sqlx::query(
+            "UPDATE data_planes SET mode = 'customer', blueprint = NULL, credential_id = $2 \
+             WHERE id = $1",
+        )
+        .bind(plane)
+        .bind(credential)
+        .execute(&self.pool)
+        .await
+        .expect("a customer cloud plane");
+    }
+
     async fn forget(&self) {
+        sqlx::query("DELETE FROM data_planes WHERE region = $1 AND mode = 'customer'")
+            .bind(&self.region)
+            .execute(&self.pool)
+            .await
+            .expect("cleanup");
         for organisation in [self.free_organisation, self.paid_organisation] {
             for statement in [
+                "DELETE FROM cloud_credential_secrets WHERE organisation_id = $1",
                 "DELETE FROM billing_subscriptions WHERE organisation_id = $1",
                 "DELETE FROM actions WHERE deployment_id IN \
                  (SELECT id FROM deployments WHERE organisation_id = $1)",
@@ -1619,6 +1823,330 @@ async fn a_built_plane_at_its_deployment_bound_refuses_the_next_launch_deploymen
                 .await
                 .expect("the count");
         assert_eq!(hosted, 1);
+    })
+    .await;
+}
+
+/// @spec-offers-17
+#[tokio::test]
+async fn a_starter_deployment_gets_an_exclusive_plane_to_build_and_shows_where_it_is() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+
+        let (status, created) = installation.ask_for(organisation, "starter", &tier).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["data"]["status"], "pending", "{created}");
+        let deployment: Uuid = created["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+        let planes: Vec<PlaneRow> = sqlx::query_as(
+            "SELECT mode, blueprint, status, organisation_id, deployment_id \
+                 FROM data_planes WHERE region = $1",
+        )
+        .bind(&installation.region)
+        .fetch_all(&installation.pool)
+        .await
+        .expect("the planes");
+        assert_eq!(
+            planes,
+            vec![(
+                "exclusive".to_string(),
+                Some("starter".to_string()),
+                "provisioning".to_string(),
+                Some(organisation),
+                Some(deployment),
+            )]
+        );
+        let plane: Uuid = sqlx::query_scalar("SELECT id FROM data_planes WHERE region = $1")
+            .bind(&installation.region)
+            .fetch_one(&installation.pool)
+            .await
+            .expect("the plane");
+        assert_eq!(installation.plane_of(deployment).await, plane);
+
+        let read = installation.read(organisation, deployment).await;
+        assert_eq!(read["provisioning"]["status"], "provisioning", "{read}");
+        assert_eq!(
+            read["provisioning"]["step"], "creating_infrastructure",
+            "{read}"
+        );
+        assert!(read.get("egress_address").is_none(), "{read}");
+    })
+    .await;
+}
+
+/// @spec-offers-18
+#[tokio::test]
+async fn a_second_starter_deployment_of_the_organisation_gets_a_second_plane() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+
+        let first = installation.starter_deployment(organisation, &tier).await;
+        let second = installation.starter_deployment(organisation, &tier).await;
+
+        assert_eq!(installation.exclusive_planes_of(organisation).await, 2);
+        assert_ne!(
+            installation.plane_of(first).await,
+            installation.plane_of(second).await
+        );
+    })
+    .await;
+}
+
+/// @spec-offers-21
+#[tokio::test]
+async fn a_starter_deployment_is_announced_with_its_topology_backups_and_egress_address() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+
+        let (status, created) = installation
+            .ask_for_with(
+                &installation.app_over(installation.archiving_service()),
+                organisation,
+                "starter",
+                &tier,
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let deployment: Uuid = created["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+
+        let creations = installation.creations_of(deployment).await;
+        assert_eq!(creations.len(), 1, "{creations:?}");
+        let payload = &creations[0];
+        assert_eq!(payload["replicas"], json!(2), "{payload}");
+        assert_eq!(payload["database_instances"], json!(2), "{payload}");
+        assert_eq!(payload["storage_gib"], json!(10), "{payload}");
+        assert!(
+            payload["archive"]["destination_path"].is_string(),
+            "{payload}"
+        );
+        assert_eq!(installation.schedules_of(deployment).await, 1);
+
+        sqlx::query("UPDATE data_planes SET egress_address = '51.159.10.20' WHERE region = $1")
+            .bind(&installation.region)
+            .execute(&installation.pool)
+            .await
+            .expect("an egress address");
+        let read = installation.read(organisation, deployment).await;
+        assert_eq!(read["egress_address"], "51.159.10.20", "{read}");
+    })
+    .await;
+}
+
+/// @spec-offers-22
+#[tokio::test]
+async fn a_failed_build_shows_failed_with_its_reason_on_the_deployment() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let deployment = installation.starter_deployment(organisation, &tier).await;
+        let plane = installation.plane_of(deployment).await;
+
+        let failed = installation
+            .queue()
+            .fail(
+                &autharie_core::dataplane::value_objects::DataPlaneId(plane),
+                "the node pool was refused",
+            )
+            .await
+            .expect("the plane was failed");
+        assert!(failed);
+
+        let read = installation.read(organisation, deployment).await;
+        assert_eq!(read["provisioning"]["status"], "failed", "{read}");
+        assert_eq!(
+            read["provisioning"]["failure_reason"], "the node pool was refused",
+            "{read}"
+        );
+    })
+    .await;
+}
+
+/// @spec-offers-24
+#[tokio::test]
+async fn a_starter_request_without_a_valid_payment_method_builds_no_plane() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        installation.account_with(organisation, "missing").await;
+        installation.flag(organisation, "offer_starter", true).await;
+        let tier = installation.flag_tier("starter", 4_900).await;
+
+        let (status, refused) = installation.ask_for(organisation, "starter", &tier).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert!(refused.to_string().contains("payment method"), "{refused}");
+        assert_eq!(installation.exclusive_planes_of(organisation).await, 0);
+        assert_eq!(installation.planes_in_region().await, 0);
+    })
+    .await;
+}
+
+/// @spec-offers-25
+#[tokio::test]
+async fn a_launch_deployment_cannot_move_to_the_starter_tier() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        installation.flag(organisation, "offer_launch", true).await;
+        installation.flag(organisation, "offer_starter", true).await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        let starter = installation.flag_tier("starter", 4_900).await;
+        let (status, created) = installation.ask_for(organisation, "launch", &launch).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let deployment: Uuid = created["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+        let before = installation.subscriptions_of(deployment).await;
+
+        let (status, refused) = installation
+            .change(organisation, deployment, &starter)
+            .await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert!(
+            refused.to_string().contains("not available yet"),
+            "{refused}"
+        );
+        assert_eq!(installation.subscriptions_of(deployment).await, before);
+        assert_eq!(installation.exclusive_planes_of(organisation).await, 0);
+    })
+    .await;
+}
+
+/// @spec-offers-26
+#[tokio::test]
+async fn a_failed_build_ends_the_subscription_at_the_failure_and_bills_the_time_before_it() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let deployment = installation.starter_deployment(organisation, &tier).await;
+        let plane = installation.plane_of(deployment).await;
+        installation.age_subscription(deployment, 3_600.0).await;
+
+        let failed = installation
+            .queue()
+            .fail(
+                &autharie_core::dataplane::value_objects::DataPlaneId(plane),
+                "the gateway quota is exhausted",
+            )
+            .await
+            .expect("the plane was failed");
+        assert!(failed);
+
+        let subscriptions = installation.subscriptions_of(deployment).await;
+        let [(_, tier_code, price, _, _, starts_at, Some(ends_at))] = subscriptions.as_slice()
+        else {
+            panic!("one closed subscription, got {subscriptions:?}");
+        };
+        let now = Utc::now();
+        assert!(
+            (now - *ends_at).num_seconds().abs() <= 10,
+            "ends at the failure: {ends_at} against {now}"
+        );
+        assert!(
+            ((*ends_at - *starts_at).num_seconds() - 3_600).abs() <= 10,
+            "{starts_at} to {ends_at}"
+        );
+
+        let subscription = Subscription::try_from(SubscriptionParts {
+            id: SubscriptionId(Uuid::new_v4()),
+            organisation_id: OrganisationId(organisation),
+            deployment_id: DeploymentId(deployment),
+            terms: SubscriptionTerms {
+                tier: TierCode::parse(tier_code).expect("a tier code"),
+                monthly_price: Money::from_minor(*price),
+                offer: Offer::Starter,
+                features: Default::default(),
+            },
+            starts_at: *starts_at,
+            ends_at: Some(*ends_at),
+        })
+        .expect("a subscription");
+        let period = BillingPeriod::containing(*ends_at);
+        let lines = rate(
+            period,
+            BillingPeriod::containing(*starts_at),
+            &[subscription],
+        );
+        let [line] = lines.as_slice() else {
+            panic!("one line, got {lines:?}");
+        };
+        assert_eq!(line.deployment_id, DeploymentId(deployment));
+        assert_eq!(
+            line.covered_seconds,
+            (*ends_at - (*starts_at).max(period.starts_at())).num_seconds()
+        );
+        assert!(line.covered_seconds > 0);
+    })
+    .await;
+}
+
+/// @spec-offers-27
+#[tokio::test]
+async fn a_starter_plane_failed_as_silent_ends_the_subscription_of_its_deployment() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let deployment = installation.starter_deployment(organisation, &tier).await;
+        let plane = installation.plane_of(deployment).await;
+        installation.go_silent(plane).await;
+
+        let failed = installation
+            .queue()
+            .fail_silent(Duration::from_secs(1_800))
+            .await
+            .expect("the sweep ran");
+
+        assert!(
+            failed.iter().any(|id| id.0 == plane),
+            "{failed:?} does not hold {plane}"
+        );
+        let subscriptions = installation.subscriptions_of(deployment).await;
+        let [(.., Some(ends_at))] = subscriptions.as_slice() else {
+            panic!("one closed subscription, got {subscriptions:?}");
+        };
+        assert!(
+            (Utc::now() - *ends_at).num_seconds().abs() <= 10,
+            "{ends_at}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_customer_cloud_plane_failed_as_silent_keeps_its_subscription_open() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let deployment = installation.starter_deployment(organisation, &tier).await;
+        let plane = installation.plane_of(deployment).await;
+        installation.make_customer_cloud(plane, organisation).await;
+        installation.go_silent(plane).await;
+
+        let failed = installation
+            .queue()
+            .fail_silent(Duration::from_secs(1_800))
+            .await
+            .expect("the sweep ran");
+
+        assert!(failed.iter().any(|id| id.0 == plane), "{failed:?}");
+        let subscriptions = installation.subscriptions_of(deployment).await;
+        let [(.., None)] = subscriptions.as_slice() else {
+            panic!("one open subscription, got {subscriptions:?}");
+        };
     })
     .await;
 }

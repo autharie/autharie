@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use autharie_domain::{
     CoreError,
+    billing::lifecycle::SubscriptionLifecycle,
     dataplane::{
         entities::DataPlane,
         ports::DataPlaneRepository,
@@ -12,6 +13,9 @@ use autharie_domain::{
 };
 use autharie_persistence::{SharedTx, with_tx};
 use autharie_postgres::{
+    billing::{
+        PostgresBillingAccountRepository, PostgresSubscriptionRepository, PostgresTierRepository,
+    },
     dataplane::{PostgresClusterClaims, PostgresDataPlaneRepository},
     deployments::PostgresDeploymentRepository,
 };
@@ -19,7 +23,11 @@ use chrono::Utc;
 use sqlx::PgPool;
 use tracing::error;
 
-use crate::clusters::{ClaimedCluster, ClusterQueue};
+use crate::{
+    clusters::{ClaimedCluster, ClusterQueue},
+    infrastructure::role::permissions_in,
+    policy::AuthariePolicy,
+};
 
 const MISSING_DEPLOYMENT: &str = "the deployment this cluster was for no longer exists";
 const NOT_CUSTOMER_CLOUD: &str =
@@ -36,6 +44,29 @@ impl PostgresClusterQueue {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+}
+
+async fn close_subscription_of_exclusive(
+    tx: &SharedTx<'_>,
+    id: &DataPlaneId,
+) -> Result<(), CoreError> {
+    let Some(data_plane) = PostgresDataPlaneRepository::new(tx).find_by_id(id).await? else {
+        return Ok(());
+    };
+    let DataPlaneAllocation::Exclusive { deployment_id, .. } = data_plane.allocation else {
+        return Ok(());
+    };
+
+    SubscriptionLifecycle::new(
+        PostgresTierRepository::new(tx),
+        PostgresSubscriptionRepository::new(tx),
+        PostgresBillingAccountRepository::new(tx),
+        AuthariePolicy::new(permissions_in(tx)),
+    )
+    .close_open(deployment_id, Utc::now())
+    .await?;
+
+    Ok(())
 }
 
 async fn resolve(
@@ -123,7 +154,9 @@ impl ClusterQueue for PostgresClusterQueue {
                     Ok(cluster) => claimed.push(cluster),
                     Err(reason) => {
                         error!(data_plane_id = %id, reason, "a claimed data plane cannot be provisioned");
-                        claims.fail_provisioning(&id, reason).await?;
+                        if claims.fail_provisioning(&id, reason).await? {
+                            close_subscription_of_exclusive(&tx, &id).await?;
+                        }
                     }
                 }
             }
@@ -143,9 +176,13 @@ impl ClusterQueue for PostgresClusterQueue {
 
     async fn fail(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            let failed = PostgresClusterClaims::new(&tx)
                 .fail_provisioning(id, reason)
-                .await
+                .await?;
+            if failed {
+                close_subscription_of_exclusive(&tx, id).await?;
+            }
+            Ok(failed)
         })
         .await
     }
@@ -156,9 +193,13 @@ impl ClusterQueue for PostgresClusterQueue {
             silent_for.as_secs() / 60
         );
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            let failed = PostgresClusterClaims::new(&tx)
                 .fail_silent(silent_for.as_secs_f64(), &reason)
-                .await
+                .await?;
+            for id in &failed {
+                close_subscription_of_exclusive(&tx, id).await?;
+            }
+            Ok(failed)
         })
         .await
     }

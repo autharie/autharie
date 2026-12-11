@@ -1,8 +1,13 @@
+use std::net::IpAddr;
+
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::{
-    dataplane::{entities::DataPlane, value_objects::DataPlaneStatus},
+    dataplane::{
+        entities::DataPlane,
+        value_objects::{DataPlaneAllocation, DataPlaneStatus},
+    },
     deployments::DeploymentStatus,
 };
 
@@ -34,6 +39,28 @@ pub struct Provisioning {
     pub step: Option<ProvisioningStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltPlane {
+    pub provisioning: Provisioning,
+    pub egress_address: Option<IpAddr>,
+}
+
+impl BuiltPlane {
+    pub fn of(plane: &DataPlane, deployment: &DeploymentStatus) -> Option<Self> {
+        if !matches!(
+            plane.allocation,
+            DataPlaneAllocation::Customer { .. } | DataPlaneAllocation::Exclusive { .. }
+        ) {
+            return None;
+        }
+
+        Some(Self {
+            provisioning: Provisioning::of(plane, deployment)?,
+            egress_address: plane.egress_address,
+        })
+    }
 }
 
 impl Provisioning {

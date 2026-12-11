@@ -104,7 +104,7 @@ Decisions: ADR 0017 (native adapter builds platform clusters), ADR 0018 (one clu
 
 - `place_as` gains a branch before `place_on_dedicated`: an offer with a blueprint and `Distribution::Shared` goes to `place_on_exclusive`, which saves `DataPlane::to_build(Exclusive { .. }, region, minimum_capacity, blueprint)` and returns. No lookup, no provisioner call. A failed insert of the deployment marks the plane `Failed`, as `abandon_unrecorded` does for customer cloud.
 - `Provisioning::of` is returned for a deployment on an exclusive plane, as it is for customer cloud.
-- The deployment detail exposes its plane's `egress_address` when the plane is exclusive.
+- The deployment detail exposes `provisioning` and `egress_address` when its plane was built for it alone (exclusive or customer cloud). `egress_address` is omitted while the plane has none.
 
 ### Application
 
@@ -112,7 +112,7 @@ Decisions: ADR 0017 (native adapter builds platform clusters), ADR 0018 (one clu
 - `customer_clusters` becomes `clusters`: `CustomerClusterQueue` is `ClusterQueue`, `CustomerClusterWorker` is `ClusterWorker`, `ClaimedCluster` carries a `ProvisionTarget`. The worker's steps are unchanged. Teardown also covers exclusive planes of deleted deployments and built shared planes that ended `failed`.
 - The worker starts when customer cloud is active or platform builds are active. A claimed plane whose target is not active is failed with a readable reason.
 - A deployment on an exclusive plane gets the default `BackupSchedule` and the archive section of the payload, as on a shared plane.
-- When a plane built for one deployment ends `failed` (`queue.fail` or `fail_silent`), the worker closes that deployment's open subscription at that instant through `SubscriptionLifecycle::close_open`. The time between creation and the failure stays billed, prorated.
+- When an exclusive plane ends `failed` (a claim that cannot be resolved, `queue.fail` or `fail_silent`), the queue closes its deployment's open subscription at that instant through `SubscriptionLifecycle::close_open`, in the transaction that fails the plane. The time between creation and the failure stays billed, prorated. A customer cloud plane that fails keeps today's behaviour.
 - Starter ingress is the `LoadBalancer` service the data plane chart already creates. The adapter creates no ingress resource.
 
 ### Ports
@@ -215,7 +215,7 @@ Status:
 | W2 offer-flags | integrated 2026-12-12 |
 | W4 scaleway-platform | integrated 2026-12-12 |
 | W5 launch-build | integrated 2026-12-12 |
-| W6 starter-placement | pending |
+| W6 starter-placement | integrated 2026-12-12 |
 
 Orchestrator-owned files: `autharie-domain/src/lib.rs`, `billing/mod.rs` (error enums), `autharie-api/src/errors.rs`, `features/mod.rs`, `dataplane/blueprint.rs`, `autharie-core/migrations/`.
 
@@ -325,3 +325,4 @@ REQUIRE_DATABASE_URL=1 make test-integration
 Amended: 2026-12-11 a failed build closes the deployment's subscription (acceptance 26 and 27).
 Amended: 2026-12-11 Starter ingress stays the chart's load balancer, decided rather than open.
 Amended: 2026-12-12 decommissioning a healthy built shared plane is out of scope; only a failed one is torn down.
+Amended: 2026-12-12 closing the subscription of a failed build applies to exclusive planes only and runs in the queue's transaction.

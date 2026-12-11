@@ -2,6 +2,7 @@ use crate::{
     CoreError,
     backups::ArchivePrefix,
     dataplane::{
+        blueprint::ClusterBlueprint,
         credential::CloudCredentialId,
         entities::DataPlane,
         ports::DataPlaneRepository,
@@ -17,7 +18,7 @@ use crate::{
         environment::namespace_for,
         network::NetworkAccess,
         ports::{DeploymentPolicy, DeploymentRepository, DeploymentService},
-        provisioning::Provisioning,
+        provisioning::BuiltPlane,
     },
     offers::{Offer, open, ports::OfferOverrideRepository},
     organisation::{
@@ -416,13 +417,36 @@ where
         Ok(dataplane)
     }
 
+    async fn place_on_exclusive(
+        &self,
+        organisation_id: OrganisationId,
+        deployment_id: DeploymentId,
+        region: &Region,
+        resources: DeploymentResources,
+        blueprint: ClusterBlueprint,
+    ) -> Result<DataPlane, CoreError> {
+        let dataplane = DataPlane::to_build(
+            DataPlaneAllocation::Exclusive {
+                organisation_id,
+                deployment_id,
+            },
+            region.clone(),
+            Self::minimum_capacity(resources)?,
+            blueprint,
+        );
+
+        self.dataplane_repository.save(&dataplane).await?;
+
+        Ok(dataplane)
+    }
+
     async fn abandon_unrecorded(&self, dataplane: &mut DataPlane) {
         dataplane.fail("the deployment this cluster was for could not be recorded");
         if let Err(error) = self.dataplane_repository.save(dataplane).await {
             error!(
                 dataplane = %dataplane.id,
                 %error,
-                "could not mark a customer data plane failed after its deployment was refused"
+                "could not mark a built data plane failed after its deployment was refused"
             );
         }
     }
@@ -514,8 +538,8 @@ where
 
         let id = DeploymentId(uuid::Uuid::new_v4());
 
-        let mut dataplane = match (command.distribution(), mode) {
-            (Distribution::CustomerCloud { credential_id, .. }, _) => {
+        let mut dataplane = match (command.distribution(), mode, command.offer.blueprint()) {
+            (Distribution::CustomerCloud { credential_id, .. }, _, _) => {
                 self.place_on_customer_cloud(
                     command.organisation_id,
                     id,
@@ -525,7 +549,17 @@ where
                 )
                 .await?
             }
-            (_, DataPlaneMode::Shared) => {
+            (Distribution::Shared, _, Some(blueprint)) => {
+                self.place_on_exclusive(
+                    command.organisation_id,
+                    id,
+                    &command.region,
+                    resources,
+                    blueprint,
+                )
+                .await?
+            }
+            (_, DataPlaneMode::Shared, _) => {
                 self.place_on_shared(
                     command.organisation_id,
                     &command.region,
@@ -535,7 +569,7 @@ where
                 )
                 .await?
             }
-            (_, DataPlaneMode::Dedicated) => {
+            (_, DataPlaneMode::Dedicated, _) => {
                 self.place_on_dedicated(command.organisation_id, &command.region, resources)
                     .await?
             }
@@ -568,7 +602,10 @@ where
             });
 
         if let Err(error) = inserted {
-            if matches!(deployment.distribution, Distribution::CustomerCloud { .. }) {
+            if matches!(
+                dataplane.allocation,
+                DataPlaneAllocation::Customer { .. } | DataPlaneAllocation::Exclusive { .. }
+            ) {
                 self.abandon_unrecorded(&mut dataplane).await;
             }
             return Err(error);
@@ -645,21 +682,17 @@ where
         identity: Identity,
         organisation_id: OrganisationId,
         deployment_id: DeploymentId,
-    ) -> Result<Option<Provisioning>, CoreError> {
+    ) -> Result<Option<BuiltPlane>, CoreError> {
         let deployment = self
             .get_deployment_for_organisation(identity, organisation_id, deployment_id)
             .await?;
-
-        if !matches!(deployment.distribution, Distribution::CustomerCloud { .. }) {
-            return Ok(None);
-        }
 
         Ok(self
             .dataplane_repository
             .find_by_id(&deployment.dataplane_id)
             .await?
             .as_ref()
-            .and_then(|plane| Provisioning::of(plane, &deployment.status)))
+            .and_then(|plane| BuiltPlane::of(plane, &deployment.status)))
     }
 
     async fn list_deployments_by_organisation(
@@ -2010,6 +2043,157 @@ mod tests {
         assert!(matches!(result, Err(CoreError::DatabaseError { .. })));
     }
 
+    fn starter_command() -> CreateDeploymentCommand {
+        use crate::billing::{Hosting, Money, OfferVisibility, Tier, TierCode};
+
+        let tier = Tier {
+            code: TierCode::parse("starter-2026").expect("a tier code"),
+            name: "Starter".to_string(),
+            monthly_price: Money::from_minor(4900),
+            entered_price: Money::from_minor(4900),
+            vat_rate_bp: 0,
+            offer: Offer::Starter,
+            features: std::collections::BTreeSet::new(),
+            engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
+            hostings: vec![Hosting::Shared],
+            availability: OfferVisibility::Available,
+            description: None,
+            unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            data_planes: Vec::new(),
+            limits: crate::billing::TierLimits::default(),
+            legacy: false,
+            catalogue: None,
+        };
+
+        command_for("fr-par", DataPlaneMode::Shared)
+            .subscribed_to(&tier)
+            .expect("a starter tier suits keycloak")
+    }
+
+    fn starter_service(
+        deployments: MockDeploymentRepository,
+        planes: MockDataPlaneRepository,
+    ) -> impl DeploymentService {
+        DeploymentServiceImpl::new(
+            deployments,
+            StubUserRepository,
+            planes,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        )
+    }
+
+    /// @spec-offers-17
+    #[tokio::test]
+    async fn a_starter_deployment_saves_an_exclusive_plane_in_provisioning_and_looks_up_no_plane() {
+        let command = starter_command();
+        let organisation_id = command.organisation_id;
+
+        let mut mock_repo = no_live_deployments();
+        mock_repo
+            .expect_insert()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo.expect_find_available().times(0);
+        mock_dataplane_repo
+            .expect_find_dedicated_for_organisation()
+            .times(0);
+        let sink = std::sync::Arc::clone(&saved);
+        mock_dataplane_repo
+            .expect_save()
+            .times(1)
+            .returning(move |plane| {
+                sink.lock().expect("lock").push(plane.clone());
+                Box::pin(async { Ok(()) })
+            });
+
+        let deployment = starter_service(mock_repo, mock_dataplane_repo)
+            .create_deployment(caller(), command)
+            .await
+            .expect("placed");
+
+        let saved = saved.lock().expect("lock");
+        let [plane] = saved.as_slice() else {
+            panic!("one plane, got {}", saved.len());
+        };
+        assert_eq!(
+            plane.allocation,
+            DataPlaneAllocation::Exclusive {
+                organisation_id,
+                deployment_id: deployment.id,
+            }
+        );
+        assert_eq!(
+            plane.blueprint,
+            Some(crate::dataplane::blueprint::ClusterBlueprint::Starter)
+        );
+        assert_eq!(plane.status, DataPlaneStatus::Provisioning);
+        assert_eq!(deployment.dataplane_id, plane.id);
+        assert_eq!(deployment.status, DeploymentStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn a_starter_plane_whose_deployment_could_not_be_recorded_is_marked_failed() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().times(1).returning(|_| {
+            Box::pin(async {
+                Err(CoreError::DatabaseError {
+                    message: "down".to_string(),
+                })
+            })
+        });
+
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        let mut saves = mockall::Sequence::new();
+        mock_dataplane_repo
+            .expect_save()
+            .times(1)
+            .in_sequence(&mut saves)
+            .withf(|plane| plane.status == DataPlaneStatus::Provisioning)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        mock_dataplane_repo
+            .expect_save()
+            .times(1)
+            .in_sequence(&mut saves)
+            .withf(|plane| {
+                plane.status == DataPlaneStatus::Failed
+                    && matches!(plane.allocation, DataPlaneAllocation::Exclusive { .. })
+            })
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let result = starter_service(mock_repo, mock_dataplane_repo)
+            .create_deployment(caller(), starter_command())
+            .await;
+
+        assert!(matches!(result, Err(CoreError::DatabaseError { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_retired_dedicated_offer_without_a_registered_plane_is_still_unavailable() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().times(0);
+
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo
+            .expect_find_dedicated_for_organisation()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        mock_dataplane_repo.expect_save().times(0);
+
+        let refused = starter_service(mock_repo, mock_dataplane_repo)
+            .create_deployment(caller(), command_for("fr-par", DataPlaneMode::Dedicated))
+            .await
+            .expect_err("no plane is built for a private deployment");
+
+        assert!(matches!(refused, CoreError::ProvisioningUnavailable { .. }));
+    }
+
     #[tokio::test]
     async fn a_plane_that_could_not_be_saved_stops_the_creation() {
         let mut mock_dataplane_repo = MockDataPlaneRepository::new();
@@ -2741,19 +2925,39 @@ mod tests {
             deployment
         }
 
+        fn exclusive_deployment(organisation_id: OrganisationId) -> Deployment {
+            sample_deployment(DeploymentId(Uuid::new_v4()), organisation_id)
+        }
+
+        fn exclusive_plane(deployment: &Deployment) -> DataPlane {
+            let mut plane = sample_dataplane();
+            plane.allocation = DataPlaneAllocation::Exclusive {
+                organisation_id: deployment.organisation_id,
+                deployment_id: deployment.id,
+            };
+            plane.blueprint = Some(crate::dataplane::blueprint::ClusterBlueprint::Starter);
+            plane
+        }
+
         #[tokio::test]
         async fn a_cluster_still_being_built_is_provisioning() {
             let organisation = OrganisationId(Uuid::new_v4());
             let deployment = customer_deployment(organisation);
             let id = deployment.id;
             let mut plane = sample_dataplane();
+            plane.allocation = DataPlaneAllocation::Customer {
+                organisation_id: organisation,
+                deployment_id: id,
+                credential_id: CloudCredentialId(Uuid::new_v4()),
+            };
             plane.status = DataPlaneStatus::Provisioning;
 
             let seen = service_over(deployment, Some(plane))
                 .get_provisioning_for_organisation(caller(), organisation, id)
                 .await
                 .expect("readable")
-                .expect("shown");
+                .expect("shown")
+                .provisioning;
 
             assert_eq!(seen.status, ProvisioningStatus::Provisioning);
             assert_eq!(seen.failure_reason, None);
@@ -2765,13 +2969,19 @@ mod tests {
             let deployment = customer_deployment(organisation);
             let id = deployment.id;
             let mut plane = sample_dataplane();
+            plane.allocation = DataPlaneAllocation::Customer {
+                organisation_id: organisation,
+                deployment_id: id,
+                credential_id: CloudCredentialId(Uuid::new_v4()),
+            };
             plane.fail("the provider quota in this account does not allow this cluster");
 
             let seen = service_over(deployment, Some(plane))
                 .get_provisioning_for_organisation(caller(), organisation, id)
                 .await
                 .expect("readable")
-                .expect("shown");
+                .expect("shown")
+                .provisioning;
 
             assert_eq!(seen.status, ProvisioningStatus::Failed);
             assert_eq!(
@@ -2781,12 +2991,91 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn other_distributions_show_nothing_and_never_read_the_plane() {
+        async fn an_exclusive_plane_being_built_is_creating_infrastructure() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = exclusive_deployment(organisation);
+            let id = deployment.id;
+            let mut plane = exclusive_plane(&deployment);
+            plane.status = DataPlaneStatus::Provisioning;
+
+            let seen = service_over(deployment, Some(plane))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable")
+                .expect("shown");
+
+            assert_eq!(seen.provisioning.status, ProvisioningStatus::Provisioning);
+            assert_eq!(
+                seen.provisioning.step,
+                Some(crate::deployments::provisioning::ProvisioningStep::CreatingInfrastructure)
+            );
+            assert_eq!(seen.egress_address, None);
+        }
+
+        /// @spec-offers-22
+        #[tokio::test]
+        async fn a_failed_exclusive_plane_shows_failed_with_its_reason() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = exclusive_deployment(organisation);
+            let id = deployment.id;
+            let mut plane = exclusive_plane(&deployment);
+            plane.fail("the node pool could not be created");
+
+            let seen = service_over(deployment, Some(plane))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable")
+                .expect("shown")
+                .provisioning;
+
+            assert_eq!(seen.status, ProvisioningStatus::Failed);
+            assert_eq!(
+                seen.failure_reason.as_deref(),
+                Some("the node pool could not be created")
+            );
+        }
+
+        #[tokio::test]
+        async fn the_egress_address_of_an_exclusive_plane_is_returned_once_it_has_one() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = exclusive_deployment(organisation);
+            let id = deployment.id;
+            let mut plane = exclusive_plane(&deployment);
+            let address: std::net::IpAddr = "51.159.10.20".parse().expect("an address");
+            plane.egress_address = Some(address);
+
+            let seen = service_over(deployment, Some(plane))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable")
+                .expect("shown");
+
+            assert_eq!(seen.egress_address, Some(address));
+        }
+
+        #[tokio::test]
+        async fn a_deployment_on_a_shared_plane_shows_nothing() {
             let organisation = OrganisationId(Uuid::new_v4());
             let deployment = sample_deployment(DeploymentId(Uuid::new_v4()), organisation);
             let id = deployment.id;
 
-            let seen = service_over(deployment, None)
+            let seen = service_over(deployment, Some(sample_dataplane()))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable");
+
+            assert_eq!(seen, None);
+        }
+
+        #[tokio::test]
+        async fn a_deployment_on_a_dedicated_plane_shows_nothing() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = sample_deployment(DeploymentId(Uuid::new_v4()), organisation);
+            let id = deployment.id;
+            let plane =
+                dedicated_dataplane(organisation, Capacity::new(1, 1, 1).expect("capacity"));
+
+            let seen = service_over(deployment, Some(plane))
                 .get_provisioning_for_organisation(caller(), organisation, id)
                 .await
                 .expect("readable");
