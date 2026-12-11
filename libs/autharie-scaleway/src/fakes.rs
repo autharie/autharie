@@ -23,6 +23,7 @@ use chrono::{DateTime, Utc};
 #[derive(Clone, Default)]
 pub(crate) struct FakeInventory {
     entries: Arc<Mutex<Vec<(DataPlaneId, ProvisionedResource, bool)>>>,
+    releases: Arc<Mutex<Vec<ProvisionedResource>>>,
 }
 
 impl FakeInventory {
@@ -49,6 +50,10 @@ impl FakeInventory {
             .iter()
             .map(|(id, _, _)| *id)
             .collect()
+    }
+
+    pub(crate) fn released_in_order(&self) -> Vec<ProvisionedResource> {
+        self.releases.lock().expect("inventory lock").clone()
     }
 
     pub(crate) fn recorded(&self) -> usize {
@@ -94,6 +99,10 @@ impl ClusterInventory for FakeInventory {
                 *released = true;
             }
         }
+        self.releases
+            .lock()
+            .expect("inventory lock")
+            .push(resource.clone());
         Ok(())
     }
 }
@@ -215,6 +224,7 @@ impl DataPlaneRepository for FakeRepository {
 pub(crate) struct Bootstrapped {
     pub data_plane_id: DataPlaneId,
     pub kubeconfig: String,
+    pub owner: Option<OrganisationId>,
     pub recorded_when_called: usize,
 }
 
@@ -230,6 +240,15 @@ impl FakeBootstrapper {
             inventory,
             calls: Arc::default(),
         }
+    }
+
+    pub(crate) fn owners(&self) -> Vec<Option<OrganisationId>> {
+        self.calls
+            .lock()
+            .expect("bootstrapper lock")
+            .iter()
+            .map(|call| call.owner)
+            .collect()
     }
 
     pub(crate) fn calls(&self) -> Vec<(DataPlaneId, String, usize)> {
@@ -257,6 +276,7 @@ impl ClusterBootstrapper for FakeBootstrapper {
             .push(Bootstrapped {
                 data_plane_id: request.data_plane_id,
                 kubeconfig: request.kubeconfig.expose().to_string(),
+                owner: request.owner,
                 recorded_when_called: self.inventory.recorded(),
             });
         Ok(HeraldBinding {

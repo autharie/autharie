@@ -13,7 +13,9 @@ mod fakes;
 mod tests;
 
 pub use catalog::ScalewayCatalog;
-pub use config::{DEFAULT_BASE_URL, ScalewayConfig};
+pub use config::{
+    ClusterShape, DEFAULT_BASE_URL, PlatformAccount, PlatformClusters, ScalewayConfig,
+};
 pub use error::ScalewayError;
 pub use provisioner::ScalewayProvisioner;
 pub use verifier::{INSPECTION_PERMISSION_SET, REQUIRED_PERMISSION_SETS, ScalewayVerifier};

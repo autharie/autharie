@@ -4,7 +4,7 @@ description: >-
   The control plane itself: the API that places deployments and administers
   organisations and the fleet. The console has its own chart.
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 keywords:
   - iam

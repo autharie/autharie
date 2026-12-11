@@ -80,10 +80,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(run_backup_signal_probe(app_state.clone()));
     tokio::spawn(run_drill_signal_probe(app_state.clone()));
 
-    if args.customer_cloud_active() {
+    if args.cluster_worker_active() {
         tokio::spawn(run_customer_cluster_worker(args.clone(), app_state.clone()));
-    } else if args.customer_cloud.enabled {
-        error!("customer cloud is enabled but cannot run: no cluster will be built");
+    }
+    if args.customer_cloud.enabled && !args.customer_cloud_active() {
+        error!("customer cloud is enabled but cannot run: no customer cluster will be built");
+    }
+    if let Some(blocker) = args
+        .platform_clusters
+        .enabled
+        .then(|| args.platform_clusters_blocker())
+        .flatten()
+    {
+        error!(
+            blocker,
+            "platform clusters are enabled but cannot run: no platform cluster will be built"
+        );
     }
 
     let router = router(app_state)?;

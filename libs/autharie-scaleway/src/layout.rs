@@ -51,4 +51,32 @@ impl Layout {
     pub(crate) fn server_types(&self) -> String {
         format!("/instance/v1/zones/{}/products/servers", self.zone)
     }
+
+    pub(crate) fn gateway_ips(&self) -> String {
+        format!("/vpc-gw/v2/zones/{}/ips", self.zone)
+    }
+
+    pub(crate) fn gateway_ip(&self, id: &str) -> String {
+        format!("/vpc-gw/v2/zones/{}/ips/{id}", self.zone)
+    }
+
+    pub(crate) fn gateways(&self) -> String {
+        format!("/vpc-gw/v2/zones/{}/gateways", self.zone)
+    }
+
+    pub(crate) fn gateway(&self, id: &str) -> String {
+        format!("/vpc-gw/v2/zones/{}/gateways/{id}", self.zone)
+    }
+
+    pub(crate) fn gateway_types(&self) -> String {
+        format!("/vpc-gw/v2/zones/{}/gateway-types", self.zone)
+    }
+
+    pub(crate) fn gateway_networks(&self) -> String {
+        format!("/vpc-gw/v2/zones/{}/gateway-networks", self.zone)
+    }
+
+    pub(crate) fn gateway_network(&self, id: &str) -> String {
+        format!("/vpc-gw/v2/zones/{}/gateway-networks/{id}", self.zone)
+    }
 }

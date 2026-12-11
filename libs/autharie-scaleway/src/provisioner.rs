@@ -1,3 +1,5 @@
+use std::{borrow::Cow, net::IpAddr};
+
 use autharie_domain::{
     CoreError,
     dataplane::{
@@ -20,16 +22,22 @@ use tokio::time::sleep;
 use tracing::{info, warn};
 
 use crate::{
-    config::ScalewayConfig,
+    config::{ClusterShape, PlatformClusters, ScalewayConfig},
     error::{ApiError, ScalewayError},
     http::{Http, Session},
     layout::Layout,
-    models::{Cluster, ClusterTypeList, Pool, PrivateNetwork, ServerTypeList, VersionList},
+    models::{
+        Cluster, ClusterTypeList, Gateway, GatewayIp, GatewayNetwork, GatewayTypeList, Pool,
+        PrivateNetwork, ServerTypeList, Status, VersionList,
+    },
 };
 
 const MIB: u64 = 1024 * 1024;
 const STATUS_READY: &str = "ready";
 const STATUS_DELETED: &str = "deleted";
+const STATUS_FAILED: &str = "failed";
+const STATUS_GATEWAY_RUNNING: &str = "running";
+const CLUSTER_TYPE_SHORTAGE: &str = "shortage";
 const POOL_NAME: &str = "autharie-pool";
 
 pub struct ScalewayProvisioner<S, I, R, B> {
@@ -39,6 +47,49 @@ pub struct ScalewayProvisioner<S, I, R, B> {
     inventory: I,
     data_planes: R,
     bootstrapper: B,
+}
+
+enum Account {
+    Customer(CloudCredentialId),
+    Platform,
+}
+
+struct Build<'a> {
+    id: &'a DataPlaneId,
+    region: &'a Region,
+    owner: Option<OrganisationId>,
+    name: String,
+    tags: [String; 2],
+}
+
+impl<'a> Build<'a> {
+    fn new(id: &'a DataPlaneId, region: &'a Region, owner: Option<OrganisationId>) -> Self {
+        Self {
+            id,
+            region,
+            owner,
+            name: format!("autharie-{id}"),
+            tags: ["autharie".to_string(), format!("data-plane-{id}")],
+        }
+    }
+}
+
+struct PoolSpec<'a> {
+    node_type: &'a str,
+    size: u32,
+    bounds: Option<(u32, u32)>,
+    private_nodes: bool,
+}
+
+struct PlatformSpec<'a> {
+    gateway_type: &'a str,
+    control_plane: &'a str,
+    shape: &'a ClusterShape,
+}
+
+struct Built {
+    herald: HeraldBinding,
+    egress_address: Option<IpAddr>,
 }
 
 impl<S, I, R, B> ScalewayProvisioner<S, I, R, B>
@@ -70,40 +121,63 @@ where
         Ok(Session::open(&self.http, &secret)?)
     }
 
-    async fn locate(&self, id: &DataPlaneId) -> Result<(CloudCredentialId, Region), CoreError> {
+    fn platform(&self) -> Result<&PlatformClusters, CoreError> {
+        self.config
+            .platform
+            .as_ref()
+            .ok_or_else(|| CoreError::ProvisioningUnavailable {
+                reason: "platform clusters are not configured on this installation".to_string(),
+            })
+    }
+
+    async fn session(&self, account: &Account) -> Result<Session<'_>, CoreError> {
+        match account {
+            Account::Customer(credential_id) => self.open(credential_id).await,
+            Account::Platform => Ok(Session::platform(&self.http, &self.platform()?.account)?),
+        }
+    }
+
+    async fn locate(&self, id: &DataPlaneId) -> Result<(Account, Region), CoreError> {
         let data_plane = self
             .data_planes
             .find_by_id(id)
             .await?
             .ok_or(CoreError::DataPlaneNotFound { id: *id })?;
-        match data_plane.allocation {
-            DataPlaneAllocation::Customer { credential_id, .. } => {
-                Ok((credential_id, data_plane.region))
+        let account = match (data_plane.allocation, data_plane.blueprint) {
+            (DataPlaneAllocation::Customer { credential_id, .. }, _) => {
+                Account::Customer(credential_id)
             }
-            _ => Err(CoreError::InternalError(format!(
-                "data plane {id} was not created in a customer account"
-            ))),
-        }
+            (DataPlaneAllocation::Exclusive { .. }, _) | (DataPlaneAllocation::Shared, Some(_)) => {
+                Account::Platform
+            }
+            _ => {
+                return Err(CoreError::InternalError(format!(
+                    "data plane {id} was not built by the scaleway provisioner"
+                )));
+            }
+        };
+        Ok((account, data_plane.region))
     }
 
     async fn capacity(
         &self,
         session: &Session<'_>,
         layout: &Layout,
-        profile: &ClusterProfile,
+        node_type: &str,
+        nodes: u32,
         storage_gib: u32,
     ) -> Result<Capacity, CoreError> {
         let servers: ServerTypeList = session
             .get(&layout.server_types(), &[])
             .await
             .map_err(|error| failure("read node types", error))?;
-        let node = servers
-            .servers
-            .get(profile.node_type().as_str())
-            .ok_or_else(|| ProfileError::NodeTypeUnavailable {
-                node_type: profile.node_type().as_str().to_string(),
-            })?;
-        let nodes = u32::from(profile.min_nodes());
+        let node =
+            servers
+                .servers
+                .get(node_type)
+                .ok_or_else(|| ProfileError::NodeTypeUnavailable {
+                    node_type: node_type.to_string(),
+                })?;
         let cpu_millis = node.ncpus.saturating_mul(1000).saturating_mul(nodes);
         let memory_mib = u32::try_from(node.ram / MIB)
             .unwrap_or(u32::MAX)
@@ -134,25 +208,19 @@ where
         }
     }
 
-    async fn build(
+    async fn create_network(
         &self,
         session: &Session<'_>,
         layout: &Layout,
-        id: &DataPlaneId,
-        region: &Region,
-        owner: Option<OrganisationId>,
-        profile: &ClusterProfile,
-    ) -> Result<HeraldBinding, CoreError> {
-        let name = format!("autharie-{id}");
-        let tags = ["autharie".to_string(), format!("data-plane-{id}")];
-
+        build: &Build<'_>,
+    ) -> Result<String, CoreError> {
         let network: PrivateNetwork = session
             .post(
                 &layout.private_networks(),
                 &json!({
-                    "name": name,
+                    "name": build.name,
                     "project_id": session.project_id,
-                    "tags": tags,
+                    "tags": build.tags,
                 }),
             )
             .await
@@ -160,27 +228,202 @@ where
         self.record_created(
             session,
             layout,
-            id,
+            build.id,
             ProvisionedResource {
                 kind: ResourceKind::PrivateNetwork,
                 provider_id: network.id.clone(),
             },
         )
         .await?;
-        info!(data_plane_id = %id, "private network created");
+        info!(data_plane_id = %build.id, "private network created");
+        Ok(network.id)
+    }
 
+    async fn build_customer(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        build: &Build<'_>,
+        profile: &ClusterProfile,
+    ) -> Result<Built, CoreError> {
+        let network_id = self.create_network(session, layout, build).await?;
+        let limits = profile.mode().limits();
+        let min = u32::from(profile.min_nodes());
+        let pool = PoolSpec {
+            node_type: profile.node_type().as_str(),
+            size: min,
+            bounds: limits
+                .autoscaling
+                .then_some((min, u32::from(profile.max_nodes()))),
+            private_nodes: false,
+        };
+        let herald = self
+            .build_cluster(
+                session,
+                layout,
+                build,
+                &network_id,
+                profile.control_plane().id.as_str(),
+                &pool,
+            )
+            .await?;
+        Ok(Built {
+            herald,
+            egress_address: None,
+        })
+    }
+
+    async fn build_platform(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        build: &Build<'_>,
+        spec: &PlatformSpec<'_>,
+    ) -> Result<Built, CoreError> {
+        let network_id = self.create_network(session, layout, build).await?;
+
+        let ip: GatewayIp = session
+            .post(
+                &layout.gateway_ips(),
+                &json!({
+                    "project_id": session.project_id,
+                    "tags": build.tags,
+                }),
+            )
+            .await
+            .map_err(|error| failure("reserve the gateway address", error))?;
+        self.record_created(
+            session,
+            layout,
+            build.id,
+            ProvisionedResource {
+                kind: ResourceKind::GatewayIp,
+                provider_id: ip.id.clone(),
+            },
+        )
+        .await?;
+        let egress_address: IpAddr = ip.address.parse().map_err(|_| {
+            CoreError::InternalError(format!(
+                "scaleway reserved the gateway address {} which is not an IP address",
+                ip.address
+            ))
+        })?;
+        info!(data_plane_id = %build.id, "gateway address reserved");
+
+        let gateway: Gateway = session
+            .post(
+                &layout.gateways(),
+                &json!({
+                    "project_id": session.project_id,
+                    "name": build.name,
+                    "tags": build.tags,
+                    "type": spec.gateway_type,
+                    "ip_id": ip.id,
+                    "enable_smtp": false,
+                    "enable_bastion": false,
+                }),
+            )
+            .await
+            .map_err(|error| failure("create the public gateway", error))?;
+        self.record_created(
+            session,
+            layout,
+            build.id,
+            ProvisionedResource {
+                kind: ResourceKind::PublicGateway,
+                provider_id: gateway.id.clone(),
+            },
+        )
+        .await?;
+        self.wait_status(
+            session,
+            &layout.gateway(&gateway.id),
+            STATUS_GATEWAY_RUNNING,
+            Some(STATUS_FAILED),
+            "public gateway",
+        )
+        .await?;
+        info!(data_plane_id = %build.id, "public gateway running");
+
+        let attachment: GatewayNetwork = session
+            .post(
+                &layout.gateway_networks(),
+                &json!({
+                    "gateway_id": gateway.id,
+                    "private_network_id": network_id,
+                    "enable_masquerade": true,
+                    "push_default_route": true,
+                }),
+            )
+            .await
+            .map_err(|error| failure("attach the public gateway", error))?;
+        self.record_created(
+            session,
+            layout,
+            build.id,
+            ProvisionedResource {
+                kind: ResourceKind::GatewayNetwork,
+                provider_id: attachment.id.clone(),
+            },
+        )
+        .await?;
+        self.wait_status(
+            session,
+            &layout.gateway_network(&attachment.id),
+            STATUS_READY,
+            None,
+            "gateway network",
+        )
+        .await?;
+        info!(data_plane_id = %build.id, "public gateway attached");
+
+        let pool = PoolSpec {
+            node_type: &spec.shape.node_type,
+            size: spec.shape.min_nodes,
+            bounds: spec
+                .shape
+                .autoscaling
+                .then_some((spec.shape.min_nodes, spec.shape.max_nodes)),
+            private_nodes: true,
+        };
+        let herald = self
+            .build_cluster(
+                session,
+                layout,
+                build,
+                &network_id,
+                spec.control_plane,
+                &pool,
+            )
+            .await?;
+        Ok(Built {
+            herald,
+            egress_address: Some(egress_address),
+        })
+    }
+
+    async fn build_cluster(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        build: &Build<'_>,
+        network_id: &str,
+        control_plane: &str,
+        pool: &PoolSpec<'_>,
+    ) -> Result<HeraldBinding, CoreError> {
+        let id = build.id;
         let version = self.kubernetes_version(session, layout).await?;
         let cluster: Cluster = session
             .post(
                 &layout.clusters(),
                 &json!({
-                    "name": name,
-                    "type": profile.control_plane().id.as_str(),
+                    "name": build.name,
+                    "type": control_plane,
                     "version": version,
                     "cni": self.config.cni,
                     "project_id": session.project_id,
-                    "private_network_id": network.id,
-                    "tags": tags,
+                    "private_network_id": network_id,
+                    "tags": build.tags,
                 }),
             )
             .await
@@ -197,21 +440,23 @@ where
         .await?;
         info!(data_plane_id = %id, "cluster created");
 
-        let autoscaling = profile.mode().limits().autoscaling;
         let mut pool_body = json!({
             "name": POOL_NAME,
-            "node_type": profile.node_type().as_str(),
-            "size": profile.min_nodes(),
-            "autoscaling": autoscaling,
+            "node_type": pool.node_type,
+            "size": pool.size,
+            "autoscaling": pool.bounds.is_some(),
             "autohealing": true,
             "zone": layout.zone,
-            "tags": tags,
+            "tags": build.tags,
         });
-        if autoscaling {
-            pool_body["min_size"] = json!(profile.min_nodes());
-            pool_body["max_size"] = json!(profile.max_nodes());
+        if let Some((min, max)) = pool.bounds {
+            pool_body["min_size"] = json!(min);
+            pool_body["max_size"] = json!(max);
         }
-        let pool: Pool = session
+        if pool.private_nodes {
+            pool_body["public_ip_disabled"] = json!(true);
+        }
+        let created: Pool = session
             .post(&layout.pools(&cluster.id), &pool_body)
             .await
             .map_err(|error| failure("create the node pool", error))?;
@@ -221,13 +466,13 @@ where
             id,
             ProvisionedResource {
                 kind: ResourceKind::NodePool,
-                provider_id: pool.id.clone(),
+                provider_id: created.id.clone(),
             },
         )
         .await?;
         info!(data_plane_id = %id, "node pool created");
 
-        self.wait_ready(session, layout, &cluster.id, &pool.id)
+        self.wait_ready(session, layout, &cluster.id, &created.id)
             .await?;
         info!(data_plane_id = %id, "cluster ready");
 
@@ -243,13 +488,59 @@ where
             .bootstrapper
             .bootstrap(BootstrapRequest {
                 data_plane_id: *id,
-                owner,
-                region: region.clone(),
+                owner: build.owner,
+                region: build.region.clone(),
                 kubeconfig: SecretString::new(kubeconfig),
             })
             .await?;
         info!(data_plane_id = %id, "cluster bootstrapped");
         Ok(binding)
+    }
+
+    async fn mutualized_control_plane(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+    ) -> Result<String, CoreError> {
+        let types: ClusterTypeList = session
+            .get(&layout.cluster_types(), &[])
+            .await
+            .map_err(|error| failure("list the control planes", error))?;
+        types
+            .cluster_types
+            .into_iter()
+            .filter(|cluster_type| {
+                !cluster_type.dedicated && cluster_type.availability != CLUSTER_TYPE_SHORTAGE
+            })
+            .map(|cluster_type| cluster_type.name)
+            .min()
+            .ok_or_else(|| {
+                CoreError::InternalError(
+                    "scaleway offers no mutualized control plane in this region".to_string(),
+                )
+            })
+    }
+
+    async fn gateway_type<'a>(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        platform: &'a PlatformClusters,
+    ) -> Result<Cow<'a, str>, CoreError> {
+        if let Some(configured) = &platform.gateway_type {
+            return Ok(Cow::Borrowed(configured));
+        }
+        let list: GatewayTypeList = session
+            .get(&layout.gateway_types(), &[])
+            .await
+            .map_err(|error| failure("list the public gateway types", error))?;
+        list.types
+            .into_iter()
+            .min_by_key(|gateway_type| gateway_type.bandwidth)
+            .map(|gateway_type| Cow::Owned(gateway_type.name))
+            .ok_or_else(|| {
+                CoreError::InternalError("scaleway offers no public gateway type".to_string())
+            })
     }
 
     async fn kubernetes_version(
@@ -304,6 +595,36 @@ where
         Err(ProvisionError::NodePoolNeverConverged.into())
     }
 
+    async fn wait_status(
+        &self,
+        session: &Session<'_>,
+        path: &str,
+        ready: &str,
+        failed: Option<&str>,
+        what: &str,
+    ) -> Result<(), CoreError> {
+        for attempt in 0..self.config.poll_attempts {
+            if attempt > 0 {
+                sleep(self.config.poll_interval).await;
+            }
+            match session.get::<Status>(path, &[]).await {
+                Ok(current) if current.status == ready => return Ok(()),
+                Ok(current) if failed == Some(current.status.as_str()) => {
+                    return Err(CoreError::InternalError(format!(
+                        "scaleway reported the {what} as {}",
+                        current.status
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) if error.is_transient() => {}
+                Err(error) => return Err(failure(&format!("read the {what}"), error)),
+            }
+        }
+        Err(CoreError::InternalError(format!(
+            "the {what} never became {ready}"
+        )))
+    }
+
     async fn teardown(
         &self,
         session: &Session<'_>,
@@ -344,14 +665,9 @@ where
             ResourceKind::NodePool => (layout.pool(id), &[]),
             ResourceKind::Cluster => (layout.cluster(id), &[("with_additional_resources", "true")]),
             ResourceKind::PrivateNetwork => (layout.private_network(id), &[]),
-            ResourceKind::PublicGateway
-            | ResourceKind::GatewayIp
-            | ResourceKind::GatewayNetwork => {
-                return Err(CoreError::InternalError(format!(
-                    "the scaleway provisioner does not release {} resources yet",
-                    resource.kind.as_str()
-                )));
-            }
+            ResourceKind::PublicGateway => (layout.gateway(id), &[("delete_ip", "false")]),
+            ResourceKind::GatewayIp => (layout.gateway_ip(id), &[]),
+            ResourceKind::GatewayNetwork => (layout.gateway_network(id), &[]),
         };
         match session.delete(&path, query).await {
             Ok(()) => {}
@@ -359,11 +675,11 @@ where
             Err(error) => return Err(failure("delete a resource", error)),
         }
         match resource.kind {
-            ResourceKind::NodePool | ResourceKind::Cluster => self.wait_gone(session, &path).await,
-            ResourceKind::PrivateNetwork
+            ResourceKind::NodePool
+            | ResourceKind::Cluster
             | ResourceKind::PublicGateway
-            | ResourceKind::GatewayIp
-            | ResourceKind::GatewayNetwork => Ok(()),
+            | ResourceKind::GatewayNetwork => self.wait_gone(session, &path).await,
+            ResourceKind::PrivateNetwork | ResourceKind::GatewayIp => Ok(()),
         }
     }
 
@@ -372,7 +688,7 @@ where
             if attempt > 0 {
                 sleep(self.config.poll_interval).await;
             }
-            match session.get::<Cluster>(path, &[]).await {
+            match session.get::<Status>(path, &[]).await {
                 Ok(current) if current.status == STATUS_DELETED => return Ok(()),
                 Ok(_) => {}
                 Err(error) if error.is_not_found() => return Ok(()),
@@ -383,6 +699,28 @@ where
         Err(CoreError::InternalError(format!(
             "scaleway did not finish deleting {path} in time"
         )))
+    }
+
+    async fn finish(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        id: &DataPlaneId,
+        capacity: Capacity,
+        outcome: Result<Built, CoreError>,
+    ) -> Result<ProvisionedCluster, CoreError> {
+        match outcome {
+            Ok(built) => Ok(ProvisionedCluster {
+                herald: built.herald,
+                capacity,
+                egress_address: built.egress_address,
+            }),
+            Err(error) => {
+                warn!(data_plane_id = %id, %error, "provisioning failed, rolling back");
+                self.rollback(session, layout, id).await;
+                Err(error)
+            }
+        }
     }
 
     async fn rollback(&self, session: &Session<'_>, layout: &Layout, id: &DataPlaneId) {
@@ -411,36 +749,54 @@ where
             minimum,
             target,
         } = request;
-        let ProvisionTarget::Customer {
-            credential_id,
-            profile,
-            ..
-        } = target
-        else {
-            return Err(CoreError::InternalError(
-                "the scaleway provisioner only creates clusters in a customer account".to_string(),
-            ));
-        };
-
-        let session = self.open(&credential_id).await?;
         let layout = Layout::new(&self.config, region.as_str());
-        let capacity = self
-            .capacity(&session, &layout, &profile, minimum.storage_gib)
-            .await?;
+        let build = Build::new(&data_plane_id, &region, owner);
 
-        match self
-            .build(&session, &layout, &data_plane_id, &region, owner, &profile)
-            .await
-        {
-            Ok(herald) => Ok(ProvisionedCluster {
-                herald,
-                capacity,
-                egress_address: None,
-            }),
-            Err(error) => {
-                warn!(data_plane_id = %data_plane_id, %error, "provisioning failed, rolling back");
-                self.rollback(&session, &layout, &data_plane_id).await;
-                Err(error)
+        match target {
+            ProvisionTarget::Customer {
+                credential_id,
+                profile,
+                ..
+            } => {
+                let session = self.open(&credential_id).await?;
+                let capacity = self
+                    .capacity(
+                        &session,
+                        &layout,
+                        profile.node_type().as_str(),
+                        u32::from(profile.min_nodes()),
+                        minimum.storage_gib,
+                    )
+                    .await?;
+                let outcome = self
+                    .build_customer(&session, &layout, &build, &profile)
+                    .await;
+                self.finish(&session, &layout, &data_plane_id, capacity, outcome)
+                    .await
+            }
+            ProvisionTarget::Platform { blueprint } => {
+                let platform = self.platform()?;
+                let session = Session::platform(&self.http, &platform.account)?;
+                let shape = platform.shape(blueprint);
+                let capacity = self
+                    .capacity(
+                        &session,
+                        &layout,
+                        &shape.node_type,
+                        shape.max_nodes,
+                        shape.storage_gib.max(minimum.storage_gib),
+                    )
+                    .await?;
+                let control_plane = self.mutualized_control_plane(&session, &layout).await?;
+                let gateway_type = self.gateway_type(&session, &layout, platform).await?;
+                let spec = PlatformSpec {
+                    gateway_type: &gateway_type,
+                    control_plane: &control_plane,
+                    shape,
+                };
+                let outcome = self.build_platform(&session, &layout, &build, &spec).await;
+                self.finish(&session, &layout, &data_plane_id, capacity, outcome)
+                    .await
             }
         }
     }
@@ -450,8 +806,8 @@ where
         if resources.is_empty() {
             return Ok(());
         }
-        let (credential_id, region) = self.locate(id).await?;
-        let session = self.open(&credential_id).await?;
+        let (account, region) = self.locate(id).await?;
+        let session = self.session(&account).await?;
         let layout = Layout::new(&self.config, region.as_str());
         self.teardown(&session, &layout, id, resources).await
     }
@@ -472,7 +828,12 @@ where
             )));
         };
 
-        let (credential_id, region) = self.locate(id).await?;
+        let (account, region) = self.locate(id).await?;
+        let Account::Customer(credential_id) = account else {
+            return Err(CoreError::InternalError(format!(
+                "data plane {id} was built in the platform account: only a customer cluster can be resized"
+            )));
+        };
         let session = self.open(&credential_id).await?;
         let layout = Layout::new(&self.config, region.as_str());
 
