@@ -3,8 +3,11 @@ use std::{fmt, path::PathBuf, time::Duration};
 use clap::Parser;
 
 use autharie_core::{
-    AuthConfig, AutharieConfig, ClusterShape, DataPlaneConfig, DatabaseConfig, HelmConfig,
-    PlatformAccount, PlatformClusters, ScalewayConfig, clusters::WorkerSettings, version::Version,
+    AuthConfig, AutharieConfig, DataPlaneConfig, DatabaseConfig, HelmConfig, PlatformAccount,
+    PlatformClusters, ScalewayConfig,
+    clusters::WorkerSettings,
+    dataplane::shape::{ClusterShape, PlatformShapes, ShapeError, ShapeLimits},
+    version::Version,
 };
 use url::Url;
 
@@ -392,7 +395,7 @@ pub struct PlatformClustersArgs {
     #[arg(
         long = "platform-launch-min-nodes",
         env = "AUTHARIE_PLATFORM_LAUNCH_MIN_NODES",
-        default_value_t = 3,
+        default_value_t = 1,
         long_help = "The fewest nodes of the shared Launch cluster"
     )]
     pub launch_min_nodes: u32,
@@ -400,7 +403,7 @@ pub struct PlatformClustersArgs {
     #[arg(
         long = "platform-launch-max-nodes",
         env = "AUTHARIE_PLATFORM_LAUNCH_MAX_NODES",
-        default_value_t = 10,
+        default_value_t = 3,
         long_help = "The most nodes the shared Launch cluster scales to"
     )]
     pub launch_max_nodes: u32,
@@ -408,7 +411,7 @@ pub struct PlatformClustersArgs {
     #[arg(
         long = "platform-launch-volume-gib",
         env = "AUTHARIE_PLATFORM_LAUNCH_VOLUME_GIB",
-        default_value_t = 500,
+        default_value_t = 100,
         long_help = "The volume budget, in GiB, of the shared Launch cluster"
     )]
     pub launch_volume_gib: u32,
@@ -444,6 +447,47 @@ pub struct PlatformClustersArgs {
         long_help = "The volume budget, in GiB, of a Starter cluster"
     )]
     pub starter_volume_gib: u32,
+
+    #[arg(
+        long = "platform-node-types",
+        env = "AUTHARIE_PLATFORM_NODE_TYPES",
+        value_delimiter = ',',
+        default_value = "DEV1-M,DEV1-L",
+        long_help = "The node types a platform cluster may use, comma separated"
+    )]
+    pub node_types: Vec<String>,
+
+    #[arg(
+        long = "platform-limit-min-nodes",
+        env = "AUTHARIE_PLATFORM_LIMIT_MIN_NODES",
+        default_value_t = 1,
+        long_help = "The fewest nodes any platform cluster may be given"
+    )]
+    pub limit_min_nodes: u32,
+
+    #[arg(
+        long = "platform-limit-max-nodes",
+        env = "AUTHARIE_PLATFORM_LIMIT_MAX_NODES",
+        default_value_t = 3,
+        long_help = "The most nodes any one platform cluster may scale to"
+    )]
+    pub limit_max_nodes: u32,
+
+    #[arg(
+        long = "platform-limit-max-volume-gib",
+        env = "AUTHARIE_PLATFORM_LIMIT_MAX_VOLUME_GIB",
+        default_value_t = 100,
+        long_help = "The largest volume budget, in GiB, of any platform cluster"
+    )]
+    pub limit_max_volume_gib: u32,
+
+    #[arg(
+        long = "platform-fleet-max-nodes",
+        env = "AUTHARIE_PLATFORM_FLEET_MAX_NODES",
+        default_value_t = 6,
+        long_help = "The most nodes all platform clusters may reach together"
+    )]
+    pub fleet_max_nodes: u32,
 }
 
 impl Default for PlatformClustersArgs {
@@ -454,13 +498,18 @@ impl Default for PlatformClustersArgs {
             scaleway_project_id: None,
             gateway_type: None,
             launch_node_type: "DEV1-M".to_string(),
-            launch_min_nodes: 3,
-            launch_max_nodes: 10,
-            launch_volume_gib: 500,
+            launch_min_nodes: 1,
+            launch_max_nodes: 3,
+            launch_volume_gib: 100,
             starter_node_type: "DEV1-M".to_string(),
             starter_min_nodes: 2,
             starter_max_nodes: 2,
             starter_volume_gib: 40,
+            node_types: vec!["DEV1-M".to_string(), "DEV1-L".to_string()],
+            limit_min_nodes: 1,
+            limit_max_nodes: 3,
+            limit_max_volume_gib: 100,
+            fleet_max_nodes: 6,
         }
     }
 }
@@ -480,6 +529,11 @@ impl fmt::Debug for PlatformClustersArgs {
             .field("starter_min_nodes", &self.starter_min_nodes)
             .field("starter_max_nodes", &self.starter_max_nodes)
             .field("starter_volume_gib", &self.starter_volume_gib)
+            .field("node_types", &self.node_types)
+            .field("limit_min_nodes", &self.limit_min_nodes)
+            .field("limit_max_nodes", &self.limit_max_nodes)
+            .field("limit_max_volume_gib", &self.limit_max_volume_gib)
+            .field("fleet_max_nodes", &self.fleet_max_nodes)
             .finish()
     }
 }
@@ -490,21 +544,44 @@ impl PlatformClustersArgs {
         let project_id = non_blank(self.scaleway_project_id.as_deref())?;
         let mut clusters = PlatformClusters::new(PlatformAccount::new(secret_key, project_id));
         clusters.gateway_type = non_blank(self.gateway_type.as_deref());
-        clusters.launch = ClusterShape {
-            node_type: self.launch_node_type.clone(),
-            min_nodes: self.launch_min_nodes,
-            max_nodes: self.launch_max_nodes,
-            storage_gib: self.launch_volume_gib,
-            ..clusters.launch
-        };
-        clusters.starter = ClusterShape {
-            node_type: self.starter_node_type.clone(),
-            min_nodes: self.starter_min_nodes,
-            max_nodes: self.starter_max_nodes,
-            storage_gib: self.starter_volume_gib,
-            ..clusters.starter
-        };
         Some(clusters)
+    }
+
+    pub fn shapes(&self) -> Result<PlatformShapes, ShapeError> {
+        PlatformShapes::new(
+            ShapeLimits {
+                node_types: self
+                    .node_types
+                    .iter()
+                    .map(|node_type| node_type.trim().to_string())
+                    .filter(|node_type| !node_type.is_empty())
+                    .collect(),
+                min_nodes: self.limit_min_nodes,
+                max_nodes: self.limit_max_nodes,
+                max_volume_gib: self.limit_max_volume_gib,
+                fleet_max_nodes: self.fleet_max_nodes,
+            },
+            ClusterShape::new(
+                self.launch_node_type.trim(),
+                self.launch_min_nodes,
+                self.launch_max_nodes,
+                self.launch_volume_gib,
+            )
+            .map_err(|error| ShapeError::DefaultOutsideLimits {
+                blueprint: "launch",
+                reason: error.to_string(),
+            })?,
+            ClusterShape::new(
+                self.starter_node_type.trim(),
+                self.starter_min_nodes,
+                self.starter_max_nodes,
+                self.starter_volume_gib,
+            )
+            .map_err(|error| ShapeError::DefaultOutsideLimits {
+                blueprint: "starter",
+                reason: error.to_string(),
+            })?,
+        )
     }
 }
 
@@ -1476,9 +1553,14 @@ mod tests {
         assert_eq!(parsed.platform_clusters.scaleway_project_id, None);
         assert_eq!(parsed.platform_clusters.gateway_type, None);
         assert_eq!(parsed.platform_clusters.launch_node_type, "DEV1-M");
-        assert_eq!(parsed.platform_clusters.launch_min_nodes, 3);
-        assert_eq!(parsed.platform_clusters.launch_max_nodes, 10);
-        assert_eq!(parsed.platform_clusters.launch_volume_gib, 500);
+        assert_eq!(parsed.platform_clusters.launch_min_nodes, 1);
+        assert_eq!(parsed.platform_clusters.launch_max_nodes, 3);
+        assert_eq!(parsed.platform_clusters.launch_volume_gib, 100);
+        assert_eq!(parsed.platform_clusters.node_types, ["DEV1-M", "DEV1-L"]);
+        assert_eq!(parsed.platform_clusters.limit_min_nodes, 1);
+        assert_eq!(parsed.platform_clusters.limit_max_nodes, 3);
+        assert_eq!(parsed.platform_clusters.limit_max_volume_gib, 100);
+        assert_eq!(parsed.platform_clusters.fleet_max_nodes, 6);
         assert_eq!(parsed.platform_clusters.starter_node_type, "DEV1-M");
         assert_eq!(parsed.platform_clusters.starter_min_nodes, 2);
         assert_eq!(parsed.platform_clusters.starter_max_nodes, 2);
@@ -1551,24 +1633,62 @@ mod tests {
     fn the_platform_section_reaches_the_scaleway_config_with_its_overrides() {
         let mut args = platform_args(" key ", " proj ", "https://cp", "admin");
         args.platform_clusters.gateway_type = Some("VPC-GW-M".to_string());
-        args.platform_clusters.launch_max_nodes = 12;
-        args.platform_clusters.starter_node_type = "DEV1-L".to_string();
-        args.platform_clusters.starter_volume_gib = 60;
 
         let platform = args.scaleway_config().platform.expect("platform section");
 
         assert_eq!(platform.account.project_id, "proj");
         assert_eq!(platform.account.secret_key.expose(), "key");
         assert_eq!(platform.gateway_type.as_deref(), Some("VPC-GW-M"));
-        assert_eq!(platform.launch.node_type, "DEV1-M");
-        assert_eq!(platform.launch.min_nodes, 3);
-        assert_eq!(platform.launch.max_nodes, 12);
-        assert!(platform.launch.autoscaling);
-        assert_eq!(platform.launch.storage_gib, 500);
-        assert_eq!(platform.starter.node_type, "DEV1-L");
-        assert_eq!(platform.starter.min_nodes, 2);
-        assert!(!platform.starter.autoscaling);
-        assert_eq!(platform.starter.storage_gib, 60);
+    }
+
+    #[test]
+    fn the_chart_defaults_are_the_shapes_and_limits_of_the_spec() {
+        let shapes = PlatformClustersArgs::default()
+            .shapes()
+            .expect("defaults within the limits");
+
+        assert_eq!(shapes.limits.node_types, ["DEV1-M", "DEV1-L"]);
+        assert_eq!((shapes.limits.min_nodes, shapes.limits.max_nodes), (1, 3));
+        assert_eq!(shapes.limits.max_volume_gib, 100);
+        assert_eq!(shapes.limits.fleet_max_nodes, 6);
+        assert_eq!(
+            shapes.launch,
+            ClusterShape::new("DEV1-M", 1, 3, 100).expect("a shape")
+        );
+        assert_eq!(
+            shapes.starter,
+            ClusterShape::new("DEV1-M", 2, 2, 40).expect("a shape")
+        );
+    }
+
+    #[test]
+    fn the_node_types_come_from_a_comma_separated_list() {
+        let parsed = Args::try_parse_from(["autharie", "--platform-node-types", "DEV1-M, DEV1-XL"])
+            .expect("arguments parse");
+
+        let shapes = parsed
+            .platform_clusters
+            .shapes()
+            .expect("within the limits");
+
+        assert_eq!(shapes.limits.node_types, ["DEV1-M", "DEV1-XL"]);
+    }
+
+    /// @spec-shape-18
+    #[test]
+    fn a_default_outside_the_limits_is_refused_naming_the_value() {
+        let args = PlatformClustersArgs {
+            launch_max_nodes: 10,
+            ..PlatformClustersArgs::default()
+        };
+
+        let refused = args
+            .shapes()
+            .expect_err("the Launch default is above the limit");
+
+        let message = refused.to_string();
+        assert!(message.contains("launch"), "{message}");
+        assert!(message.contains("max_nodes 10"), "{message}");
     }
 
     #[test]

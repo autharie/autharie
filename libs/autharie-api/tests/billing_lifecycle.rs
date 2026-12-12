@@ -11,7 +11,9 @@ use autharie_api::{
             delete_deployment::delete_deployment_handler, get_deployment::get_deployment_handler,
             iam_settings::set_iam_settings_handler, subscription::put_subscription_handler,
         },
-        platform::build_dataplane::build_dataplane_handler,
+        platform::{
+            build_dataplane::build_dataplane_handler, shape_options::shape_options_handler,
+        },
     },
     state::AppState,
 };
@@ -21,7 +23,7 @@ use autharie_core::{
     organisation::OrganisationId,
 };
 use autharie_core::{
-    AutharieService, PostgresClusterQueue,
+    AutharieService, PlatformCatalog, PostgresClusterQueue,
     backups::{BucketName, StoreEncryption},
     billing::{
         BillingPeriod, Money, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
@@ -29,7 +31,10 @@ use autharie_core::{
     },
     clusters::ClusterQueue,
     dataplane::{
+        cloud_provider::Money as NodeMoney,
         ports::DataPlaneService,
+        provisioner::ProvisionTarget,
+        shape::{ClusterShape, NodeTypeOffer, PlatformShapes, ShapeLimits},
         value_objects::{
             Capacity, CreateDataplaneCommand, DataPlaneAllocation, PlatformBuilds, Region,
         },
@@ -47,6 +52,41 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+fn a_shape(node_type: &str, min_nodes: u32, max_nodes: u32, volume_gib: u32) -> ClusterShape {
+    ClusterShape::new(node_type, min_nodes, max_nodes, volume_gib).expect("a shape")
+}
+
+fn available() -> PlatformBuilds {
+    PlatformBuilds::Available(
+        PlatformShapes::new(
+            ShapeLimits {
+                node_types: vec!["DEV1-M".to_string(), "DEV1-L".to_string()],
+                min_nodes: 1,
+                max_nodes: 3,
+                max_volume_gib: 100,
+                fleet_max_nodes: 6,
+            },
+            a_shape("DEV1-M", 1, 3, 100),
+            a_shape("DEV1-M", 2, 2, 40),
+        )
+        .expect("defaults within the limits"),
+    )
+}
+
+fn node_catalog() -> PlatformCatalog {
+    let offer = |name: &str, price: u64| NodeTypeOffer {
+        name: name.to_string(),
+        cpu_millis: 3_000,
+        memory_mib: 4_096,
+        monthly_price: NodeMoney::new(price),
+    };
+    PlatformCatalog::Fixed(vec![
+        offer("GP1-S", 9_000),
+        offer("DEV1-L", 3_600),
+        offer("DEV1-M", 1_800),
+    ])
+}
 
 const GATEWAY: &str = "203.0.113.7";
 const DOMAIN: &str = "tenants.autharie.test";
@@ -171,7 +211,9 @@ impl Installation {
     }
 
     fn service(&self) -> AutharieService {
-        AutharieService::new(self.pool.clone()).with_domain(Some(DOMAIN.to_string()))
+        AutharieService::new(self.pool.clone())
+            .with_domain(Some(DOMAIN.to_string()))
+            .with_platform_builds(available())
     }
 
     async fn serve_region(&self) {
@@ -219,6 +261,7 @@ impl Installation {
             },
         )
         .with_domain(Some(DOMAIN.to_string()))
+        .with_platform_builds(available())
     }
 
     fn app(&self) -> Router {
@@ -275,17 +318,87 @@ impl Installation {
         blueprint: &str,
         max_deployments: u32,
     ) -> (StatusCode, Value) {
+        self.ask_to_build_shaped(who, builds, blueprint, max_deployments, None)
+            .await
+    }
+
+    async fn ask_to_build_shaped(
+        &self,
+        who: Identity,
+        builds: PlatformBuilds,
+        blueprint: &str,
+        max_deployments: u32,
+        shape: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut body = json!({
+            "blueprint": blueprint,
+            "region": self.region,
+            "max_deployments": max_deployments,
+        });
+        if let Some(shape) = shape {
+            body["shape"] = shape;
+        }
+
         call(
             &self.build_app(who, builds),
             Method::POST,
             "/platform/dataplanes",
-            Some(json!({
-                "blueprint": blueprint,
-                "region": self.region,
-                "max_deployments": max_deployments,
-            })),
+            Some(body),
         )
         .await
+    }
+
+    fn options_app(&self) -> Router {
+        Router::new()
+            .typed_get(shape_options_handler)
+            .layer(Extension(operator(self.operator)))
+            .with_state(AppState {
+                args: Arc::new(Args::default()),
+                service: self.service().with_platform_catalog(node_catalog()),
+                certificate_source: None,
+                quickwit_search: None,
+                quickwit_traces: None,
+                billing: None,
+                support: None,
+                dataplane_releases: None,
+                dump_store: None,
+            })
+    }
+
+    async fn nodes_in_use(&self) -> u32 {
+        let (status, options) = call(
+            &self.options_app(),
+            Method::GET,
+            &format!("/platform/dataplanes/shape-options?region={}", self.region),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{options}");
+
+        options["data"]["nodes_in_use"].as_u64().expect("a count") as u32
+    }
+
+    async fn fill_fleet_to(&self, nodes: u32) {
+        let held = self.nodes_in_use().await;
+        assert!(held <= nodes, "{held} nodes are already in use elsewhere");
+        if held == nodes {
+            return;
+        }
+
+        sqlx::query(
+            "INSERT INTO data_planes \
+             (id, mode, region, status, capacity_cpu_millis, capacity_memory_mib, \
+              capacity_storage_gib, created_at, updated_at, blueprint, node_type, \
+              min_nodes, max_nodes, volume_gib) \
+             VALUES ($1, 'shared', $2, 'provisioning', 1, 1, 1, now(), now(), 'launch', \
+                     'DEV1-M', 1, $3, 10)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(&self.region)
+        .bind((nodes - held) as i32)
+        .execute(&self.pool)
+        .await
+        .expect("planes holding nodes");
     }
 
     async fn planes_in_region(&self) -> i64 {
@@ -311,7 +424,7 @@ impl Installation {
         let (status, accepted) = self
             .ask_to_build(
                 operator(self.operator),
-                PlatformBuilds::Available,
+                available(),
                 "launch",
                 max_deployments,
             )
@@ -742,7 +855,8 @@ impl Installation {
         .await
         .expect("a credential");
         sqlx::query(
-            "UPDATE data_planes SET mode = 'customer', blueprint = NULL, credential_id = $2 \
+            "UPDATE data_planes SET mode = 'customer', blueprint = NULL, credential_id = $2, \
+             node_type = NULL, min_nodes = NULL, max_nodes = NULL, volume_gib = NULL \
              WHERE id = $1",
         )
         .bind(plane)
@@ -1724,12 +1838,7 @@ async fn turning_a_flag_off_leaves_the_deployments_already_on_it_untouched() {
 async fn an_operator_asking_for_a_launch_plane_gets_one_to_build_and_the_trail_says_so() {
     scenario(async |installation| {
         let (status, accepted) = installation
-            .ask_to_build(
-                operator(installation.operator),
-                PlatformBuilds::Available,
-                "launch",
-                50,
-            )
+            .ask_to_build(operator(installation.operator), available(), "launch", 50)
             .await;
 
         assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
@@ -1761,12 +1870,7 @@ async fn an_operator_asking_for_a_launch_plane_gets_one_to_build_and_the_trail_s
 async fn somebody_who_does_not_operate_the_fleet_cannot_ask_for_a_plane_to_build() {
     scenario(async |installation| {
         let (status, refused) = installation
-            .ask_to_build(
-                user(installation.owner),
-                PlatformBuilds::Available,
-                "launch",
-                50,
-            )
+            .ask_to_build(user(installation.owner), available(), "launch", 50)
             .await;
 
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
@@ -1798,22 +1902,12 @@ async fn without_platform_clusters_a_build_is_refused_and_no_row_exists() {
 async fn a_blueprint_that_is_not_shared_or_not_known_builds_nothing() {
     scenario(async |installation| {
         let (status, refused) = installation
-            .ask_to_build(
-                operator(installation.operator),
-                PlatformBuilds::Available,
-                "starter",
-                50,
-            )
+            .ask_to_build(operator(installation.operator), available(), "starter", 50)
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
 
         let (status, refused) = installation
-            .ask_to_build(
-                operator(installation.operator),
-                PlatformBuilds::Available,
-                "business",
-                50,
-            )
+            .ask_to_build(operator(installation.operator), available(), "business", 50)
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
 
@@ -2195,6 +2289,251 @@ async fn a_customer_cloud_plane_failed_as_silent_keeps_its_subscription_open() {
         let [(.., None)] = subscriptions.as_slice() else {
             panic!("one open subscription, got {subscriptions:?}");
         };
+    })
+    .await;
+}
+
+async fn a_plane_row(installation: &Installation, plane: Uuid) -> (String, i32, i32, i32) {
+    sqlx::query_as(
+        "SELECT node_type, min_nodes, max_nodes, volume_gib FROM data_planes WHERE id = $1",
+    )
+    .bind(plane)
+    .fetch_one(&installation.pool)
+    .await
+    .expect("the shape columns")
+}
+
+fn the_plane(accepted: &Value) -> Uuid {
+    accepted["data"]["id"]
+        .as_str()
+        .expect("an id")
+        .parse()
+        .expect("a uuid")
+}
+
+/// @spec-shape-1
+#[tokio::test]
+async fn a_build_with_no_shape_gets_the_launch_default_and_the_worker_is_asked_for_it() {
+    scenario(async |installation| {
+        let (status, accepted) = installation
+            .ask_to_build(operator(installation.operator), available(), "launch", 50)
+            .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+        assert_eq!(
+            accepted["data"]["shape"],
+            json!({ "node_type": "DEV1-M", "min_nodes": 1, "max_nodes": 3, "volume_gib": 100 }),
+            "{accepted}"
+        );
+        let plane = the_plane(&accepted);
+        assert_eq!(
+            a_plane_row(installation, plane).await,
+            ("DEV1-M".to_string(), 1, 3, 100)
+        );
+
+        let claimed = installation
+            .queue()
+            .claim(Duration::from_secs(60), 100)
+            .await
+            .expect("the claim ran");
+        let claim = claimed
+            .iter()
+            .find(|claimed| claimed.data_plane.id.0 == plane)
+            .expect("the plane was claimed");
+        assert_eq!(
+            claim.target,
+            ProvisionTarget::Platform {
+                blueprint: autharie_core::dataplane::blueprint::ClusterBlueprint::Launch,
+                shape: a_shape("DEV1-M", 1, 3, 100),
+            }
+        );
+    })
+    .await;
+}
+
+/// @spec-shape-2
+#[tokio::test]
+async fn a_build_with_a_shape_answers_accepted_and_the_plane_carries_it() {
+    scenario(async |installation| {
+        let (status, accepted) = installation
+            .ask_to_build_shaped(
+                operator(installation.operator),
+                available(),
+                "launch",
+                50,
+                Some(json!({
+                    "node_type": "DEV1-L", "min_nodes": 1, "max_nodes": 2, "volume_gib": 50
+                })),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+        assert_eq!(
+            accepted["data"]["shape"]["node_type"], "DEV1-L",
+            "{accepted}"
+        );
+        assert_eq!(
+            a_plane_row(installation, the_plane(&accepted)).await,
+            ("DEV1-L".to_string(), 1, 2, 50)
+        );
+    })
+    .await;
+}
+
+/// @spec-shape-3
+#[tokio::test]
+async fn a_shape_outside_the_limits_is_refused_naming_the_field_and_no_plane_exists() {
+    scenario(async |installation| {
+        for (shape, field) in [
+            (
+                json!({ "node_type": "GP1-S", "min_nodes": 1, "max_nodes": 2, "volume_gib": 50 }),
+                "node_type",
+            ),
+            (
+                json!({ "node_type": "DEV1-M", "min_nodes": 1, "max_nodes": 4, "volume_gib": 50 }),
+                "max_nodes",
+            ),
+            (
+                json!({ "node_type": "DEV1-M", "min_nodes": 0, "max_nodes": 2, "volume_gib": 50 }),
+                "min_nodes",
+            ),
+            (
+                json!({ "node_type": "DEV1-M", "min_nodes": 1, "max_nodes": 2, "volume_gib": 200 }),
+                "volume_gib",
+            ),
+        ] {
+            let (status, refused) = installation
+                .ask_to_build_shaped(
+                    operator(installation.operator),
+                    available(),
+                    "launch",
+                    50,
+                    Some(shape),
+                )
+                .await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {refused}");
+            assert_eq!(refused["code"], "E_INVALID_SHAPE", "{refused}");
+            assert!(
+                refused["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(field)),
+                "{field}: {refused}"
+            );
+        }
+
+        assert_eq!(installation.planes_in_region().await, 0);
+    })
+    .await;
+}
+
+/// @spec-shape-4
+#[tokio::test]
+async fn a_build_past_the_fleet_cap_is_refused_and_no_plane_exists() {
+    scenario(async |installation| {
+        installation.fill_fleet_to(5).await;
+        let planes = installation.planes_in_region().await;
+
+        let (status, refused) = installation
+            .ask_to_build_shaped(
+                operator(installation.operator),
+                available(),
+                "launch",
+                50,
+                Some(json!({
+                    "node_type": "DEV1-M", "min_nodes": 1, "max_nodes": 2, "volume_gib": 50
+                })),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_FLEET_CAP_REACHED", "{refused}");
+        let message = refused["message"].as_str().expect("a message");
+        assert!(
+            message.contains('6') && message.contains('5') && message.contains('2'),
+            "{message}"
+        );
+        assert_eq!(installation.planes_in_region().await, planes);
+    })
+    .await;
+}
+
+/// @spec-shape-5
+#[tokio::test]
+async fn a_starter_deployment_past_the_fleet_cap_is_refused_and_no_row_exists() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        installation.fill_fleet_to(5).await;
+        let before = installation.rows_of(organisation).await;
+
+        let (status, refused) = installation.ask_for(organisation, "starter", &tier).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_FLEET_CAP_REACHED", "{refused}");
+        assert_eq!(installation.rows_of(organisation).await, before);
+        assert_eq!(installation.exclusive_planes_of(organisation).await, 0);
+    })
+    .await;
+}
+
+/// @spec-shape-15
+#[tokio::test]
+async fn the_shape_options_list_what_may_be_built_and_need_the_right_to_view_the_estate() {
+    scenario(async |installation| {
+        let (status, options) = call(
+            &installation.options_app(),
+            Method::GET,
+            &format!(
+                "/platform/dataplanes/shape-options?region={}",
+                installation.region
+            ),
+            None,
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{options}");
+        let data = &options["data"];
+        let names: Vec<&str> = data["node_types"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(|offer| offer["name"].as_str())
+            .collect();
+        assert_eq!(names, ["DEV1-M", "DEV1-L"], "{options}");
+        assert_eq!(data["node_types"][0]["monthly_price"], 1_800, "{options}");
+        assert_eq!(data["node_types"][0]["cpu_millis"], 3_000, "{options}");
+        assert_eq!(data["limits"]["fleet_max_nodes"], 6, "{options}");
+        assert_eq!(data["limits"]["max_volume_gib"], 100, "{options}");
+        assert_eq!(data["launch"]["max_nodes"], 3, "{options}");
+        assert_eq!(data["starter"]["min_nodes"], 2, "{options}");
+        assert!(data["nodes_in_use"].is_u64(), "{options}");
+
+        let forbidden = Router::new()
+            .typed_get(shape_options_handler)
+            .layer(Extension(user(installation.owner)))
+            .with_state(AppState {
+                args: Arc::new(Args::default()),
+                service: installation.service().with_platform_catalog(node_catalog()),
+                certificate_source: None,
+                quickwit_search: None,
+                quickwit_traces: None,
+                billing: None,
+                support: None,
+                dataplane_releases: None,
+                dump_store: None,
+            });
+        let (status, refused) = call(
+            &forbidden,
+            Method::GET,
+            &format!(
+                "/platform/dataplanes/shape-options?region={}",
+                installation.region
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     })
     .await;
 }

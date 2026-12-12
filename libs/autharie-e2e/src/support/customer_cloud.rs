@@ -404,6 +404,10 @@ impl DataPlaneRepository for Platform {
         Ok(Removal::Removed)
     }
 
+    async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+        Ok(0)
+    }
+
     async fn save(&self, dataplane: &DataPlane) -> Result<(), CoreError> {
         let mut state = self.state();
         match state.planes.iter_mut().find(|row| row.id == dataplane.id) {

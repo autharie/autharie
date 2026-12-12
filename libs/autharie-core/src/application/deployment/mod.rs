@@ -352,7 +352,8 @@ impl DeploymentService for AutharieService {
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
             offer_override_repository,
-        );
+        )
+        .with_platform_builds(self.platform_builds());
 
         let deployment = deployments.create_deployment(identity, command).await?;
         self.refuse_platform_hostname(&deployment)?;

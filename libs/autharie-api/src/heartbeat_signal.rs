@@ -97,6 +97,9 @@ mod tests {
         let dp = DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),
@@ -125,6 +128,9 @@ mod tests {
         let dp = DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),
@@ -153,6 +159,9 @@ mod tests {
         let dp = DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),

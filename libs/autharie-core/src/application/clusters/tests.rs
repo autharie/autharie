@@ -21,6 +21,7 @@ use autharie_domain::{
             ClusterProvisioner, ProvisionError, ProvisionRequest, ProvisionTarget,
             ProvisionedCluster,
         },
+        shape::ClusterShape,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneStatus, DeploymentResources,
             Region,
@@ -102,15 +103,21 @@ fn launch_plane() -> DataPlane {
             .and_then(|capacity| capacity.with_max_deployments(50))
             .expect("capacity"),
         ClusterBlueprint::Launch,
+        launch_shape(),
     )
+}
+
+fn launch_shape() -> ClusterShape {
+    ClusterShape::new("DEV1-M", 1, 3, 100).expect("a shape")
 }
 
 fn claimed_launch(plane: DataPlane) -> ClaimedCluster {
     ClaimedCluster {
-        data_plane: plane,
         target: ProvisionTarget::Platform {
             blueprint: ClusterBlueprint::Launch,
+            shape: plane.shape.clone().expect("a plane to build has a shape"),
         },
+        data_plane: plane,
         resources: DeploymentResources::DEFAULT,
     }
 }
@@ -494,7 +501,8 @@ async fn a_claimed_launch_plane_is_built_for_no_owner_and_ends_with_its_binding_
     assert_eq!(
         provisioner.targets.lock().expect("lock")[0],
         ProvisionTarget::Platform {
-            blueprint: ClusterBlueprint::Launch
+            blueprint: ClusterBlueprint::Launch,
+            shape: launch_shape(),
         }
     );
     assert_eq!(provisioner.requests.lock().expect("lock")[0].1, None);

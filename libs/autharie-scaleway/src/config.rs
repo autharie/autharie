@@ -1,6 +1,6 @@
 use std::{fmt, time::Duration};
 
-use autharie_domain::dataplane::{blueprint::ClusterBlueprint, credential::SecretString};
+use autharie_domain::dataplane::credential::SecretString;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.scaleway.com";
 
@@ -61,43 +61,10 @@ impl fmt::Debug for PlatformAccount {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClusterShape {
-    pub node_type: String,
-    pub min_nodes: u32,
-    pub max_nodes: u32,
-    pub autoscaling: bool,
-    pub storage_gib: u32,
-}
-
-impl ClusterShape {
-    pub fn launch() -> Self {
-        Self {
-            node_type: "DEV1-M".to_string(),
-            min_nodes: 3,
-            max_nodes: 10,
-            autoscaling: true,
-            storage_gib: 500,
-        }
-    }
-
-    pub fn starter() -> Self {
-        Self {
-            node_type: "DEV1-M".to_string(),
-            min_nodes: 2,
-            max_nodes: 2,
-            autoscaling: false,
-            storage_gib: 40,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct PlatformClusters {
     pub account: PlatformAccount,
     pub gateway_type: Option<String>,
-    pub launch: ClusterShape,
-    pub starter: ClusterShape,
 }
 
 impl PlatformClusters {
@@ -105,15 +72,6 @@ impl PlatformClusters {
         Self {
             account,
             gateway_type: None,
-            launch: ClusterShape::launch(),
-            starter: ClusterShape::starter(),
-        }
-    }
-
-    pub fn shape(&self, blueprint: ClusterBlueprint) -> &ClusterShape {
-        match blueprint {
-            ClusterBlueprint::Launch => &self.launch,
-            ClusterBlueprint::Starter => &self.starter,
         }
     }
 }

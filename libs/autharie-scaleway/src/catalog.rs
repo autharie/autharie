@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 
-use autharie_domain::dataplane::{
-    cloud_provider::{
-        CatalogError, ControlPlaneKind, ControlPlaneOffer, ControlPlaneOfferId, Money, NodeOffer,
-        NodeType, Provider, ProviderCatalog, ProviderOffers,
+use autharie_domain::{
+    CoreError,
+    dataplane::{
+        cloud_provider::{
+            CatalogError, ControlPlaneKind, ControlPlaneOffer, ControlPlaneOfferId, Money,
+            NodeOffer, NodeType, Provider, ProviderCatalog, ProviderOffers,
+        },
+        credential::{CloudCredentialId, CloudCredentialStore, CredentialError},
+        shape::{NodeTypeOffer, PlatformNodeCatalog},
+        value_objects::Region,
     },
-    credential::{CloudCredentialId, CloudCredentialStore, CredentialError},
-    value_objects::Region,
 };
 use tracing::warn;
 
@@ -19,6 +23,8 @@ use crate::{
 };
 
 const HOURS_PER_MONTH: f64 = 720.0;
+const PLATFORM_HOURS_PER_MONTH: f64 = 730.0;
+const MIB: u64 = 1024 * 1024;
 const CLUSTER_TYPE_SHORTAGE: &str = "shortage";
 const PRODUCT_CATALOG_PATH: &str = "/product-catalog/v2alpha1/public-catalog/products";
 
@@ -150,6 +156,61 @@ impl<S: CloudCredentialStore> ProviderCatalog for ScalewayCatalog<S> {
         let session =
             Session::open(&self.http, &secret).map_err(|_| CatalogError::CredentialRejected)?;
         self.read(&session, region).await
+    }
+}
+
+pub struct ScalewayPlatformCatalog {
+    http: Http,
+    config: ScalewayConfig,
+}
+
+impl ScalewayPlatformCatalog {
+    pub fn new(config: ScalewayConfig) -> Result<Self, ScalewayError> {
+        Ok(Self {
+            http: Http::new(&config)?,
+            config,
+        })
+    }
+}
+
+impl PlatformNodeCatalog for ScalewayPlatformCatalog {
+    async fn node_types(&self, region: &Region) -> Result<Vec<NodeTypeOffer>, CoreError> {
+        let platform =
+            self.config
+                .platform
+                .as_ref()
+                .ok_or_else(|| CoreError::ProvisioningUnavailable {
+                    reason: "platform clusters are not configured on this installation".to_string(),
+                })?;
+        let session = Session::platform(&self.http, &platform.account)?;
+        let layout = Layout::new(&self.config, region.as_str());
+
+        let servers: ServerTypeList =
+            session
+                .get(&layout.server_types(), &[])
+                .await
+                .map_err(|error| {
+                    CoreError::InternalError(format!(
+                        "scaleway could not list the node types: {error}"
+                    ))
+                })?;
+
+        let mut offers: Vec<NodeTypeOffer> = servers
+            .servers
+            .into_iter()
+            .filter_map(|(name, server)| {
+                Some(NodeTypeOffer {
+                    name,
+                    cpu_millis: server.ncpus.saturating_mul(1000),
+                    memory_mib: u32::try_from(server.ram / MIB).unwrap_or(u32::MAX),
+                    monthly_price: Money::new(to_minor_units(
+                        server.hourly_price * PLATFORM_HOURS_PER_MONTH,
+                    )?),
+                })
+            })
+            .collect();
+        offers.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(offers)
     }
 }
 

@@ -10,4 +10,6 @@ pub mod inventory;
 pub mod ports;
 pub mod provisioner;
 pub mod service;
+pub mod shape;
+pub mod shape_options;
 pub mod value_objects;

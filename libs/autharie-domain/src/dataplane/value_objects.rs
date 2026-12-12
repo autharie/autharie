@@ -8,7 +8,11 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::{
     CoreError,
-    dataplane::{blueprint::ClusterBlueprint, credential::CloudCredentialId},
+    dataplane::{
+        blueprint::ClusterBlueprint,
+        credential::CloudCredentialId,
+        shape::{ClusterShape, PlatformShapes},
+    },
     deployments::DeploymentId,
     organisation::OrganisationId,
 };
@@ -280,11 +284,12 @@ pub struct BuildDataplaneCommand {
     pub blueprint: ClusterBlueprint,
     pub region: Region,
     pub max_deployments: u32,
+    pub shape: Option<ClusterShape>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlatformBuilds {
-    Available,
+    Available(PlatformShapes),
     Unavailable,
 }
 

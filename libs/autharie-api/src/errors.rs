@@ -1,9 +1,23 @@
 use autharie_core::{
-    CoreError, agents::AgentError, announcements::AnnouncementError, api_tokens::ApiTokenError,
-    auth_pages::AuthPageError, backups::keys::KeyError, billing::BillingError,
-    custom_domains::CustomDomainError, dataplane::credential::CredentialError,
-    exit_surveys::ExitSurveyError, iam::IamError, revenue::RevenueError, smtp::SmtpError,
-    support::SupportError, themes::ThemeError, webhooks::WebhookError,
+    CoreError,
+    agents::AgentError,
+    announcements::AnnouncementError,
+    api_tokens::ApiTokenError,
+    auth_pages::AuthPageError,
+    backups::keys::KeyError,
+    billing::BillingError,
+    custom_domains::CustomDomainError,
+    dataplane::{
+        credential::CredentialError,
+        shape::{ReshapeError, ShapeError},
+    },
+    exit_surveys::ExitSurveyError,
+    iam::IamError,
+    revenue::RevenueError,
+    smtp::SmtpError,
+    support::SupportError,
+    themes::ThemeError,
+    webhooks::WebhookError,
 };
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
@@ -60,6 +74,18 @@ pub enum ApiError {
 
     #[error("{reason}")]
     UnsupportedMediaType { reason: String },
+
+    #[error("{reason}")]
+    InvalidShape { reason: String },
+
+    #[error("{reason}")]
+    FleetCapReached { reason: String },
+
+    #[error("{reason}")]
+    ReshapeRefused { reason: String },
+
+    #[error("{reason}")]
+    ShapeTooSmall { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -209,6 +235,42 @@ impl IntoResponse for ApiError {
                 Json(ApiErrorResponse::new(
                     "E_UNSUPPORTED_MEDIA_TYPE",
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::InvalidShape { reason } => (
+                StatusCode::BAD_REQUEST,
+                Json(ApiErrorResponse::new(
+                    "E_INVALID_SHAPE",
+                    StatusCode::BAD_REQUEST,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::FleetCapReached { reason } => (
+                StatusCode::CONFLICT,
+                Json(ApiErrorResponse::new(
+                    "E_FLEET_CAP_REACHED",
+                    StatusCode::CONFLICT,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::ReshapeRefused { reason } => (
+                StatusCode::CONFLICT,
+                Json(ApiErrorResponse::new(
+                    "E_RESHAPE_REFUSED",
+                    StatusCode::CONFLICT,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::ShapeTooSmall { reason } => (
+                StatusCode::CONFLICT,
+                Json(ApiErrorResponse::new(
+                    "E_SHAPE_TOO_SMALL",
+                    StatusCode::CONFLICT,
                     reason,
                 )),
             )
@@ -441,6 +503,18 @@ impl From<CoreError> for ApiError {
                     reason: "the identity provider could not be reached to prepare the invitee's account".to_string(),
                 }
             }
+            CoreError::Shape(ShapeError::FleetCapReached { .. }) => ApiError::FleetCapReached {
+                reason: value.to_string(),
+            },
+            CoreError::Shape(_) => ApiError::InvalidShape {
+                reason: value.to_string(),
+            },
+            CoreError::Reshape(ReshapeError::TooSmall { .. }) => ApiError::ShapeTooSmall {
+                reason: value.to_string(),
+            },
+            CoreError::Reshape(_) => ApiError::ReshapeRefused {
+                reason: value.to_string(),
+            },
             CoreError::Provision(_) => ApiError::BadGateway {
                 reason: value.to_string(),
             },
@@ -778,6 +852,51 @@ mod tests {
         })
         .into_response();
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn the_shape_refusals_carry_their_own_code_and_status() {
+        use axum::body::to_bytes;
+
+        for (refused, status, code) in [
+            (
+                CoreError::Shape(ShapeError::Volume {
+                    volume_gib: 200,
+                    max_volume_gib: 100,
+                }),
+                StatusCode::BAD_REQUEST,
+                "E_INVALID_SHAPE",
+            ),
+            (
+                CoreError::Shape(ShapeError::FleetCapReached {
+                    cap: 6,
+                    in_use: 5,
+                    adding: 2,
+                }),
+                StatusCode::CONFLICT,
+                "E_FLEET_CAP_REACHED",
+            ),
+            (
+                CoreError::Reshape(ReshapeError::AlreadyPending),
+                StatusCode::CONFLICT,
+                "E_RESHAPE_REFUSED",
+            ),
+            (
+                CoreError::Reshape(ReshapeError::TooSmall {
+                    reason: "volume".to_string(),
+                }),
+                StatusCode::CONFLICT,
+                "E_SHAPE_TOO_SMALL",
+            ),
+        ] {
+            let response = ApiError::from(refused).into_response();
+            assert_eq!(response.status(), status);
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("a body");
+            let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+            assert_eq!(body["code"], code);
+        }
     }
 
     #[test]

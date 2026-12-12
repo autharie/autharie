@@ -22,6 +22,7 @@ use autharie_domain::{
         herald_identity::HeraldBinding,
         inventory::{ProvisionedResource, ResourceKind},
         provisioner::{ClusterProvisioner, ProvisionError, ProvisionRequest, ProvisionTarget},
+        shape::{ClusterShape, PlatformNodeCatalog},
         value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, DeploymentResources, Region},
     },
     deployments::DeploymentId,
@@ -36,8 +37,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 use crate::{
-    PlatformAccount, PlatformClusters, ScalewayCatalog, ScalewayConfig, ScalewayProvisioner,
-    ScalewayVerifier,
+    PlatformAccount, PlatformClusters, ScalewayCatalog, ScalewayConfig, ScalewayPlatformCatalog,
+    ScalewayProvisioner, ScalewayVerifier,
     fakes::{FakeBootstrapper, FakeInventory, FakeRepository, FakeStore},
 };
 
@@ -1277,14 +1278,30 @@ fn platform_harness(
 
 impl Harness {
     fn platform_request(&self, blueprint: ClusterBlueprint) -> ProvisionRequest {
+        let shape = match blueprint {
+            ClusterBlueprint::Launch => a_shape(3, 10, 500),
+            ClusterBlueprint::Starter => a_shape(2, 2, 40),
+        };
+        self.platform_request_shaped(blueprint, shape)
+    }
+
+    fn platform_request_shaped(
+        &self,
+        blueprint: ClusterBlueprint,
+        shape: ClusterShape,
+    ) -> ProvisionRequest {
         ProvisionRequest {
             data_plane_id: self.data_plane_id,
             owner: None,
             region: Region::new("fr-par"),
             minimum: DeploymentResources::DEFAULT,
-            target: ProvisionTarget::Platform { blueprint },
+            target: ProvisionTarget::Platform { blueprint, shape },
         }
     }
+}
+
+fn a_shape(min_nodes: u32, max_nodes: u32, volume_gib: u32) -> ClusterShape {
+    ClusterShape::new("DEV1-M", min_nodes, max_nodes, volume_gib).expect("a shape")
 }
 
 fn exclusive_data_plane(id: DataPlaneId) -> DataPlane {
@@ -1306,6 +1323,7 @@ fn launch_data_plane(id: DataPlaneId) -> DataPlane {
         Region::new("fr-par"),
         Capacity::new(1000, 1024, 1).expect("capacity"),
         ClusterBlueprint::Launch,
+        a_shape(3, 10, 500),
     );
     data_plane.id = id;
     data_plane
@@ -1695,6 +1713,63 @@ async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
     assert_eq!(cluster.capacity.memory_mib(), 40_960);
     assert_eq!(cluster.capacity.storage_gib(), 500);
     assert_eq!(harness.bootstrapper.owners(), vec![None]);
+}
+
+#[tokio::test]
+async fn a_platform_build_follows_the_shape_the_plane_carries() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    let pool = mock_platform_pool(
+        &server,
+        r#"{"node_type":"DEV1-M","size":1,"autoscaling":true,"min_size":1,"max_size":2,"public_ip_disabled":true,"autohealing":true}"#,
+    );
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let cluster = harness
+        .provisioner
+        .provision(harness.platform_request_shaped(ClusterBlueprint::Launch, a_shape(1, 2, 50)))
+        .await
+        .expect("provision");
+
+    pool.assert_hits_async(1).await;
+    mocks.cluster.assert_hits_async(1).await;
+    assert_eq!(cluster.capacity.cpu_millis(), 6_000);
+    assert_eq!(cluster.capacity.storage_gib(), 50);
+}
+
+#[tokio::test]
+async fn the_platform_catalog_lists_node_types_with_resources_and_a_monthly_price() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    let catalog = ScalewayPlatformCatalog::new(platform_config(&server, None)).expect("a catalog");
+
+    let offers = catalog
+        .node_types(&Region::new("fr-par"))
+        .await
+        .expect("listed");
+
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].name, "DEV1-M");
+    assert_eq!(offers[0].cpu_millis, 3_000);
+    assert_eq!(offers[0].memory_mib, 4_096);
+    assert_eq!(offers[0].monthly_price.minor_units(), 1_460);
+}
+
+#[tokio::test]
+async fn without_platform_clusters_the_catalog_is_unavailable() {
+    let server = MockServer::start_async().await;
+    let catalog = ScalewayPlatformCatalog::new(config(&server)).expect("a catalog");
+
+    let refused = catalog
+        .node_types(&Region::new("fr-par"))
+        .await
+        .expect_err("no platform account");
+
+    assert!(matches!(refused, CoreError::ProvisioningUnavailable { .. }));
 }
 
 #[tokio::test]

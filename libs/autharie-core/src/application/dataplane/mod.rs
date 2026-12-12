@@ -11,6 +11,8 @@ use autharie_domain::{
         herald_identity::RegisteredDataPlane,
         ports::DataPlaneService,
         service::DataPlaneServiceImpl,
+        shape::ShapeOptions,
+        shape_options::{ShapeOptionsService, ShapeOptionsServiceImpl},
         value_objects::{
             BuildDataplaneCommand, CreateDataplaneCommand, DataPlaneId,
             ListDataPlaneDeploymentsCommand, ServiceIntent,
@@ -34,6 +36,24 @@ use crate::{
     infrastructure::role::permissions_in,
     policy::{AuthariePolicy, PlatformRightsPolicy},
 };
+
+impl ShapeOptionsService for AutharieService {
+    #[transactional(data_plane)]
+    async fn shape_options(
+        &self,
+        identity: Identity,
+        region: Region,
+    ) -> Result<ShapeOptions, CoreError> {
+        ShapeOptionsServiceImpl::new(
+            data_plane_repository,
+            PlatformRightsPolicy::new(),
+            self.platform_catalog(),
+            self.platform_builds(),
+        )
+        .shape_options(identity, region)
+        .await
+    }
+}
 
 impl DataPlaneService for AutharieService {
     #[transactional(data_plane, deployment, fleet_audit)]

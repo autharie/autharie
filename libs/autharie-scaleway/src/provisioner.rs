@@ -13,6 +13,7 @@ use autharie_domain::{
             ClusterProvisioner, ProvisionError, ProvisionRequest, ProvisionTarget,
             ProvisionedCluster,
         },
+        shape::ClusterShape,
         value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, Region},
     },
     organisation::OrganisationId,
@@ -22,7 +23,7 @@ use tokio::time::sleep;
 use tracing::{info, warn};
 
 use crate::{
-    config::{ClusterShape, PlatformClusters, ScalewayConfig},
+    config::{PlatformClusters, ScalewayConfig},
     error::{ApiError, ScalewayError},
     http::{Http, Session},
     layout::Layout,
@@ -382,7 +383,7 @@ where
             size: spec.shape.min_nodes,
             bounds: spec
                 .shape
-                .autoscaling
+                .autoscaling()
                 .then_some((spec.shape.min_nodes, spec.shape.max_nodes)),
             private_nodes: true,
         };
@@ -774,17 +775,17 @@ where
                 self.finish(&session, &layout, &data_plane_id, capacity, outcome)
                     .await
             }
-            ProvisionTarget::Platform { blueprint } => {
+            ProvisionTarget::Platform { shape, .. } => {
                 let platform = self.platform()?;
                 let session = Session::platform(&self.http, &platform.account)?;
-                let shape = platform.shape(blueprint);
+                let shape = &shape;
                 let capacity = self
                     .capacity(
                         &session,
                         &layout,
                         &shape.node_type,
                         shape.max_nodes,
-                        shape.storage_gib.max(minimum.storage_gib),
+                        shape.volume_gib.max(minimum.storage_gib),
                     )
                     .await?;
                 let control_plane = self.mutualized_control_plane(&session, &layout).await?;

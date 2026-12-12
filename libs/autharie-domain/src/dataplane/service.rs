@@ -195,11 +195,11 @@ where
             .require(identity.clone(), PlatformRight::OperateFleet)
             .await?;
 
-        if self.platform_builds == PlatformBuilds::Unavailable {
+        let PlatformBuilds::Available(shapes) = &self.platform_builds else {
             return Err(CoreError::ProvisioningUnavailable {
                 reason: "platform clusters are not configured on this installation".to_string(),
             });
-        }
+        };
 
         if command.blueprint != ClusterBlueprint::Launch {
             return Err(CoreError::BlueprintNotShared {
@@ -208,11 +208,19 @@ where
         }
 
         let capacity = Capacity::new(1, 1, 1)?.with_max_deployments(command.max_deployments)?;
+        let shape = command.shape.unwrap_or_else(|| shapes.launch.clone());
+        shapes.limits.admit(&shape)?;
+        shapes.limits.admit_in_fleet(
+            self.dataplane_repository.nodes_in_use().await?,
+            shape.max_nodes,
+        )?;
+
         let dataplane = DataPlane::to_build(
             DataPlaneAllocation::Shared,
             command.region,
             capacity,
             ClusterBlueprint::Launch,
+            shape,
         );
         self.dataplane_repository.save(&dataplane).await?;
 
@@ -554,6 +562,7 @@ mod tests {
     use crate::dataplane::blueprint::ClusterBlueprint;
     use crate::dataplane::herald_identity::NoIdentities;
     use crate::dataplane::ports::Removal;
+    use crate::dataplane::shape::{ClusterShape, PlatformShapes, ShapeError, ShapeLimits};
     use crate::dataplane::value_objects::DataPlaneAllocation;
     use crate::platform::fixtures::Granting;
     use crate::{
@@ -667,6 +676,9 @@ mod tests {
         DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),
@@ -698,6 +710,9 @@ mod tests {
             kept.lock().expect("the writes").push(dataplane.clone());
             Box::pin(async { Ok(()) })
         });
+        dataplanes
+            .expect_nodes_in_use()
+            .returning(|| Box::pin(async { Ok(0) }));
 
         (dataplanes, written)
     }
@@ -876,7 +891,124 @@ mod tests {
             blueprint,
             region: Region::new("fr-par"),
             max_deployments,
+            shape: None,
         }
+    }
+
+    fn shape(node_type: &str, min_nodes: u32, max_nodes: u32, volume_gib: u32) -> ClusterShape {
+        ClusterShape::new(node_type, min_nodes, max_nodes, volume_gib).expect("a shape")
+    }
+
+    fn shapes() -> PlatformShapes {
+        PlatformShapes::new(
+            ShapeLimits {
+                node_types: vec!["DEV1-M".to_string(), "DEV1-L".to_string()],
+                min_nodes: 1,
+                max_nodes: 3,
+                max_volume_gib: 100,
+                fleet_max_nodes: 6,
+            },
+            shape("DEV1-M", 1, 3, 100),
+            shape("DEV1-M", 2, 2, 40),
+        )
+        .expect("defaults within the limits")
+    }
+
+    fn available() -> PlatformBuilds {
+        PlatformBuilds::Available(shapes())
+    }
+
+    async fn building_with(
+        in_use: u32,
+        command: BuildDataplaneCommand,
+    ) -> (Result<DataPlane, CoreError>, Arc<Mutex<Vec<DataPlane>>>) {
+        let written: Arc<Mutex<Vec<DataPlane>>> = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&written);
+        let mut dataplanes = MockDataPlaneRepository::new();
+        dataplanes.expect_save().returning(move |dataplane| {
+            kept.lock().expect("the writes").push(dataplane.clone());
+            Box::pin(async { Ok(()) })
+        });
+        dataplanes
+            .expect_nodes_in_use()
+            .returning(move || Box::pin(async move { Ok(in_use) }));
+        let (service, _) = builder(dataplanes, operating(), available());
+
+        let built = service.build_dataplane(identity("somebody"), command).await;
+
+        (built, written)
+    }
+
+    /// @spec-shape-1
+    #[tokio::test]
+    async fn a_build_with_no_shape_gets_the_launch_default() {
+        let (built, written) = building_with(0, build_command(ClusterBlueprint::Launch, 50)).await;
+
+        let built = built.expect("requested");
+        assert_eq!(built.shape, Some(shape("DEV1-M", 1, 3, 100)));
+        assert_eq!(
+            written.lock().expect("the writes")[0].shape,
+            Some(shape("DEV1-M", 1, 3, 100))
+        );
+    }
+
+    /// @spec-shape-2
+    #[tokio::test]
+    async fn a_build_with_a_shape_within_the_limits_carries_it() {
+        let asked = shape("DEV1-L", 1, 2, 50);
+        let command = BuildDataplaneCommand {
+            shape: Some(asked.clone()),
+            ..build_command(ClusterBlueprint::Launch, 50)
+        };
+
+        let (built, _) = building_with(0, command).await;
+
+        assert_eq!(built.expect("requested").shape, Some(asked));
+    }
+
+    /// @spec-shape-3
+    #[tokio::test]
+    async fn a_build_outside_the_limits_is_refused_and_writes_nothing() {
+        for (asked, field) in [
+            (shape("GP1-S", 1, 2, 50), "node_type"),
+            (shape("DEV1-M", 1, 4, 50), "max_nodes"),
+            (shape("DEV1-M", 1, 2, 200), "volume_gib"),
+        ] {
+            let command = BuildDataplaneCommand {
+                shape: Some(asked),
+                ..build_command(ClusterBlueprint::Launch, 50)
+            };
+
+            let (built, written) = building_with(0, command).await;
+
+            let refused = built.expect_err("outside the limits");
+            assert!(
+                matches!(refused, CoreError::Shape(ref error) if error.to_string().contains(field)),
+                "{refused}"
+            );
+            assert!(written.lock().expect("the writes").is_empty());
+        }
+    }
+
+    /// @spec-shape-4
+    #[tokio::test]
+    async fn a_build_past_the_fleet_cap_is_refused_and_writes_nothing() {
+        let command = BuildDataplaneCommand {
+            shape: Some(shape("DEV1-M", 1, 2, 50)),
+            ..build_command(ClusterBlueprint::Launch, 50)
+        };
+
+        let (built, written) = building_with(5, command).await;
+
+        assert!(matches!(
+            built.expect_err("past the cap"),
+            CoreError::Shape(ShapeError::FleetCapReached {
+                cap: 6,
+                in_use: 5,
+                adding: 2
+            })
+        ),);
+        assert!(written.lock().expect("the writes").is_empty());
     }
 
     fn operating() -> Granting {
@@ -887,7 +1019,7 @@ mod tests {
     #[tokio::test]
     async fn an_operator_asking_for_a_launch_plane_saves_one_to_build_and_records_it() {
         let (dataplanes, written) = holding(plane(DataPlaneStatus::Active, None));
-        let (service, recorded) = builder(dataplanes, operating(), PlatformBuilds::Available);
+        let (service, recorded) = builder(dataplanes, operating(), available());
 
         let built = service
             .build_dataplane(
@@ -921,7 +1053,7 @@ mod tests {
         let (service, recorded) = builder(
             dataplanes,
             Granting::only(crate::platform::PlatformRight::ViewEstate),
-            PlatformBuilds::Available,
+            available(),
         );
 
         let refused = service
@@ -965,7 +1097,7 @@ mod tests {
     async fn a_starter_cluster_cannot_be_built_as_a_shared_plane() {
         let mut dataplanes = MockDataPlaneRepository::new();
         dataplanes.expect_save().never();
-        let (service, recorded) = builder(dataplanes, operating(), PlatformBuilds::Available);
+        let (service, recorded) = builder(dataplanes, operating(), available());
 
         let refused = service
             .build_dataplane(
@@ -986,7 +1118,7 @@ mod tests {
     async fn a_plane_bounded_to_no_deployments_is_refused() {
         let mut dataplanes = MockDataPlaneRepository::new();
         dataplanes.expect_save().never();
-        let (service, recorded) = builder(dataplanes, operating(), PlatformBuilds::Available);
+        let (service, recorded) = builder(dataplanes, operating(), available());
 
         let refused = service
             .build_dataplane(
@@ -1429,6 +1561,9 @@ mod tests {
         DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,

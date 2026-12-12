@@ -5,6 +5,7 @@ use crate::{
         cluster_profile::ClusterProfile,
         credential::CloudCredentialId,
         herald_identity::HeraldBinding,
+        shape::ClusterShape,
         value_objects::{Capacity, DataPlaneId, DeploymentResources, Region},
     },
     deployments::DeploymentId,
@@ -57,7 +58,10 @@ pub struct ProvisionedCluster {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProvisionTarget {
     /// The platform's own account, building the cluster a blueprint names.
-    Platform { blueprint: ClusterBlueprint },
+    Platform {
+        blueprint: ClusterBlueprint,
+        shape: ClusterShape,
+    },
     /// The customer's account. The adapter resolves the credential itself, so
     /// the secret never travels through the request.
     Customer {

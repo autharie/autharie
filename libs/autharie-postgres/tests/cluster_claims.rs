@@ -17,6 +17,7 @@ use autharie_domain::{
         herald_identity::HeraldBinding,
         inventory::{ClusterInventory, ProvisionedResource, ResourceKind},
         ports::DataPlaneRepository,
+        shape::ClusterShape,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
             DeploymentResources, PlacementPolicy, PlacementRequest, Region,
@@ -272,6 +273,10 @@ fn a_deployment(
     }
 }
 
+fn a_shape() -> ClusterShape {
+    ClusterShape::new("DEV1-M", 2, 2, 40).expect("a shape")
+}
+
 async fn seed_exclusive_plane(pool: &PgPool, account: &Seeded) -> (DataPlaneId, DeploymentId) {
     with_tx(pool, db_error, async |tx: SharedTx<'_>| {
         let deployment_id = DeploymentId(Uuid::new_v4());
@@ -283,6 +288,7 @@ async fn seed_exclusive_plane(pool: &PgPool, account: &Seeded) -> (DataPlaneId, 
             Region::new(REGION),
             Capacity::new(1, 1, 1).expect("non-zero capacity"),
             ClusterBlueprint::Starter,
+            a_shape(),
         );
         PostgresDataPlaneRepository::new(&tx).save(&plane).await?;
         PostgresDeploymentRepository::new(&tx)
@@ -308,6 +314,7 @@ async fn seed_shared_plane(pool: &PgPool, blueprint: Option<ClusterBlueprint>) -
                 Region::new(REGION),
                 capacity,
                 blueprint,
+                a_shape(),
             ),
             None => DataPlane::new(DataPlaneAllocation::Shared, Region::new(REGION), capacity),
         };

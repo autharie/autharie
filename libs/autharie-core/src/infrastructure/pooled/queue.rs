@@ -100,7 +100,8 @@ async fn resolve(
             }
         }
         DataPlaneAllocation::Exclusive { deployment_id, .. } => {
-            let Some(blueprint) = data_plane.blueprint else {
+            let (Some(blueprint), Some(shape)) = (data_plane.blueprint, data_plane.shape.clone())
+            else {
                 return Ok(Err(NO_BLUEPRINT));
             };
             let Some(deployment) = PostgresDeploymentRepository::new(tx)
@@ -112,12 +113,13 @@ async fn resolve(
 
             Ok(Ok(ClaimedCluster {
                 data_plane,
-                target: ProvisionTarget::Platform { blueprint },
+                target: ProvisionTarget::Platform { blueprint, shape },
                 resources: deployment.resources,
             }))
         }
         DataPlaneAllocation::Shared => {
-            let Some(blueprint) = data_plane.blueprint else {
+            let (Some(blueprint), Some(shape)) = (data_plane.blueprint, data_plane.shape.clone())
+            else {
                 return Ok(Err(NO_BLUEPRINT));
             };
             let resources = DeploymentResources {
@@ -128,7 +130,7 @@ async fn resolve(
 
             Ok(Ok(ClaimedCluster {
                 data_plane,
-                target: ProvisionTarget::Platform { blueprint },
+                target: ProvisionTarget::Platform { blueprint, shape },
                 resources,
             }))
         }

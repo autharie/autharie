@@ -22,10 +22,11 @@ pub use infrastructure::{
     bootstrap::{
         HelmBootstrapper, HelmConfig, HelmOutcome, HelmRelease, HelmRunner, TokioHelmRunner,
     },
+    platform_catalog::PlatformCatalog,
     pooled::{PooledCredentialStore, PooledDataPlanes, PooledInventory, PostgresClusterQueue},
 };
 
 pub use autharie_scaleway::{
-    ClusterShape, PlatformAccount, PlatformClusters, ScalewayCatalog, ScalewayConfig,
-    ScalewayError, ScalewayProvisioner, ScalewayVerifier,
+    PlatformAccount, PlatformClusters, ScalewayCatalog, ScalewayConfig, ScalewayError,
+    ScalewayPlatformCatalog, ScalewayProvisioner, ScalewayVerifier,
 };

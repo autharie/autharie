@@ -277,6 +277,8 @@ pub trait DataPlaneRepository: Send + Sync {
     ) -> impl Future<Output = Result<Option<PlaneLoad>, CoreError>> + Send;
     fn save(&self, dataplane: &DataPlane) -> impl Future<Output = Result<(), CoreError>> + Send;
 
+    fn nodes_in_use(&self) -> impl Future<Output = Result<u32, CoreError>> + Send;
+
     /// Deletes the row, and with it the deployments already deleted and the
     /// actions that were addressed to it.
     ///
