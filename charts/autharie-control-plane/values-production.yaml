@@ -115,3 +115,12 @@ gatewayApi:
       - name: autharie-gateway
         namespace: default
         sectionName: autharie-https
+
+# Launch and Starter clusters, built in the `Platform Clusters` Scaleway
+# project. The key belongs to an IAM application scoped to that project only.
+# Created directly on the cluster: secret-key.
+platformClusters:
+  enabled: true
+  controlPlaneUrl: https://app.autharie.fr/api
+  projectId: b6a2d909-f48b-4d36-9f1a-6edc4ce97e6e
+  existingSecret: autharie-platform-scaleway

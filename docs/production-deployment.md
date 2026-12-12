@@ -103,7 +103,7 @@ kubectl --context ferriskey-vps -n autharie create secret generic autharie-realm
   --from-literal=password=<the password from above>
 ```
 
-## 4. RustFS credentials
+## 4. RustFS and Scaleway credentials
 
 Autharie's own object store. Generate real values rather than reusing the
 local-dev ones from `docker-compose.yaml`:
@@ -113,6 +113,18 @@ kubectl --context ferriskey-vps -n autharie create secret generic autharie-rustf
   --from-literal=access-key=$(openssl rand -hex 12) \
   --from-literal=secret-key=$(openssl rand -hex 24) \
   --from-literal=sse-master-key=$(openssl rand -base64 32)
+```
+
+The Launch and Starter clusters are built in the `Platform Clusters` Scaleway
+project (`platformClusters.projectId`). Create an IAM application whose policy
+has one rule, scoped to that project only, with `KubernetesFullAccess`,
+`PrivateNetworksFullAccess`, `VPCGatewayFullAccess` and `InstancesReadOnly`.
+Generate an API key for the application; only its secret key is used:
+
+```bash
+read -rs SCW_SECRET_KEY && \
+kubectl --context ferriskey-vps -n autharie create secret generic autharie-platform-scaleway \
+  --from-literal=secret-key="$SCW_SECRET_KEY" && unset SCW_SECRET_KEY
 ```
 
 ## 5. Sync and verify
