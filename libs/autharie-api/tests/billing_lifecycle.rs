@@ -12,7 +12,9 @@ use autharie_api::{
             iam_settings::set_iam_settings_handler, subscription::put_subscription_handler,
         },
         platform::{
-            build_dataplane::build_dataplane_handler, reshape_dataplane::reshape_dataplane_handler,
+            build_dataplane::build_dataplane_handler,
+            dataplane_access::{get_dataplane_access_handler, set_dataplane_access_handler},
+            reshape_dataplane::reshape_dataplane_handler,
             shape_options::shape_options_handler,
         },
     },
@@ -375,6 +377,64 @@ impl Installation {
             Method::PUT,
             &format!("/platform/dataplanes/{plane}/shape"),
             Some(shape),
+        )
+        .await
+    }
+
+    fn access_app(&self, who: Identity) -> Router {
+        Router::new()
+            .typed_get(get_dataplane_access_handler)
+            .typed_put(set_dataplane_access_handler)
+            .layer(Extension(who))
+            .with_state(AppState {
+                args: Arc::new(Args::default()),
+                service: self.service(),
+                certificate_source: None,
+                quickwit_search: None,
+                quickwit_traces: None,
+                billing: None,
+                support: None,
+                dataplane_releases: None,
+                dump_store: None,
+            })
+    }
+
+    async fn limit_to(&self, who: Identity, plane: Uuid, ids: Vec<Uuid>) -> (StatusCode, Value) {
+        call(
+            &self.access_app(who),
+            Method::PUT,
+            &format!("/platform/dataplanes/{plane}/organisations"),
+            Some(json!({ "organisation_ids": ids })),
+        )
+        .await
+    }
+
+    async fn allowed_on(&self, plane: Uuid) -> Vec<Uuid> {
+        sqlx::query_scalar(
+            "SELECT organisation_id FROM data_plane_organisations \
+             WHERE data_plane_id = $1 ORDER BY organisation_id",
+        )
+        .bind(plane)
+        .fetch_all(&self.pool)
+        .await
+        .expect("the list")
+    }
+
+    async fn ask_to_build_for(
+        &self,
+        blueprint: &str,
+        organisation_ids: Vec<Uuid>,
+    ) -> (StatusCode, Value) {
+        call(
+            &self.build_app(operator(self.operator), available()),
+            Method::POST,
+            "/platform/dataplanes",
+            Some(json!({
+                "blueprint": blueprint,
+                "region": self.region,
+                "max_deployments": 50,
+                "organisation_ids": organisation_ids,
+            })),
         )
         .await
     }
@@ -2780,6 +2840,236 @@ async fn a_reshape_past_the_fleet_cap_is_refused_and_one_that_does_not_grow_neve
             .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{lowered}");
         assert_eq!(installation.nodes_in_use().await, 6);
+    })
+    .await;
+}
+
+/// @spec-access-3
+#[tokio::test]
+async fn an_organisation_the_only_plane_does_not_list_is_refused_and_nothing_is_written() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(50).await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        installation.flag(organisation, "offer_launch", true).await;
+        let (status, limited) = installation
+            .limit_to(
+                operator(installation.operator),
+                plane,
+                vec![installation.free_organisation],
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{limited}");
+        let before = installation.rows_of(organisation).await;
+
+        let (status, refused) = installation.ask_for(organisation, "launch", &launch).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(
+            refused["code"], "E_NO_DATAPLANE_FOR_ORGANISATION",
+            "{refused}"
+        );
+        assert_eq!(
+            refused["message"],
+            "no data plane of this offer accepts deployments from this organisation"
+        );
+        assert_eq!(installation.rows_of(organisation).await, before);
+    })
+    .await;
+}
+
+/// @spec-access-5
+#[tokio::test]
+async fn a_plane_that_is_not_shared_refuses_a_list_and_nothing_is_written() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(50).await;
+        sqlx::query(
+            "UPDATE data_planes SET mode = 'dedicated', organisation_id = $2, blueprint = NULL, \
+             node_type = NULL, min_nodes = NULL, max_nodes = NULL, volume_gib = NULL \
+             WHERE id = $1",
+        )
+        .bind(plane)
+        .bind(installation.paid_organisation)
+        .execute(&installation.pool)
+        .await
+        .expect("a dedicated plane");
+
+        let (status, refused) = installation
+            .limit_to(
+                operator(installation.operator),
+                plane,
+                vec![installation.paid_organisation],
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_ACCESS_NOT_SHARED", "{refused}");
+        assert!(installation.allowed_on(plane).await.is_empty());
+    })
+    .await;
+}
+
+/// @spec-access-6
+#[tokio::test]
+async fn an_unknown_organisation_is_not_found_and_the_stored_list_is_unchanged() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(50).await;
+        let (status, stored) = installation
+            .limit_to(
+                operator(installation.operator),
+                plane,
+                vec![installation.paid_organisation],
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{stored}");
+
+        let (status, refused) = installation
+            .limit_to(
+                operator(installation.operator),
+                plane,
+                vec![installation.paid_organisation, Uuid::new_v4()],
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+        assert_eq!(refused["code"], "E_NOT_FOUND", "{refused}");
+        assert_eq!(
+            installation.allowed_on(plane).await,
+            vec![installation.paid_organisation]
+        );
+    })
+    .await;
+}
+
+/// @spec-access-7
+#[tokio::test]
+async fn a_hundred_and_one_ids_are_refused_and_an_id_named_twice_is_stored_once() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(50).await;
+
+        let (status, refused) = installation
+            .limit_to(
+                operator(installation.operator),
+                plane,
+                (0..101).map(|_| Uuid::new_v4()).collect(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["code"], "E_INVALID_ACCESS", "{refused}");
+
+        let (status, stored) = installation
+            .limit_to(
+                operator(installation.operator),
+                plane,
+                vec![
+                    installation.paid_organisation,
+                    installation.paid_organisation,
+                ],
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{stored}");
+        assert_eq!(
+            installation.allowed_on(plane).await,
+            vec![installation.paid_organisation]
+        );
+    })
+    .await;
+}
+
+/// @spec-access-8
+#[tokio::test]
+async fn removing_an_organisation_keeps_its_deployment_and_names_it_as_hosted_outside() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(50).await;
+        let organisation = installation.paid_organisation;
+        installation.account(organisation).await;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        installation.flag(organisation, "offer_launch", true).await;
+        let (status, created) = installation.ask_for(organisation, "launch", &launch).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+
+        let (status, limited) = installation
+            .limit_to(
+                operator(installation.operator),
+                plane,
+                vec![installation.free_organisation],
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::OK, "{limited}");
+        assert_eq!(
+            limited["hosted_outside"][0]["id"],
+            json!(organisation),
+            "{limited}"
+        );
+        assert_eq!(limited["hosted_outside"][0]["deployments"], 1, "{limited}");
+        assert_eq!(
+            limited["allowed"][0]["id"],
+            json!(installation.free_organisation)
+        );
+        let hosted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM deployments WHERE dataplane_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(plane)
+        .fetch_one(&installation.pool)
+        .await
+        .expect("the count");
+        assert_eq!(hosted, 1);
+    })
+    .await;
+}
+
+/// @spec-access-11
+#[tokio::test]
+async fn somebody_who_does_not_operate_the_fleet_cannot_limit_a_plane() {
+    scenario(async |installation| {
+        let plane = installation.built_plane(50).await;
+
+        let (status, refused) = installation
+            .limit_to(
+                user(installation.owner),
+                plane,
+                vec![installation.paid_organisation],
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert!(installation.allowed_on(plane).await.is_empty());
+    })
+    .await;
+}
+
+/// @spec-access-12
+#[tokio::test]
+async fn a_launch_build_carries_its_list_and_a_starter_build_with_one_builds_nothing() {
+    scenario(async |installation| {
+        let (status, refused) = installation
+            .ask_to_build_for("starter", vec![installation.paid_organisation])
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_ACCESS_NOT_SHARED", "{refused}");
+        assert_eq!(installation.planes_in_region().await, 0);
+
+        let (status, accepted) = installation
+            .ask_to_build_for("launch", vec![installation.paid_organisation])
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+        let plane: Uuid = accepted["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+        assert_eq!(
+            installation.allowed_on(plane).await,
+            vec![installation.paid_organisation]
+        );
+
+        let (status, refused) = installation
+            .ask_to_build_for("launch", vec![Uuid::new_v4()])
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+        assert_eq!(installation.planes_in_region().await, 1);
     })
     .await;
 }

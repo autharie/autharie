@@ -6,10 +6,12 @@ use autharie_core::dataplane::{
     shape::ClusterShape,
     value_objects::{BuildDataplaneCommand, Region},
 };
+use autharie_core::organisation::OrganisationId;
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
 use serde::Deserialize;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use crate::{
     errors::ApiError, handlers::dataplanes::get_dataplane::GetDataPlaneResponse,
@@ -28,6 +30,8 @@ pub struct BuildDataPlaneRequest {
     /// How many deployments the built plane accepts, whatever room it has.
     pub max_deployments: u32,
     pub shape: Option<ClusterShape>,
+    /// Limits the plane to these organisations. Accepted with `launch` only.
+    pub organisation_ids: Option<Vec<Uuid>>,
 }
 
 #[utoipa::path(
@@ -46,7 +50,8 @@ pub struct BuildDataPlaneRequest {
         (status = 400, description = "The blueprint, the capacity or the shape is not valid", body = ApiError),
         (status = 401, description = "Unauthorized", body = ApiError),
         (status = 403, description = "The caller does not hold operate_fleet", body = ApiError),
-        (status = 409, description = "Platform clusters are not configured on this installation, or the fleet cap would be passed", body = ApiError),
+        (status = 404, description = "An organisation of the list does not exist", body = ApiError),
+        (status = 409, description = "Platform clusters are not configured on this installation, the fleet cap would be passed, or a list of organisations was given for a blueprint that is not shared", body = ApiError),
         (status = 422, description = "The blueprint cannot be built as a shared data plane", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)
     ),
@@ -81,6 +86,9 @@ pub async fn build_dataplane_handler(
                 region: Region::new(request.region),
                 max_deployments: request.max_deployments,
                 shape,
+                organisation_ids: request
+                    .organisation_ids
+                    .map(|ids| ids.into_iter().map(OrganisationId).collect()),
             },
         )
         .await?;

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT EXISTS (\n                SELECT 1\n                FROM data_planes dp\n                WHERE dp.mode = 'shared'\n                  AND (cardinality($2::uuid[]) = 0 OR dp.id = ANY($2))\n                  AND ($3::text IS NULL OR dp.region = $3)\n                  AND (NOT EXISTS (SELECT 1 FROM data_plane_organisations a\n                                   WHERE a.data_plane_id = dp.id)\n                       OR EXISTS (SELECT 1 FROM data_plane_organisations a\n                                  WHERE a.data_plane_id = dp.id\n                                    AND a.organisation_id = $1))\n            ) AS \"admits!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "admits!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "08bb5d854b7f7bc6f6cb456fe35a8965f601c75a405f601dc6cdde3646402adc"
+}

@@ -466,6 +466,7 @@ impl BackupService for AutharieService {
             quota_repository,
             offer_override_repository,
         )
+        .with_access(autharie_postgres::dataplane::PostgresDataPlaneAccessRepository::new(&tx))
         .with_platform_builds(self.platform_builds())
         // Placed, not created: whether this caller may restore was settled
         // above, against the right an operator holds or the one a member holds

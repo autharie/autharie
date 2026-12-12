@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT d.organisation_id AS \"organisation_id!\",\n                   COUNT(*)::BIGINT AS \"deployments!\"\n            FROM deployments d\n            WHERE d.dataplane_id = $1\n              AND d.deleted_at IS NULL\n              AND EXISTS (SELECT 1 FROM data_plane_organisations a\n                          WHERE a.data_plane_id = $1)\n              AND NOT EXISTS (SELECT 1 FROM data_plane_organisations a\n                              WHERE a.data_plane_id = $1\n                                AND a.organisation_id = d.organisation_id)\n            GROUP BY d.organisation_id\n            ORDER BY d.organisation_id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "organisation_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "deployments!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "dfc06a33ef3ac1dcbd83c85cac54b42eb9f6b8d7d725c3d00203b7fedb2709d1"
+}

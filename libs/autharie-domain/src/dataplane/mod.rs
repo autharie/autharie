@@ -1,3 +1,4 @@
+pub mod access;
 pub mod blueprint;
 pub mod bootstrap;
 pub mod cloud_provider;

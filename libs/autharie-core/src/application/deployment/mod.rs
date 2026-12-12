@@ -270,6 +270,7 @@ impl DeploymentService for AutharieService {
         deployment,
         user,
         data_plane,
+        data_plane_access,
         action,
         backup_schedule,
         organisation,
@@ -353,6 +354,7 @@ impl DeploymentService for AutharieService {
             quota_repository,
             offer_override_repository,
         )
+        .with_access(data_plane_access_repository)
         .with_platform_builds(self.platform_builds());
 
         let deployment = deployments.create_deployment(identity, command).await?;

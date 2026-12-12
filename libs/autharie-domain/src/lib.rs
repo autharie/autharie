@@ -359,6 +359,12 @@ pub enum CoreError {
     Reshape(#[from] crate::dataplane::shape::ReshapeError),
 
     #[error(transparent)]
+    Access(#[from] crate::dataplane::access::AccessError),
+
+    #[error("no data plane of this offer accepts deployments from this organisation")]
+    NoDataPlaneOpenToOrganisation,
+
+    #[error(transparent)]
     ObjectStore(#[from] crate::backups::ObjectStoreError),
 
     #[error(transparent)]

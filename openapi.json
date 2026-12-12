@@ -15680,8 +15680,18 @@
               }
             }
           },
+          "404": {
+            "description": "An organisation of the list does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "Platform clusters are not configured on this installation, or the fleet cap would be passed",
+            "description": "Platform clusters are not configured on this installation, the fleet cap would be passed, or a list of organisations was given for a blueprint that is not shared",
             "content": {
               "application/json": {
                 "schema": {
@@ -16010,6 +16020,188 @@
           },
           "503": {
             "description": "No image registry is configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/dataplanes/{dataplane_id}/organisations": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read the organisations a shared data plane accepts",
+        "description": "The allowed organisations of the data plane, and the organisations that still host deployments on it without being allowed. An empty list of allowed organisations means the plane is open to every organisation the offer lets in. Requires view_estate.",
+        "operationId": "get_dataplane_access_handler",
+        "parameters": [
+          {
+            "name": "dataplane_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DataPlaneId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The access of the data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataPlaneAccessResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "limit a shared data plane to a list of organisations",
+        "description": "Replaces the allowed organisations. An empty list opens the plane to every organisation the offer lets in. Removing an organisation keeps its existing deployments on the plane and refuses its new ones. Requires operate_fleet.",
+        "operationId": "set_dataplane_access_handler",
+        "parameters": [
+          {
+            "name": "dataplane_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DataPlaneId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAllowedOrganisationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The access of the data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataPlaneAccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 100 organisations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such data plane or organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data plane is not shared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -20854,6 +21046,63 @@
                 }
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "InvalidAccess"
+            ],
+            "properties": {
+              "InvalidAccess": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "AccessNotShared"
+            ],
+            "properties": {
+              "AccessNotShared": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "NoDataPlaneForOrganisation"
+            ],
+            "properties": {
+              "NoDataPlaneForOrganisation": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         ]
       },
@@ -21720,6 +21969,17 @@
             "format": "int32",
             "description": "How many deployments the built plane accepts, whatever room it has.",
             "minimum": 0
+          },
+          "organisation_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Limits the plane to these organisations. Accepted with `launch` only."
           },
           "region": {
             "type": "string"
@@ -23001,6 +23261,27 @@
           },
           "status": {
             "$ref": "#/components/schemas/DataPlaneStatus"
+          }
+        }
+      },
+      "DataPlaneAccessResponse": {
+        "type": "object",
+        "required": [
+          "allowed",
+          "hosted_outside"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrganisationSummary"
+            }
+          },
+          "hosted_outside": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedOrganisation"
+            }
           }
         }
       },
@@ -24384,6 +24665,7 @@
           "dataplane.registered",
           "dataplane.build_requested",
           "dataplane.reshape_requested",
+          "dataplane.organisations_changed",
           "dataplane.drained",
           "dataplane.disabled",
           "dataplane.returned_to_service",
@@ -24756,6 +25038,31 @@
         "type": "string",
         "example": "#635dff",
         "pattern": "^#[0-9a-fA-F]{6}$"
+      },
+      "HostedOrganisation": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "deployments"
+        ],
+        "properties": {
+          "deployments": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "$ref": "#/components/schemas/OrganisationId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
       },
       "Hosting": {
         "type": "string",
@@ -27578,6 +27885,25 @@
           "Deleted"
         ]
       },
+      "OrganisationSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/OrganisationId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "OutcomeItemReport": {
         "type": "object",
         "required": [
@@ -29365,6 +29691,21 @@
           "disabled",
           "in_service"
         ]
+      },
+      "SetAllowedOrganisationsRequest": {
+        "type": "object",
+        "required": [
+          "organisation_ids"
+        ],
+        "properties": {
+          "organisation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
       },
       "SetBackupScheduleRequest": {
         "type": "object",

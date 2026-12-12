@@ -892,6 +892,7 @@ mod tests {
             region: Region::new("fr-par"),
             max_deployments,
             shape: None,
+            organisation_ids: None,
         }
     }
 

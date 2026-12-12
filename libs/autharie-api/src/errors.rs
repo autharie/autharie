@@ -8,6 +8,7 @@ use autharie_core::{
     billing::BillingError,
     custom_domains::CustomDomainError,
     dataplane::{
+        access::AccessError,
         credential::CredentialError,
         shape::{ReshapeError, ShapeError},
     },
@@ -86,6 +87,15 @@ pub enum ApiError {
 
     #[error("{reason}")]
     ShapeTooSmall { reason: String },
+
+    #[error("{reason}")]
+    InvalidAccess { reason: String },
+
+    #[error("{reason}")]
+    AccessNotShared { reason: String },
+
+    #[error("{reason}")]
+    NoDataPlaneForOrganisation { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -270,6 +280,33 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 Json(ApiErrorResponse::new(
                     "E_SHAPE_TOO_SMALL",
+                    StatusCode::CONFLICT,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::InvalidAccess { reason } => (
+                StatusCode::BAD_REQUEST,
+                Json(ApiErrorResponse::new(
+                    "E_INVALID_ACCESS",
+                    StatusCode::BAD_REQUEST,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::AccessNotShared { reason } => (
+                StatusCode::CONFLICT,
+                Json(ApiErrorResponse::new(
+                    "E_ACCESS_NOT_SHARED",
+                    StatusCode::CONFLICT,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::NoDataPlaneForOrganisation { reason } => (
+                StatusCode::CONFLICT,
+                Json(ApiErrorResponse::new(
+                    "E_NO_DATAPLANE_FOR_ORGANISATION",
                     StatusCode::CONFLICT,
                     reason,
                 )),
@@ -507,6 +544,15 @@ impl From<CoreError> for ApiError {
                 reason: value.to_string(),
             },
             CoreError::Shape(_) => ApiError::InvalidShape {
+                reason: value.to_string(),
+            },
+            CoreError::Access(AccessError::TooMany { .. }) => ApiError::InvalidAccess {
+                reason: value.to_string(),
+            },
+            CoreError::Access(AccessError::NotShared) => ApiError::AccessNotShared {
+                reason: value.to_string(),
+            },
+            CoreError::NoDataPlaneOpenToOrganisation => ApiError::NoDataPlaneForOrganisation {
                 reason: value.to_string(),
             },
             CoreError::Reshape(ReshapeError::TooSmall { .. }) => ApiError::ShapeTooSmall {
@@ -887,6 +933,31 @@ mod tests {
                 }),
                 StatusCode::CONFLICT,
                 "E_SHAPE_TOO_SMALL",
+            ),
+            (
+                CoreError::Access(AccessError::TooMany {
+                    max: 100,
+                    given: 101,
+                }),
+                StatusCode::BAD_REQUEST,
+                "E_INVALID_ACCESS",
+            ),
+            (
+                CoreError::Access(AccessError::NotShared),
+                StatusCode::CONFLICT,
+                "E_ACCESS_NOT_SHARED",
+            ),
+            (
+                CoreError::NoDataPlaneOpenToOrganisation,
+                StatusCode::CONFLICT,
+                "E_NO_DATAPLANE_FOR_ORGANISATION",
+            ),
+            (
+                CoreError::DataPlaneNotFound {
+                    id: autharie_core::dataplane::value_objects::DataPlaneId(uuid::Uuid::nil()),
+                },
+                StatusCode::NOT_FOUND,
+                "E_NOT_FOUND",
             ),
         ] {
             let response = ApiError::from(refused).into_response();

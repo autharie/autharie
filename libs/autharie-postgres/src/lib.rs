@@ -138,6 +138,7 @@ pub mod registry {
         pub struct ClusterInventory;
         pub struct CustomDomain;
         pub struct DataPlane;
+        pub struct DataPlaneAccess;
         pub struct DumpRestore;
         pub struct ExitSurvey;
         pub struct FeatureFlag;
@@ -215,6 +216,7 @@ mod registry_completeness {
         assert_registered::<domain::AuthPage>();
         assert_registered::<domain::CustomDomain>();
         assert_registered::<domain::DataPlane>();
+        assert_registered::<domain::DataPlaneAccess>();
         assert_registered::<domain::DumpRestore>();
         assert_registered::<domain::ExitSurvey>();
         assert_registered::<domain::Revenue>();

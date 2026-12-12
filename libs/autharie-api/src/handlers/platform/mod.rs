@@ -15,6 +15,10 @@ use crate::{
             unpublish_announcement_handler, update_announcement_handler,
         },
         build_dataplane::{__path_build_dataplane_handler, build_dataplane_handler},
+        dataplane_access::{
+            __path_get_dataplane_access_handler, __path_set_dataplane_access_handler,
+            get_dataplane_access_handler, set_dataplane_access_handler,
+        },
         dataplane_upgrades::{
             __path_list_dataplane_upgrades_handler, __path_list_dataplane_versions_handler,
             __path_upgrade_dataplanes_handler, list_dataplane_upgrades_handler,
@@ -70,6 +74,7 @@ use crate::{
 
 pub mod announcements;
 pub mod build_dataplane;
+pub mod dataplane_access;
 pub mod dataplane_upgrades;
 pub mod deployment_downtime;
 pub mod deployment_uptime;
@@ -102,6 +107,8 @@ pub mod signals;
         delete_announcement_handler,
         build_dataplane_handler,
         reshape_dataplane_handler,
+        get_dataplane_access_handler,
+        set_dataplane_access_handler,
         shape_options_handler,
         upgrade_dataplanes_handler,
         list_dataplane_upgrades_handler,
@@ -151,6 +158,8 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_delete(delete_announcement_handler)
         .typed_post(build_dataplane_handler)
         .typed_put(reshape_dataplane_handler)
+        .typed_get(get_dataplane_access_handler)
+        .typed_put(set_dataplane_access_handler)
         .typed_get(shape_options_handler)
         .typed_post(upgrade_dataplanes_handler)
         .typed_get(list_dataplane_upgrades_handler)
