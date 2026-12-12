@@ -3,7 +3,9 @@ use std::{sync::Arc, time::Duration};
 use autharie_api::{
     args::Args,
     handlers::{
-        billing::tiers::list_tiers_handler,
+        billing::{
+            organisation_offers::list_organisation_offers_handler, tiers::list_tiers_handler,
+        },
         deployments::{
             create_deployment::create_deployment_handler,
             delete_deployment::delete_deployment_handler, get_deployment::get_deployment_handler,
@@ -234,6 +236,7 @@ impl Installation {
             .typed_put(put_subscription_handler)
             .typed_get(get_deployment_handler)
             .typed_get(list_tiers_handler)
+            .typed_get(list_organisation_offers_handler)
             .layer(Extension(user(self.owner)))
             .with_state(AppState {
                 args: Arc::new(args),
@@ -523,6 +526,19 @@ impl Installation {
             .iter()
             .filter_map(|tier| tier["code"].as_str().map(str::to_string))
             .collect()
+    }
+
+    async fn listed_offers(&self, organisation: Uuid) -> Vec<Value> {
+        let (status, body) = call(
+            &self.app(),
+            Method::GET,
+            &format!("/organisations/{organisation}/billing/offers"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        body["data"].as_array().expect("a list").clone()
     }
 
     async fn change(
@@ -1598,6 +1614,38 @@ async fn the_tier_list_of_an_organisation_hides_a_flag_offer_until_its_flag_is_o
         let shown = installation.listed_tiers(organisation).await;
         assert!(shown.contains(&launch), "{shown:?}");
         assert!(shown.contains(&standard), "{shown:?}");
+    })
+    .await;
+}
+
+/// @spec-offers-28
+#[tokio::test]
+async fn the_catalogue_of_an_organisation_shows_a_flag_offer_once_its_flag_is_on() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        let starter = installation.flag_tier("starter", 4_900).await;
+        installation
+            .flag(organisation, "offer_starter", false)
+            .await;
+
+        let hidden = installation.listed_offers(organisation).await;
+        assert!(
+            hidden.iter().all(|offer| offer["code"] != starter.as_str()),
+            "{hidden:?}"
+        );
+
+        installation.flag(organisation, "offer_starter", true).await;
+
+        let shown = installation.listed_offers(organisation).await;
+        let offer = shown
+            .iter()
+            .find(|offer| offer["code"] == starter.as_str())
+            .expect("the starter offer is listed");
+        assert_eq!(offer["profile"], "starter", "{offer}");
+        assert_eq!(offer["price_minor"], 4_900, "{offer}");
+        assert!(offer["limits"].is_object(), "{offer}");
+        assert!(offer.get("subscriptions").is_none(), "{offer}");
     })
     .await;
 }
