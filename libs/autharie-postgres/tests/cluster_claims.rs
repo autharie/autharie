@@ -16,7 +16,7 @@ use autharie_domain::{
         entities::DataPlane,
         herald_identity::HeraldBinding,
         inventory::{ClusterInventory, ProvisionedResource, ResourceKind},
-        ports::DataPlaneRepository,
+        ports::{DataPlaneRepository, Removal},
         shape::ClusterShape,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
@@ -658,6 +658,91 @@ async fn a_failed_built_shared_plane_with_unreleased_inventory_is_torn_down() {
     let listed: HashSet<_> = candidates(&pool).await.into_iter().collect();
 
     assert_eq!(listed, HashSet::from([failed_holding]));
+    wipe(&pool).await;
+}
+
+async fn disabled_launch_plane_holding_a_cluster(
+    pool: &PgPool,
+) -> (DataPlaneId, ProvisionedResource) {
+    let plane = seed_shared_plane(pool, Some(ClusterBlueprint::Launch)).await;
+    let resource = record(pool, plane, "launch-cluster").await;
+    make_active(pool, plane).await;
+    sqlx::query("UPDATE data_planes SET status = 'disabled' WHERE id = $1")
+        .bind(plane.0)
+        .execute(pool)
+        .await
+        .expect("the plane was disabled");
+    (plane, resource)
+}
+
+async fn remove(pool: &PgPool, plane: DataPlaneId) -> Removal {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDataPlaneRepository::new(&tx).remove(&plane).await
+    })
+    .await
+    .expect("the removal ran")
+}
+
+/// @spec-shape-16
+#[tokio::test]
+async fn a_disabled_launch_plane_hosting_nothing_is_torn_down_then_removed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let (plane, resource) = disabled_launch_plane_holding_a_cluster(&pool).await;
+
+    assert_eq!(remove(&pool, plane).await, Removal::InfrastructureRemains);
+    assert_eq!(candidates(&pool).await, vec![plane]);
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let claims = PostgresClusterClaims::new(&tx);
+        let disabled = claims.disable(&plane).await?;
+        PostgresClusterInventory::new(&tx)
+            .mark_released(&plane, &resource)
+            .await?;
+        Ok(disabled)
+    })
+    .await
+    .map(|disabled| assert!(!disabled))
+    .expect("the cluster was released");
+
+    assert!(candidates(&pool).await.is_empty());
+    assert_eq!(remove(&pool, plane).await, Removal::Removed);
+    wipe(&pool).await;
+}
+
+/// @spec-shape-17
+#[tokio::test]
+async fn a_disabled_launch_plane_still_hosting_a_deployment_is_left_alone() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _resource) = disabled_launch_plane_holding_a_cluster(&pool).await;
+    let deployment = DeploymentId(Uuid::new_v4());
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .insert(a_deployment(
+                deployment,
+                plane,
+                &account,
+                Distribution::Shared,
+            ))
+            .await
+    })
+    .await
+    .expect("the deployment was placed");
+
+    assert!(candidates(&pool).await.is_empty());
+    assert_eq!(remove(&pool, plane).await, Removal::InfrastructureRemains);
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .delete(deployment)
+            .await
+    })
+    .await
+    .expect("the deployment was deleted");
+
+    assert_eq!(candidates(&pool).await, vec![plane]);
     wipe(&pool).await;
 }
 

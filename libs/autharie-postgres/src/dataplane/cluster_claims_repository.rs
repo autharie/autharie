@@ -211,7 +211,14 @@ impl<'tx> PostgresClusterClaims<'tx> {
                      ))
                  OR (dp.mode = 'shared'
                      AND dp.blueprint IS NOT NULL
-                     AND dp.status = 'failed'
+                     AND (dp.status = 'failed'
+                          OR (dp.status = 'disabled'
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM deployments hosted
+                                  WHERE hosted.dataplane_id = dp.id
+                                    AND hosted.deleted_at IS NULL
+                              )))
                      AND EXISTS (
                          SELECT 1
                          FROM cluster_inventory ci
