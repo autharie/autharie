@@ -6,7 +6,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    config::ScalewayConfig,
+    config::{PlatformAccount, ScalewayConfig},
     error::{ApiError, ScalewayError},
 };
 
@@ -68,6 +68,27 @@ impl<'a> Session<'a> {
             access_key: raw.access_key,
             project_id: raw.project_id,
             organization_id: raw.organization_id.filter(|id| !id.is_empty()),
+        })
+    }
+
+    pub(crate) fn platform(
+        http: &'a Http,
+        account: &PlatformAccount,
+    ) -> Result<Self, CredentialError> {
+        let mut token = HeaderValue::from_str(account.secret_key.expose())
+            .map_err(|_| CredentialError::Invalid)?;
+        token.set_sensitive(true);
+
+        if account.project_id.is_empty() {
+            return Err(CredentialError::Invalid);
+        }
+
+        Ok(Self {
+            http,
+            token,
+            access_key: String::new(),
+            project_id: account.project_id.clone(),
+            organization_id: None,
         })
     }
 

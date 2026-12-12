@@ -26,5 +26,6 @@ pub use infrastructure::{
 };
 
 pub use autharie_scaleway::{
-    ScalewayCatalog, ScalewayConfig, ScalewayError, ScalewayProvisioner, ScalewayVerifier,
+    ClusterShape, PlatformAccount, PlatformClusters, ScalewayCatalog, ScalewayConfig,
+    ScalewayError, ScalewayProvisioner, ScalewayVerifier,
 };

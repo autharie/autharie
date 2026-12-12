@@ -10,7 +10,7 @@ use crate::{
 
 pub struct BootstrapRequest {
     pub data_plane_id: DataPlaneId,
-    pub organisation_id: OrganisationId,
+    pub owner: Option<OrganisationId>,
     pub region: Region,
     pub kubeconfig: SecretString,
 }

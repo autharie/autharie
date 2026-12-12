@@ -64,3 +64,19 @@ The member endpoint is `feature-flags` rather than `features` because `GET /orga
 - The customer's own switch `organisations.mcp_enabled` (organisation settings) is separate and still applies behind this flag.
 - Off by default. The console hides the Agents tab and the organisation's MCP setting while it is off.
 - Tests that exercise agents enable it in their setup, for example by inserting `organisation_feature_flags (key = 'agents', enabled = true)`.
+
+## `offer_launch`
+
+- Key: `offer_launch`.
+- Description: choose the Launch offer for a deployment.
+- Gate: `offers::require_open`, called by `AutharieService::create_deployment` and `change_subscription` with the offer of the chosen tier, before anything is written. A tier whose offer is Launch is refused with `403 E_FEATURE_NOT_ENABLED` unless the flag is enabled for the organisation. `GET /organisations/{organisation_id}/billing/tiers` omits those tiers for an organisation without the flag, and `GET /offers` omits them unless the installation default is on. Existing deployments and the restore of a backup are never gated: turning the flag off changes nothing for them.
+- Off by default. Enable it for one organisation with an override, or for everyone by switching the default on.
+- Tests that create a deployment on a Launch tier enable it in their setup, for example by inserting `organisation_feature_flags (key = 'offer_launch', enabled = true)`.
+
+## `offer_starter`
+
+- Key: `offer_starter`.
+- Description: choose the Starter offer for a deployment.
+- Gate: the same as `offer_launch`, for a tier whose offer is Starter.
+- Off by default. Enable it for one organisation with an override, or for everyone by switching the default on.
+- Tests that create a deployment on a Starter tier enable it in their setup, for example by inserting `organisation_feature_flags (key = 'offer_starter', enabled = true)`.

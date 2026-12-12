@@ -10,7 +10,7 @@ use crate::{
         ports::AuditRepository, service::audit_actor,
     },
     offers::{
-        Offer, OrganisationOffer,
+        Offer, OfferAccess, OrganisationOffer,
         ports::{OfferChange, OfferOverrideRepository, OrganisationOfferService},
     },
     organisation::{Organisation, OrganisationId, ports::OrganisationRepository},
@@ -85,6 +85,7 @@ where
 
         Ok(Offer::ALL
             .into_iter()
+            .filter(|offer| matches!(offer.access(), OfferAccess::Plan(_)))
             .map(|offer| {
                 OrganisationOffer::new(offer, organisation.plan, overrides.get(&offer).copied())
             })
@@ -101,6 +102,12 @@ where
         self.policy
             .require(identity.clone(), PlatformRight::ActOnTenant)
             .await?;
+        if let OfferAccess::Flag(feature) = offer.access() {
+            return Err(CoreError::OfferOpenedByFlag {
+                offer: offer.to_string(),
+                feature: feature.to_string(),
+            });
+        }
         let organisation = self.organisation(organisation_id).await?;
 
         let before = self
@@ -352,7 +359,18 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(listed.len(), Offer::ALL.len());
+        assert_eq!(
+            listed.len(),
+            Offer::ALL
+                .into_iter()
+                .filter(|offer| matches!(offer.access(), OfferAccess::Plan(_)))
+                .count()
+        );
+        assert!(
+            listed
+                .iter()
+                .all(|entry| !matches!(entry.offer, Offer::Launch | Offer::Starter))
+        );
         let sandbox = listed
             .iter()
             .find(|entry| entry.offer == Offer::Sandbox)
@@ -430,5 +448,28 @@ mod tests {
             .unwrap();
 
         assert!(recorded.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_offer_opened_by_a_flag_takes_no_override_and_writes_nothing() {
+        for (offer, feature) in [
+            (Offer::Launch, "offer_launch"),
+            (Offer::Starter, "offer_starter"),
+        ] {
+            let overrides = InMemoryOffers::default();
+            let (service, recorded) = service(overrides.clone(), &[PlatformRight::ActOnTenant]);
+
+            let refused = service
+                .set_organisation_offer(caller(), org(), offer, Some(true))
+                .await;
+
+            assert!(matches!(
+                refused,
+                Err(CoreError::OfferOpenedByFlag { offer: ref o, feature: ref f })
+                    if *o == offer.to_string() && f == feature
+            ));
+            assert!(overrides.overrides(org()).await.unwrap().is_empty());
+            assert!(recorded.lock().unwrap().is_empty());
+        }
     }
 }

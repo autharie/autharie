@@ -2,10 +2,10 @@ use crate::{
     CoreError,
     backups::ArchivePrefix,
     dataplane::{
+        blueprint::ClusterBlueprint,
         credential::CloudCredentialId,
         entities::DataPlane,
         ports::DataPlaneRepository,
-        provisioner::{ClusterProvisioner, ProvisionRequest, ProvisionTarget},
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
             DeploymentResources, PlacementPolicy, PlacementRequest, PlacementWindows, Region,
@@ -18,7 +18,7 @@ use crate::{
         environment::namespace_for,
         network::NetworkAccess,
         ports::{DeploymentPolicy, DeploymentRepository, DeploymentService},
-        provisioning::Provisioning,
+        provisioning::BuiltPlane,
     },
     offers::{Offer, open, ports::OfferOverrideRepository},
     organisation::{
@@ -116,13 +116,12 @@ fn draft(
 }
 
 #[derive(Debug)]
-pub struct DeploymentServiceImpl<D, U, DP, O, CP, P, Q, F>
+pub struct DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
     D: DeploymentRepository,
     U: UserRepository,
     DP: DataPlaneRepository,
     O: OrganisationRepository,
-    CP: ClusterProvisioner,
     P: DeploymentPolicy,
     Q: QuotaRepository,
     F: OfferOverrideRepository,
@@ -131,20 +130,18 @@ where
     deployment_repository: D,
     user_repository: U,
     dataplane_repository: DP,
-    provisioner: CP,
     windows: PlacementWindows,
     policy: P,
     quotas: Q,
     offer_overrides: F,
 }
 
-impl<D, U, DP, O, CP, P, Q, F> DeploymentServiceImpl<D, U, DP, O, CP, P, Q, F>
+impl<D, U, DP, O, P, Q, F> DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
     D: DeploymentRepository,
     U: UserRepository,
     DP: DataPlaneRepository,
     O: OrganisationRepository,
-    CP: ClusterProvisioner,
     P: DeploymentPolicy,
     Q: QuotaRepository,
     F: OfferOverrideRepository,
@@ -155,7 +152,6 @@ where
         user_repository: U,
         dataplane_repository: DP,
         organisation_repository: O,
-        provisioner: CP,
         windows: PlacementWindows,
         policy: P,
         quotas: Q,
@@ -166,7 +162,6 @@ where
             user_repository,
             dataplane_repository,
             organisation_repository,
-            provisioner,
             windows,
             policy,
             quotas,
@@ -372,27 +367,15 @@ where
             return Ok(dataplane);
         }
 
-        let mut dataplane = DataPlane::new(
-            DataPlaneAllocation::Dedicated { organisation_id },
-            region.clone(),
-            Self::minimum_capacity(resources)?,
-        );
-
-        let cluster = self
-            .provisioner
-            .provision(ProvisionRequest {
-                data_plane_id: dataplane.id,
-                organisation_id,
-                region: region.clone(),
-                minimum: resources,
-                target: ProvisionTarget::Platform,
-            })
-            .await?;
-        dataplane.provisioned(cluster);
-
-        self.dataplane_repository.save(&dataplane).await?;
-
-        Ok(dataplane)
+        Err(CoreError::ProvisioningUnavailable {
+            reason: format!(
+                "This installation cannot create clusters, so it cannot serve a dedicated \
+                 deployment in '{}'. Either create it in shared mode, or register a data \
+                 plane for this organisation and install the autharie-dataplane chart into \
+                 its cluster -- the next dedicated deployment will be placed on it.",
+                region.as_str()
+            ),
+        })
     }
 
     fn minimum_capacity(resources: DeploymentResources) -> Result<Capacity, CoreError> {
@@ -434,13 +417,36 @@ where
         Ok(dataplane)
     }
 
+    async fn place_on_exclusive(
+        &self,
+        organisation_id: OrganisationId,
+        deployment_id: DeploymentId,
+        region: &Region,
+        resources: DeploymentResources,
+        blueprint: ClusterBlueprint,
+    ) -> Result<DataPlane, CoreError> {
+        let dataplane = DataPlane::to_build(
+            DataPlaneAllocation::Exclusive {
+                organisation_id,
+                deployment_id,
+            },
+            region.clone(),
+            Self::minimum_capacity(resources)?,
+            blueprint,
+        );
+
+        self.dataplane_repository.save(&dataplane).await?;
+
+        Ok(dataplane)
+    }
+
     async fn abandon_unrecorded(&self, dataplane: &mut DataPlane) {
         dataplane.fail("the deployment this cluster was for could not be recorded");
         if let Err(error) = self.dataplane_repository.save(dataplane).await {
             error!(
                 dataplane = %dataplane.id,
                 %error,
-                "could not mark a customer data plane failed after its deployment was refused"
+                "could not mark a built data plane failed after its deployment was refused"
             );
         }
     }
@@ -532,8 +538,8 @@ where
 
         let id = DeploymentId(uuid::Uuid::new_v4());
 
-        let mut dataplane = match (command.distribution(), mode) {
-            (Distribution::CustomerCloud { credential_id, .. }, _) => {
+        let mut dataplane = match (command.distribution(), mode, command.offer.blueprint()) {
+            (Distribution::CustomerCloud { credential_id, .. }, _, _) => {
                 self.place_on_customer_cloud(
                     command.organisation_id,
                     id,
@@ -543,7 +549,17 @@ where
                 )
                 .await?
             }
-            (_, DataPlaneMode::Shared) => {
+            (Distribution::Shared, _, Some(blueprint)) => {
+                self.place_on_exclusive(
+                    command.organisation_id,
+                    id,
+                    &command.region,
+                    resources,
+                    blueprint,
+                )
+                .await?
+            }
+            (_, DataPlaneMode::Shared, _) => {
                 self.place_on_shared(
                     command.organisation_id,
                     &command.region,
@@ -553,7 +569,7 @@ where
                 )
                 .await?
             }
-            (_, DataPlaneMode::Dedicated) => {
+            (_, DataPlaneMode::Dedicated, _) => {
                 self.place_on_dedicated(command.organisation_id, &command.region, resources)
                     .await?
             }
@@ -586,7 +602,10 @@ where
             });
 
         if let Err(error) = inserted {
-            if matches!(deployment.distribution, Distribution::CustomerCloud { .. }) {
+            if matches!(
+                dataplane.allocation,
+                DataPlaneAllocation::Customer { .. } | DataPlaneAllocation::Exclusive { .. }
+            ) {
                 self.abandon_unrecorded(&mut dataplane).await;
             }
             return Err(error);
@@ -596,13 +615,12 @@ where
     }
 }
 
-impl<D, U, DP, O, CP, P, Q, F> DeploymentService for DeploymentServiceImpl<D, U, DP, O, CP, P, Q, F>
+impl<D, U, DP, O, P, Q, F> DeploymentService for DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
     D: DeploymentRepository,
     U: UserRepository,
     DP: DataPlaneRepository,
     O: OrganisationRepository,
-    CP: ClusterProvisioner,
     P: DeploymentPolicy,
     Q: QuotaRepository,
     F: OfferOverrideRepository,
@@ -664,21 +682,17 @@ where
         identity: Identity,
         organisation_id: OrganisationId,
         deployment_id: DeploymentId,
-    ) -> Result<Option<Provisioning>, CoreError> {
+    ) -> Result<Option<BuiltPlane>, CoreError> {
         let deployment = self
             .get_deployment_for_organisation(identity, organisation_id, deployment_id)
             .await?;
-
-        if !matches!(deployment.distribution, Distribution::CustomerCloud { .. }) {
-            return Ok(None);
-        }
 
         Ok(self
             .dataplane_repository
             .find_by_id(&deployment.dataplane_id)
             .await?
             .as_ref()
-            .and_then(|plane| Provisioning::of(plane, &deployment.status)))
+            .and_then(|plane| BuiltPlane::of(plane, &deployment.status)))
     }
 
     async fn list_deployments_by_organisation(
@@ -909,12 +923,10 @@ mod tests {
 
     use super::*;
     use crate::dataplane::value_objects::DeploymentResources;
-    use crate::dataplane::{herald_identity::HeraldBinding, provisioner::ProvisionedCluster};
     use crate::{
         dataplane::{
             entities::DataPlane,
             ports::MockDataPlaneRepository,
-            provisioner::MockClusterProvisioner,
             value_objects::{
                 Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus, Region,
             },
@@ -927,13 +939,6 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{offers::service::fixtures::InMemoryOffers, quotas::fixtures::InMemoryQuotas};
-
-    /// Shorthand for the tests below that never expect the provisioner to be
-    /// touched at all -- everything on the shared path, and error paths that
-    /// return before placement decides anything.
-    fn no_provisioning() -> MockClusterProvisioner {
-        MockClusterProvisioner::new()
-    }
 
     fn no_live_deployments() -> MockDeploymentRepository {
         let mut deployments = MockDeploymentRepository::new();
@@ -1072,6 +1077,8 @@ mod tests {
 
     fn sample_dataplane() -> DataPlane {
         DataPlane {
+            blueprint: None,
+            egress_address: None,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
@@ -1095,6 +1102,8 @@ mod tests {
     /// place on.
     fn dedicated_dataplane(organisation_id: OrganisationId, capacity: Capacity) -> DataPlane {
         DataPlane {
+            blueprint: None,
+            egress_address: None,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Dedicated { organisation_id },
@@ -1131,7 +1140,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1184,7 +1192,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(plan),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1262,7 +1269,6 @@ mod tests {
             StubUserRepository,
             dataplanes,
             organisations_on(Plan::Free),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1291,7 +1297,6 @@ mod tests {
             StubUserRepository,
             MockDataPlaneRepository::new(),
             organisations_on(Plan::Free),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1360,7 +1365,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1399,7 +1403,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1422,7 +1425,6 @@ mod tests {
             StubUserRepository,
             MockDataPlaneRepository::new(),
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1460,7 +1462,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1519,7 +1520,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1554,7 +1554,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1587,7 +1586,6 @@ mod tests {
             StubUserRepository,
             dataplanes,
             organisations_on(Plan::Free),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1624,23 +1622,11 @@ mod tests {
             .expect_find_dedicated_for_organisation()
             .returning(|_, _| Box::pin(async { Ok(None) }));
 
-        // Refuses the way the local provisioner does, so reaching it is the
-        // proof that the tier gate let this through.
-        let mut provisioner = MockClusterProvisioner::new();
-        provisioner.expect_provision().times(1).returning(|_| {
-            Box::pin(async {
-                Err(CoreError::ProvisioningUnavailable {
-                    reason: "no provisioner here".to_string(),
-                })
-            })
-        });
-
         let service = DeploymentServiceImpl::new(
             no_live_deployments(),
             StubUserRepository,
             dataplanes,
             organisations_on(Plan::Enterprise),
-            provisioner,
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1652,8 +1638,8 @@ mod tests {
             .await
             .expect_err("this installation provisions nothing");
 
-        // It got past the tier and failed on provisioning, which is the local
-        // provisioner refusing honestly rather than the gate refusing early.
+        // It got past the tier and failed on the missing plane, which is the
+        // placement refusing honestly rather than the gate refusing early.
         assert!(
             matches!(refused, CoreError::ProvisioningUnavailable { .. }),
             "got {refused}"
@@ -1709,7 +1695,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1746,7 +1731,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1791,7 +1775,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1831,7 +1814,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1869,7 +1851,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1904,7 +1885,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Free),
-            no_provisioning(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -1937,16 +1917,11 @@ mod tests {
             Box::pin(async move { Ok(Some(dataplane)) })
         });
 
-        let mut mock_provisioner = MockClusterProvisioner::new();
-        mock_provisioner.expect_provision().times(0);
-        mock_provisioner.expect_deprovision().times(0);
-
         let service = DeploymentServiceImpl::new(
             mock_repo,
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            mock_provisioner,
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2001,7 +1976,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            MockClusterProvisioner::new(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2056,7 +2030,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            MockClusterProvisioner::new(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2068,6 +2041,157 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(CoreError::DatabaseError { .. })));
+    }
+
+    fn starter_command() -> CreateDeploymentCommand {
+        use crate::billing::{Hosting, Money, OfferVisibility, Tier, TierCode};
+
+        let tier = Tier {
+            code: TierCode::parse("starter-2026").expect("a tier code"),
+            name: "Starter".to_string(),
+            monthly_price: Money::from_minor(4900),
+            entered_price: Money::from_minor(4900),
+            vat_rate_bp: 0,
+            offer: Offer::Starter,
+            features: std::collections::BTreeSet::new(),
+            engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
+            hostings: vec![Hosting::Shared],
+            availability: OfferVisibility::Available,
+            description: None,
+            unit: crate::billing::BillingUnit::PerDeploymentMonth,
+            data_planes: Vec::new(),
+            limits: crate::billing::TierLimits::default(),
+            legacy: false,
+            catalogue: None,
+        };
+
+        command_for("fr-par", DataPlaneMode::Shared)
+            .subscribed_to(&tier)
+            .expect("a starter tier suits keycloak")
+    }
+
+    fn starter_service(
+        deployments: MockDeploymentRepository,
+        planes: MockDataPlaneRepository,
+    ) -> impl DeploymentService {
+        DeploymentServiceImpl::new(
+            deployments,
+            StubUserRepository,
+            planes,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        )
+    }
+
+    /// @spec-offers-17
+    #[tokio::test]
+    async fn a_starter_deployment_saves_an_exclusive_plane_in_provisioning_and_looks_up_no_plane() {
+        let command = starter_command();
+        let organisation_id = command.organisation_id;
+
+        let mut mock_repo = no_live_deployments();
+        mock_repo
+            .expect_insert()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo.expect_find_available().times(0);
+        mock_dataplane_repo
+            .expect_find_dedicated_for_organisation()
+            .times(0);
+        let sink = std::sync::Arc::clone(&saved);
+        mock_dataplane_repo
+            .expect_save()
+            .times(1)
+            .returning(move |plane| {
+                sink.lock().expect("lock").push(plane.clone());
+                Box::pin(async { Ok(()) })
+            });
+
+        let deployment = starter_service(mock_repo, mock_dataplane_repo)
+            .create_deployment(caller(), command)
+            .await
+            .expect("placed");
+
+        let saved = saved.lock().expect("lock");
+        let [plane] = saved.as_slice() else {
+            panic!("one plane, got {}", saved.len());
+        };
+        assert_eq!(
+            plane.allocation,
+            DataPlaneAllocation::Exclusive {
+                organisation_id,
+                deployment_id: deployment.id,
+            }
+        );
+        assert_eq!(
+            plane.blueprint,
+            Some(crate::dataplane::blueprint::ClusterBlueprint::Starter)
+        );
+        assert_eq!(plane.status, DataPlaneStatus::Provisioning);
+        assert_eq!(deployment.dataplane_id, plane.id);
+        assert_eq!(deployment.status, DeploymentStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn a_starter_plane_whose_deployment_could_not_be_recorded_is_marked_failed() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().times(1).returning(|_| {
+            Box::pin(async {
+                Err(CoreError::DatabaseError {
+                    message: "down".to_string(),
+                })
+            })
+        });
+
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        let mut saves = mockall::Sequence::new();
+        mock_dataplane_repo
+            .expect_save()
+            .times(1)
+            .in_sequence(&mut saves)
+            .withf(|plane| plane.status == DataPlaneStatus::Provisioning)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        mock_dataplane_repo
+            .expect_save()
+            .times(1)
+            .in_sequence(&mut saves)
+            .withf(|plane| {
+                plane.status == DataPlaneStatus::Failed
+                    && matches!(plane.allocation, DataPlaneAllocation::Exclusive { .. })
+            })
+            .returning(|_| Box::pin(async { Ok(()) }));
+
+        let result = starter_service(mock_repo, mock_dataplane_repo)
+            .create_deployment(caller(), starter_command())
+            .await;
+
+        assert!(matches!(result, Err(CoreError::DatabaseError { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_retired_dedicated_offer_without_a_registered_plane_is_still_unavailable() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().times(0);
+
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo
+            .expect_find_dedicated_for_organisation()
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        mock_dataplane_repo.expect_save().times(0);
+
+        let refused = starter_service(mock_repo, mock_dataplane_repo)
+            .create_deployment(caller(), command_for("fr-par", DataPlaneMode::Dedicated))
+            .await
+            .expect_err("no plane is built for a private deployment");
+
+        assert!(matches!(refused, CoreError::ProvisioningUnavailable { .. }));
     }
 
     #[tokio::test]
@@ -2086,7 +2210,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            MockClusterProvisioner::new(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2100,51 +2223,28 @@ mod tests {
         assert!(matches!(result, Err(CoreError::DatabaseError { .. })));
     }
 
-    /// The reason `find_dedicated_for_organisation` is asked before
-    /// provisioning at all: without it, a dedicated deployment created before
-    /// the first heartbeat would provision a cluster every single time.
+    /// A dedicated deployment with no plane of its own is refused, naming the
+    /// region and the way forward, and nothing is saved: this installation
+    /// builds no cluster on this path.
     #[tokio::test]
-    async fn a_dedicated_deployment_with_no_existing_plane_provisions_exactly_once() {
+    async fn a_dedicated_deployment_with_no_existing_plane_is_refused_naming_the_region() {
         let organisation_id = OrganisationId(Uuid::new_v4());
 
         let mut mock_repo = no_live_deployments();
-        mock_repo
-            .expect_insert()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+        mock_repo.expect_insert().times(0);
 
         let mut mock_dataplane_repo = MockDataPlaneRepository::new();
         mock_dataplane_repo
             .expect_find_dedicated_for_organisation()
             .times(1)
             .returning(|_, _| Box::pin(async { Ok(None) }));
-        mock_dataplane_repo
-            .expect_save()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
-
-        let mut mock_provisioner = MockClusterProvisioner::new();
-        mock_provisioner
-            .expect_provision()
-            .times(1)
-            .withf(|request| matches!(request.target, ProvisionTarget::Platform))
-            .returning(|_| {
-                let cluster = ProvisionedCluster {
-                    herald: HeraldBinding {
-                        client_id: "herald-x".to_string(),
-                        subject: "sub-x".to_string(),
-                    },
-                    capacity: Capacity::new(4_000, 8_192, 100).unwrap(),
-                };
-                Box::pin(async move { Ok(cluster) })
-            });
+        mock_dataplane_repo.expect_save().times(0);
 
         let service = DeploymentServiceImpl::new(
             mock_repo,
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            mock_provisioner,
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2154,9 +2254,16 @@ mod tests {
         let mut command = command_for("eu-west", DataPlaneMode::Dedicated);
         command.organisation_id = organisation_id;
 
-        let result = service.create_deployment(caller(), command).await;
+        let refused = service
+            .create_deployment(caller(), command)
+            .await
+            .expect_err("no cluster is built on this path");
 
-        assert!(result.is_ok());
+        let CoreError::ProvisioningUnavailable { reason } = refused else {
+            panic!("got {refused}");
+        };
+        assert!(reason.contains("'eu-west'"), "{reason}");
+        assert!(reason.contains("register a data plane"), "{reason}");
     }
 
     /// The double-provisioning bug this ordering exists to prevent: without
@@ -2188,15 +2295,11 @@ mod tests {
             });
         mock_dataplane_repo.expect_save().times(0);
 
-        let mut mock_provisioner = MockClusterProvisioner::new();
-        mock_provisioner.expect_provision().times(0);
-
         let service = DeploymentServiceImpl::new(
             mock_repo,
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            mock_provisioner,
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2243,15 +2346,11 @@ mod tests {
                 });
             mock_dataplane_repo.expect_save().times(0);
 
-            let mut mock_provisioner = MockClusterProvisioner::new();
-            mock_provisioner.expect_provision().times(0);
-
             let service = DeploymentServiceImpl::new(
                 mock_repo,
                 StubUserRepository,
                 mock_dataplane_repo,
                 organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-                mock_provisioner,
                 windows(),
                 Allowed,
                 InMemoryQuotas::default(),
@@ -2298,15 +2397,11 @@ mod tests {
         // paying for two, neither of which works.
         mock_dataplane_repo.expect_save().times(0);
 
-        let mut mock_provisioner = MockClusterProvisioner::new();
-        mock_provisioner.expect_provision().times(0);
-
         let service = DeploymentServiceImpl::new(
             mock_repo,
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            mock_provisioner,
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2355,15 +2450,11 @@ mod tests {
                     Box::pin(async move { Ok(Some(dataplane)) })
                 });
 
-            let mut mock_provisioner = MockClusterProvisioner::new();
-            mock_provisioner.expect_provision().times(0);
-
             let service = DeploymentServiceImpl::new(
                 mock_repo,
                 StubUserRepository,
                 mock_dataplane_repo,
                 organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-                mock_provisioner,
                 windows(),
                 Allowed,
                 InMemoryQuotas::default(),
@@ -2411,15 +2502,11 @@ mod tests {
                 Box::pin(async move { Ok(Some(dataplane)) })
             });
 
-        let mut mock_provisioner = MockClusterProvisioner::new();
-        mock_provisioner.expect_provision().times(0);
-
         let service = DeploymentServiceImpl::new(
             mock_repo,
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            mock_provisioner,
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2473,15 +2560,11 @@ mod tests {
                 Box::pin(async move { Ok(Some(dataplane)) })
             });
 
-        let mut mock_provisioner = MockClusterProvisioner::new();
-        mock_provisioner.expect_provision().times(0);
-
         let service = DeploymentServiceImpl::new(
             mock_repo,
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            mock_provisioner,
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2538,7 +2621,6 @@ mod tests {
             StubUserRepository,
             mock_dataplane_repo,
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            MockClusterProvisioner::new(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2575,7 +2657,6 @@ mod tests {
             StubUserRepository,
             MockDataPlaneRepository::new(),
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            MockClusterProvisioner::new(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2613,7 +2694,6 @@ mod tests {
             StubUserRepository,
             MockDataPlaneRepository::new(),
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            MockClusterProvisioner::new(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2643,7 +2723,6 @@ mod tests {
             StubUserRepository,
             MockDataPlaneRepository::new(),
             organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            MockClusterProvisioner::new(),
             windows(),
             Allowed,
             InMemoryQuotas::default(),
@@ -2691,7 +2770,6 @@ mod tests {
                 StubUserRepository,
                 MockDataPlaneRepository::new(),
                 organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-                MockClusterProvisioner::new(),
                 windows(),
                 Allowed,
                 InMemoryQuotas::default(),
@@ -2718,7 +2796,6 @@ mod tests {
                 StubUserRepository,
                 MockDataPlaneRepository::new(),
                 organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-                no_provisioning(),
                 windows(),
                 Refused,
                 InMemoryQuotas::default(),
@@ -2834,7 +2911,6 @@ mod tests {
                 StubUserRepository,
                 planes,
                 organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-                no_provisioning(),
                 windows(),
                 Allowed,
                 InMemoryQuotas::default(),
@@ -2849,19 +2925,39 @@ mod tests {
             deployment
         }
 
+        fn exclusive_deployment(organisation_id: OrganisationId) -> Deployment {
+            sample_deployment(DeploymentId(Uuid::new_v4()), organisation_id)
+        }
+
+        fn exclusive_plane(deployment: &Deployment) -> DataPlane {
+            let mut plane = sample_dataplane();
+            plane.allocation = DataPlaneAllocation::Exclusive {
+                organisation_id: deployment.organisation_id,
+                deployment_id: deployment.id,
+            };
+            plane.blueprint = Some(crate::dataplane::blueprint::ClusterBlueprint::Starter);
+            plane
+        }
+
         #[tokio::test]
         async fn a_cluster_still_being_built_is_provisioning() {
             let organisation = OrganisationId(Uuid::new_v4());
             let deployment = customer_deployment(organisation);
             let id = deployment.id;
             let mut plane = sample_dataplane();
+            plane.allocation = DataPlaneAllocation::Customer {
+                organisation_id: organisation,
+                deployment_id: id,
+                credential_id: CloudCredentialId(Uuid::new_v4()),
+            };
             plane.status = DataPlaneStatus::Provisioning;
 
             let seen = service_over(deployment, Some(plane))
                 .get_provisioning_for_organisation(caller(), organisation, id)
                 .await
                 .expect("readable")
-                .expect("shown");
+                .expect("shown")
+                .provisioning;
 
             assert_eq!(seen.status, ProvisioningStatus::Provisioning);
             assert_eq!(seen.failure_reason, None);
@@ -2873,13 +2969,19 @@ mod tests {
             let deployment = customer_deployment(organisation);
             let id = deployment.id;
             let mut plane = sample_dataplane();
+            plane.allocation = DataPlaneAllocation::Customer {
+                organisation_id: organisation,
+                deployment_id: id,
+                credential_id: CloudCredentialId(Uuid::new_v4()),
+            };
             plane.fail("the provider quota in this account does not allow this cluster");
 
             let seen = service_over(deployment, Some(plane))
                 .get_provisioning_for_organisation(caller(), organisation, id)
                 .await
                 .expect("readable")
-                .expect("shown");
+                .expect("shown")
+                .provisioning;
 
             assert_eq!(seen.status, ProvisioningStatus::Failed);
             assert_eq!(
@@ -2889,12 +2991,91 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn other_distributions_show_nothing_and_never_read_the_plane() {
+        async fn an_exclusive_plane_being_built_is_creating_infrastructure() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = exclusive_deployment(organisation);
+            let id = deployment.id;
+            let mut plane = exclusive_plane(&deployment);
+            plane.status = DataPlaneStatus::Provisioning;
+
+            let seen = service_over(deployment, Some(plane))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable")
+                .expect("shown");
+
+            assert_eq!(seen.provisioning.status, ProvisioningStatus::Provisioning);
+            assert_eq!(
+                seen.provisioning.step,
+                Some(crate::deployments::provisioning::ProvisioningStep::CreatingInfrastructure)
+            );
+            assert_eq!(seen.egress_address, None);
+        }
+
+        /// @spec-offers-22
+        #[tokio::test]
+        async fn a_failed_exclusive_plane_shows_failed_with_its_reason() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = exclusive_deployment(organisation);
+            let id = deployment.id;
+            let mut plane = exclusive_plane(&deployment);
+            plane.fail("the node pool could not be created");
+
+            let seen = service_over(deployment, Some(plane))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable")
+                .expect("shown")
+                .provisioning;
+
+            assert_eq!(seen.status, ProvisioningStatus::Failed);
+            assert_eq!(
+                seen.failure_reason.as_deref(),
+                Some("the node pool could not be created")
+            );
+        }
+
+        #[tokio::test]
+        async fn the_egress_address_of_an_exclusive_plane_is_returned_once_it_has_one() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = exclusive_deployment(organisation);
+            let id = deployment.id;
+            let mut plane = exclusive_plane(&deployment);
+            let address: std::net::IpAddr = "51.159.10.20".parse().expect("an address");
+            plane.egress_address = Some(address);
+
+            let seen = service_over(deployment, Some(plane))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable")
+                .expect("shown");
+
+            assert_eq!(seen.egress_address, Some(address));
+        }
+
+        #[tokio::test]
+        async fn a_deployment_on_a_shared_plane_shows_nothing() {
             let organisation = OrganisationId(Uuid::new_v4());
             let deployment = sample_deployment(DeploymentId(Uuid::new_v4()), organisation);
             let id = deployment.id;
 
-            let seen = service_over(deployment, None)
+            let seen = service_over(deployment, Some(sample_dataplane()))
+                .get_provisioning_for_organisation(caller(), organisation, id)
+                .await
+                .expect("readable");
+
+            assert_eq!(seen, None);
+        }
+
+        #[tokio::test]
+        async fn a_deployment_on_a_dedicated_plane_shows_nothing() {
+            let organisation = OrganisationId(Uuid::new_v4());
+            let deployment = sample_deployment(DeploymentId(Uuid::new_v4()), organisation);
+            let id = deployment.id;
+            let plane =
+                dedicated_dataplane(organisation, Capacity::new(1, 1, 1).expect("capacity"));
+
+            let seen = service_over(deployment, Some(plane))
                 .get_provisioning_for_organisation(caller(), organisation, id)
                 .await
                 .expect("readable");
@@ -2922,7 +3103,6 @@ mod tests {
                 StubUserRepository,
                 MockDataPlaneRepository::new(),
                 organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-                no_provisioning(),
                 windows(),
                 Refused,
                 InMemoryQuotas::default(),
@@ -2978,7 +3158,6 @@ mod tests {
             StubUserRepository,
             MockDataPlaneRepository,
             crate::organisation::ports::MockOrganisationRepository,
-            MockClusterProvisioner,
             Allowed,
             InMemoryQuotas,
             InMemoryOffers,
@@ -2988,7 +3167,6 @@ mod tests {
                 StubUserRepository,
                 dataplanes,
                 organisations_on(plan),
-                no_provisioning(),
                 windows(),
                 Allowed,
                 InMemoryQuotas::default(),
@@ -3007,7 +3185,6 @@ mod tests {
             StubUserRepository,
             MockDataPlaneRepository,
             crate::organisation::ports::MockOrganisationRepository,
-            MockClusterProvisioner,
             Allowed,
             InMemoryQuotas,
             InMemoryOffers,
@@ -3017,7 +3194,6 @@ mod tests {
                 StubUserRepository,
                 dataplanes,
                 organisations_on(plan),
-                no_provisioning(),
                 windows(),
                 Allowed,
                 quotas,

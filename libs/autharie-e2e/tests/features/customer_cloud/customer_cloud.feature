@@ -93,7 +93,7 @@ Feature: A deployment runs on a cluster created in the customer's own cloud acco
     When the customer creates a customer cloud deployment
     Then the deployment is "pending" and its data plane is provisioning without a Herald binding
     And the provisioning step is "creating_infrastructure"
-    And the create request did not provision anything
+    And the create request built no cluster
     When the worker provisions the cluster on a healthy Scaleway
     Then Scaleway was asked for exactly one private network, one cluster and one node pool
     And the data plane carries the Herald binding minted by the bootstrap and the capacity of the nodes

@@ -42,7 +42,7 @@ use autharie_macros::transactional;
 use crate::{
     AutharieService,
     application::deployment::{archive_section, deployment_hostname, deployment_payload},
-    infrastructure::{provisioner::LocalClusterProvisioner, role::permissions_in},
+    infrastructure::role::permissions_in,
     policy::{AuthariePolicy, PlatformRightsPolicy},
 };
 
@@ -461,7 +461,6 @@ impl BackupService for AutharieService {
             user_repository,
             autharie_postgres::dataplane::PostgresDataPlaneRepository::new(&tx),
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,

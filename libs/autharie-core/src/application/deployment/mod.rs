@@ -7,7 +7,7 @@ use autharie_domain::billing::{
     Hosting,
     lifecycle::{SubscriptionLifecycle, TierChoice, TierRequest},
 };
-use autharie_domain::offers::DatabasePlacement;
+use autharie_domain::offers::{DatabasePlacement, require_open};
 use autharie_domain::organisation::ports::OrganisationRepository;
 use autharie_postgres::organisation::PostgresOrganisationRepository;
 
@@ -29,11 +29,10 @@ use crate::{
         distribution::Distribution,
         ports::{DeploymentPolicy, DeploymentRepository, DeploymentService},
         power::{DeploymentPower, DeploymentPowerService, START, STOP},
-        provisioning::Provisioning,
+        provisioning::BuiltPlane,
         service::DeploymentServiceImpl,
     },
     features::{Feature, service::require_enabled},
-    infrastructure::provisioner::LocalClusterProvisioner,
     organisation::OrganisationId,
 };
 use crate::{
@@ -332,6 +331,13 @@ impl DeploymentService for AutharieService {
             )
             .await?;
 
+        require_open(
+            &feature_flag_repository,
+            command.organisation_id,
+            choice.tier().offer,
+        )
+        .await?;
+
         let command = match &choice {
             TierChoice::Catalogue(tier) => command.subscribed_to(tier)?,
             TierChoice::Legacy(_) => command,
@@ -342,7 +348,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -372,7 +377,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -393,7 +397,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -410,7 +413,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -441,7 +443,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -492,7 +493,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -530,7 +530,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -552,7 +551,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -568,13 +566,12 @@ impl DeploymentService for AutharieService {
         identity: Identity,
         organisation_id: OrganisationId,
         deployment_id: DeploymentId,
-    ) -> Result<Option<Provisioning>, CoreError> {
+    ) -> Result<Option<BuiltPlane>, CoreError> {
         DeploymentServiceImpl::new(
             deployment_repository,
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -595,7 +592,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -617,7 +613,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,
@@ -646,7 +641,6 @@ impl DeploymentService for AutharieService {
             user_repository,
             data_plane_repository,
             organisation_repository,
-            LocalClusterProvisioner,
             self.placement_windows(),
             AuthariePolicy::new(permissions_in(&tx)),
             quota_repository,

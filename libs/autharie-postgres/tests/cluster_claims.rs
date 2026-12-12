@@ -4,6 +4,7 @@ use autharie_domain::{
     CoreError,
     backups::keys::{KeyName, KeyRef, KeyVersion, ProviderName, WrappedDek},
     dataplane::{
+        blueprint::ClusterBlueprint,
         cloud_provider::{
             ControlPlaneKind, ControlPlaneOffer, ControlPlaneOfferId, Money, NodeType, Provider,
         },
@@ -17,8 +18,8 @@ use autharie_domain::{
         inventory::{ClusterInventory, ProvisionedResource, ResourceKind},
         ports::DataPlaneRepository,
         value_objects::{
-            Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneStatus, DeploymentResources,
-            Region,
+            Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
+            DeploymentResources, PlacementPolicy, PlacementRequest, Region,
         },
     },
     deployments::{
@@ -35,7 +36,7 @@ use autharie_postgres::{
     dataplane::{PostgresClusterClaims, PostgresClusterInventory, PostgresDataPlaneRepository},
     deployments::PostgresDeploymentRepository,
 };
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -231,6 +232,90 @@ async fn seed_customer_plane(pool: &PgPool, account: &Seeded) -> (DataPlaneId, D
     })
     .await
     .expect("the plane was seeded")
+}
+
+fn a_deployment(
+    id: DeploymentId,
+    plane: DataPlaneId,
+    account: &Seeded,
+    distribution: Distribution,
+) -> Deployment {
+    let at = Utc::now();
+    Deployment {
+        topology: Default::default(),
+        id,
+        organisation_id: account.organisation,
+        dataplane_id: plane,
+        name: DeploymentName(format!("claims-{}", id.0)),
+        kind: DeploymentKind::Ferriskey,
+        version: Version::new(26, 0, 1),
+        status: DeploymentStatus::Pending,
+        namespace: format!("claims-{}", id.0),
+        environment: autharie_domain::deployments::environment::Environment::Development,
+        offer: None,
+        restored_from: None,
+        resources: DeploymentResources::DEFAULT,
+        created_by: account.user,
+        created_at: at,
+        updated_at: at,
+        deployed_at: None,
+        deleted_at: None,
+        auto_upgrade: Default::default(),
+        maintenance_window: None,
+        network_access: autharie_domain::deployments::network::NetworkAccess::Open,
+        last_verified_restore_at: None,
+        last_restore_drill_seconds: None,
+        log_shipping_enabled: false,
+        failure_reason: None,
+        iam_settings: Default::default(),
+        distribution,
+    }
+}
+
+async fn seed_exclusive_plane(pool: &PgPool, account: &Seeded) -> (DataPlaneId, DeploymentId) {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        let deployment_id = DeploymentId(Uuid::new_v4());
+        let plane = DataPlane::to_build(
+            DataPlaneAllocation::Exclusive {
+                organisation_id: account.organisation,
+                deployment_id,
+            },
+            Region::new(REGION),
+            Capacity::new(1, 1, 1).expect("non-zero capacity"),
+            ClusterBlueprint::Starter,
+        );
+        PostgresDataPlaneRepository::new(&tx).save(&plane).await?;
+        PostgresDeploymentRepository::new(&tx)
+            .insert(a_deployment(
+                deployment_id,
+                plane.id,
+                account,
+                Distribution::Shared,
+            ))
+            .await?;
+        Ok((plane.id, deployment_id))
+    })
+    .await
+    .expect("the exclusive plane was seeded")
+}
+
+async fn seed_shared_plane(pool: &PgPool, blueprint: Option<ClusterBlueprint>) -> DataPlaneId {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        let capacity = Capacity::new(8_000, 16_384, 100)?.with_max_deployments(50)?;
+        let plane = match blueprint {
+            Some(blueprint) => DataPlane::to_build(
+                DataPlaneAllocation::Shared,
+                Region::new(REGION),
+                capacity,
+                blueprint,
+            ),
+            None => DataPlane::new(DataPlaneAllocation::Shared, Region::new(REGION), capacity),
+        };
+        PostgresDataPlaneRepository::new(&tx).save(&plane).await?;
+        Ok(plane.id)
+    })
+    .await
+    .expect("the shared plane was seeded")
 }
 
 async fn mine(pool: &PgPool, ids: Vec<DataPlaneId>) -> Vec<DataPlaneId> {
@@ -532,6 +617,43 @@ async fn a_plane_being_provisioned_is_not_torn_down_and_a_disabled_one_is_left_a
     wipe(&pool).await;
 }
 
+#[tokio::test]
+async fn a_failed_built_shared_plane_with_unreleased_inventory_is_torn_down() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let failed_holding = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let failed_released = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let active = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let disabled = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let registered_failed = seed_shared_plane(&pool, None).await;
+    record(&pool, failed_holding, "failed-built").await;
+    record(&pool, active, "active-built").await;
+    record(&pool, registered_failed, "registered-failed").await;
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let claims = PostgresClusterClaims::new(&tx);
+        claims.fail_provisioning(&failed_holding, "quota").await?;
+        claims.fail_provisioning(&failed_released, "quota").await?;
+        claims
+            .fail_provisioning(&registered_failed, "quota")
+            .await?;
+        claims.disable(&disabled).await?;
+        Ok(())
+    })
+    .await
+    .expect("the setup ran");
+    sqlx::query("UPDATE data_planes SET status = 'active' WHERE id = $1")
+        .bind(active.0)
+        .execute(&pool)
+        .await
+        .expect("the plane was activated");
+
+    let listed: HashSet<_> = candidates(&pool).await.into_iter().collect();
+
+    assert_eq!(listed, HashSet::from([failed_holding]));
+    wipe(&pool).await;
+}
+
 async fn awaiting(pool: &PgPool) -> Vec<DataPlaneId> {
     let listed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
         PostgresClusterClaims::new(&tx)
@@ -723,5 +845,270 @@ async fn a_finished_plane_silent_past_the_deadline_is_failed_and_left_for_teardo
     }
     assert_eq!(candidates(&pool).await, vec![silent]);
     assert!(fail_silent(&pool, 1800.0).await.is_empty());
+    wipe(&pool).await;
+}
+
+/// @spec-offers-13
+#[tokio::test]
+async fn a_registered_shared_plane_in_provisioning_is_never_claimed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    seed_shared_plane(&pool, None).await;
+
+    assert!(claim(&pool, 3600.0, 10).await.is_empty());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_built_shared_plane_in_provisioning_is_claimed_with_no_deployment() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let registered = seed_shared_plane(&pool, None).await;
+    let built_plane = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+
+    let claimed = claim(&pool, 3600.0, 10).await;
+
+    assert_eq!(claimed, vec![built_plane]);
+    assert!(!claimed.contains(&registered));
+    let stored = read(&pool, built_plane).await;
+    assert_eq!(stored.blueprint, Some(ClusterBlueprint::Launch));
+    assert_eq!(stored.capacity.max_deployments(), Some(50));
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn an_exclusive_plane_is_claimed_while_its_deployment_lives_and_not_once_it_is_deleted() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (live, _) = seed_exclusive_plane(&pool, &account).await;
+    let (removed, removed_deployment) = seed_exclusive_plane(&pool, &account).await;
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .delete(removed_deployment)
+            .await
+    })
+    .await
+    .expect("the deployment was deleted");
+
+    let claimed = claim(&pool, 3600.0, 10).await;
+
+    assert_eq!(claimed, vec![live]);
+    assert!(!claimed.contains(&removed));
+    let stored = read(&pool, live).await;
+    assert_eq!(stored.blueprint, Some(ClusterBlueprint::Starter));
+    assert!(matches!(
+        stored.allocation,
+        DataPlaneAllocation::Exclusive { .. }
+    ));
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_lease_still_running_is_not_claimed_again_for_a_platform_built_plane() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (exclusive, _) = seed_exclusive_plane(&pool, &account).await;
+    let shared = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+
+    let first: HashSet<_> = claim(&pool, 3600.0, 10).await.into_iter().collect();
+
+    assert_eq!(first, HashSet::from([exclusive, shared]));
+    assert!(claim(&pool, 3600.0, 10).await.is_empty());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn the_exclusive_plane_of_a_deleted_deployment_is_a_teardown_candidate() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (live, _) = seed_exclusive_plane(&pool, &account).await;
+    let (deleted, deleted_deployment) = seed_exclusive_plane(&pool, &account).await;
+    let built_shared = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .delete(deleted_deployment)
+            .await
+    })
+    .await
+    .expect("the deployment was deleted");
+
+    let listed: HashSet<_> = candidates(&pool).await.into_iter().collect();
+
+    assert_eq!(listed, HashSet::from([deleted]));
+    assert!(!listed.contains(&live));
+    assert!(!listed.contains(&built_shared));
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_released_exclusive_plane_of_a_deleting_deployment_awaits_its_deleted_status() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let claims = PostgresClusterClaims::new(&tx);
+        PostgresDeploymentRepository::new(&tx)
+            .delete(deployment)
+            .await?;
+        claims.disable(&plane).await?;
+        Ok(())
+    })
+    .await
+    .expect("the setup ran");
+
+    assert_eq!(awaiting(&pool).await, vec![plane]);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_built_plane_that_never_reports_ends_failed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (exclusive, _) = seed_exclusive_plane(&pool, &account).await;
+    let shared = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let registered = seed_shared_plane(&pool, None).await;
+    for id in [exclusive, shared, registered] {
+        bind(&pool, id).await;
+        age(&pool, id, 7200).await;
+    }
+
+    let failed: HashSet<_> = fail_silent(&pool, 1800.0).await.into_iter().collect();
+
+    assert_eq!(failed, HashSet::from([exclusive, shared]));
+    assert_eq!(
+        read(&pool, registered).await.status,
+        DataPlaneStatus::Provisioning
+    );
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn completing_records_the_egress_address() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (id, _) = seed_exclusive_plane(&pool, &account).await;
+    let mut target = built(&read(&pool, id).await);
+    target.egress_address = Some(std::net::IpAddr::from([51, 15, 0, 7]));
+
+    let applied = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .complete_provisioning(&target)
+            .await
+    })
+    .await
+    .expect("the update ran");
+
+    assert!(applied);
+    assert_eq!(read(&pool, id).await.egress_address, target.egress_address);
+    wipe(&pool).await;
+}
+
+async fn make_active(pool: &PgPool, id: DataPlaneId) {
+    sqlx::query("UPDATE data_planes SET status = 'active', last_seen_at = now() WHERE id = $1")
+        .bind(id.0)
+        .execute(pool)
+        .await
+        .expect("the plane was activated");
+}
+
+fn placement(
+    account: &Seeded,
+    mode: DataPlaneMode,
+    candidates: Vec<DataPlaneId>,
+) -> PlacementRequest {
+    PlacementRequest {
+        region: Some(Region::new(REGION)),
+        organisation_id: account.organisation,
+        mode,
+        resources: DeploymentResources::DEFAULT,
+        candidates,
+        policy: PlacementPolicy::default(),
+        seen_since: Utc::now() - Duration::seconds(90),
+    }
+}
+
+/// @spec-offers-19
+#[tokio::test]
+async fn placement_never_selects_an_exclusive_plane() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (exclusive, _) = seed_exclusive_plane(&pool, &account).await;
+    make_active(&pool, exclusive).await;
+
+    let found = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let planes = PostgresDataPlaneRepository::new(&tx);
+        let shared = planes
+            .find_available(placement(&account, DataPlaneMode::Shared, Vec::new()))
+            .await?;
+        let dedicated = planes
+            .find_available(placement(&account, DataPlaneMode::Dedicated, Vec::new()))
+            .await?;
+        let named = planes
+            .find_available(placement(
+                &account,
+                DataPlaneMode::Dedicated,
+                vec![exclusive],
+            ))
+            .await?;
+        Ok((shared, dedicated, named))
+    })
+    .await
+    .expect("the placements ran");
+
+    assert!(found.0.is_none_or(|plane| plane.id != exclusive));
+    assert!(found.1.is_none());
+    assert!(found.2.is_none());
+    wipe(&pool).await;
+}
+
+/// @spec-offers-19
+#[tokio::test]
+async fn the_dedicated_plane_of_an_organisation_is_never_its_exclusive_plane() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (exclusive, _) = seed_exclusive_plane(&pool, &account).await;
+    make_active(&pool, exclusive).await;
+
+    let found = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDataPlaneRepository::new(&tx)
+            .find_dedicated_for_organisation(&account.organisation, &Region::new(REGION))
+            .await
+    })
+    .await
+    .expect("the lookup ran");
+
+    assert!(found.is_none());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn an_exclusive_plane_does_not_make_a_region_served() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    seed_exclusive_plane(&pool, &account).await;
+    let served = |pool: PgPool| async move {
+        with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+            PostgresDataPlaneRepository::new(&tx)
+                .region_is_served(&Region::new(REGION))
+                .await
+        })
+        .await
+        .expect("the check ran")
+    };
+
+    assert!(!served(pool.clone()).await);
+
+    seed_shared_plane(&pool, None).await;
+
+    assert!(served(pool.clone()).await);
     wipe(&pool).await;
 }

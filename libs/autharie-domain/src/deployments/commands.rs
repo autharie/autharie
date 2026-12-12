@@ -135,6 +135,7 @@ impl CreateDeploymentCommand {
         }
 
         self.offer = tier.offer;
+        self.topology = tier.offer.topology();
         self.offer_from_tier = true;
         self.editor_limits = tier.enforced_limits().copied();
         self.candidate_planes = tier.data_planes.clone();
@@ -506,6 +507,19 @@ mod tests {
 
         assert_eq!(command.offer, Offer::Scale);
         assert!(command.offer_from_tier());
+    }
+
+    #[test]
+    fn subscribing_to_a_tier_takes_the_topology_of_its_offer() {
+        let starter = a_command(DeploymentKind::Keycloak)
+            .subscribed_to(&a_tier(Offer::Starter))
+            .expect("a managed offer suits keycloak");
+        let launch = a_command(DeploymentKind::Keycloak)
+            .subscribed_to(&a_tier(Offer::Launch))
+            .expect("a managed offer suits keycloak");
+
+        assert_eq!(starter.topology(), Topology::HIGH_AVAILABILITY);
+        assert_eq!(launch.topology(), Topology::SINGLE);
     }
 
     #[test]

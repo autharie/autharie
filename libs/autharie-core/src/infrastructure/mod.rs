@@ -10,5 +10,4 @@ pub mod herald_identity;
 pub mod logs;
 pub mod platform_realm;
 pub mod pooled;
-pub mod provisioner;
 pub mod role;

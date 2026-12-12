@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET provisioning_claimed_until = now() + make_interval(secs => $1),\n                updated_at = now()\n            WHERE id IN (\n                SELECT dp.id\n                FROM data_planes dp\n                LEFT JOIN deployments d ON d.id = dp.deployment_id\n                WHERE dp.status = 'provisioning'\n                  AND (\n                        (dp.mode IN ('customer', 'exclusive')\n                         AND d.id IS NOT NULL\n                         AND d.deleted_at IS NULL)\n                     OR (dp.mode = 'shared' AND dp.blueprint IS NOT NULL)\n                  )\n                  AND (\n                        (dp.provisioning_claimed_until IS NOT NULL\n                         AND dp.provisioning_claimed_until < now())\n                     OR (dp.provisioning_claimed_until IS NULL\n                         AND dp.herald_client_id IS NULL)\n                  )\n                ORDER BY dp.created_at\n                LIMIT $2\n                FOR UPDATE OF dp SKIP LOCKED\n            )\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "66e1b814e06a03839af4e279dd469e51787ec45b96c09c95d4fec0d08e905137"
+}

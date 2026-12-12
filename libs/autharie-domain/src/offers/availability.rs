@@ -13,7 +13,7 @@ use utoipa::ToSchema;
 
 use crate::{
     dataplane::value_objects::DeploymentResources,
-    offers::{DatabasePlacement, Offer, open},
+    offers::{DatabasePlacement, Offer, OfferAccess, open},
     organisation::value_objects::Plan,
 };
 
@@ -44,6 +44,7 @@ pub struct OfferAvailability {
 pub fn offers_for(plan: Plan, overrides: &HashMap<Offer, bool>) -> Vec<OfferAvailability> {
     Offer::ALL
         .into_iter()
+        .filter(|offer| matches!(offer.access(), OfferAccess::Plan(_)))
         .filter(|offer| {
             offer.database() == DatabasePlacement::Managed
                 || open(*offer, plan, overrides.get(offer).copied())
@@ -76,13 +77,31 @@ mod tests {
                 .map(|entry| entry.offer)
                 .collect();
 
-            for offer in Offer::ALL
-                .into_iter()
-                .filter(|offer| offer.database() == DatabasePlacement::Managed)
-            {
+            for offer in Offer::ALL.into_iter().filter(|offer| {
+                matches!(offer.access(), OfferAccess::Plan(_))
+                    && offer.database() == DatabasePlacement::Managed
+            }) {
                 assert!(
                     answered.contains(&offer),
                     "{plan} is not told about {offer}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_flag_offer_never_appears_in_the_catalogue() {
+        for plan in [Plan::Free, Plan::Starter, Plan::Business, Plan::Enterprise] {
+            let overrides = HashMap::from([(Offer::Launch, true), (Offer::Starter, true)]);
+            for catalogue in [
+                offers_for(plan, &HashMap::new()),
+                offers_for(plan, &overrides),
+            ] {
+                assert!(
+                    catalogue
+                        .iter()
+                        .all(|entry| matches!(entry.offer.access(), OfferAccess::Plan(_))),
+                    "{plan}"
                 );
             }
         }

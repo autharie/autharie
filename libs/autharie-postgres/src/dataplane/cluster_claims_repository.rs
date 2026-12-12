@@ -37,10 +37,14 @@ impl<'tx> PostgresClusterClaims<'tx> {
             WHERE id IN (
                 SELECT dp.id
                 FROM data_planes dp
-                JOIN deployments d ON d.id = dp.deployment_id
-                WHERE dp.mode = 'customer'
-                  AND dp.status = 'provisioning'
-                  AND d.deleted_at IS NULL
+                LEFT JOIN deployments d ON d.id = dp.deployment_id
+                WHERE dp.status = 'provisioning'
+                  AND (
+                        (dp.mode IN ('customer', 'exclusive')
+                         AND d.id IS NOT NULL
+                         AND d.deleted_at IS NULL)
+                     OR (dp.mode = 'shared' AND dp.blueprint IS NOT NULL)
+                  )
                   AND (
                         (dp.provisioning_claimed_until IS NOT NULL
                          AND dp.provisioning_claimed_until < now())
@@ -58,7 +62,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
         )
         .fetch_all(&mut ***tx)
         .await
-        .map_err(database_error("claim customer data planes to provision"))?;
+        .map_err(database_error("claim data planes to provision"))?;
 
         Ok(claimed.into_iter().map(DataPlaneId).collect())
     }
@@ -89,6 +93,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             )));
         };
 
+        let egress_address = plane.egress_address.map(|address| address.to_string());
         let mut tx = self.tx.lock().await;
         let affected = sqlx::query!(
             r#"
@@ -99,6 +104,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 capacity_memory_mib = $5,
                 capacity_storage_gib = $6,
                 capacity_max_deployments = $7,
+                egress_address = $8,
                 provisioning_claimed_until = NULL,
                 updated_at = now()
             WHERE id = $1
@@ -111,6 +117,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             plane.capacity.memory_mib() as i32,
             plane.capacity.storage_gib() as i32,
             plane.capacity.max_deployments().map(|n| n as i32),
+            egress_address,
         )
         .execute(&mut ***tx)
         .await
@@ -159,7 +166,8 @@ impl<'tx> PostgresClusterClaims<'tx> {
             SET status = 'failed',
                 failure_reason = $2,
                 updated_at = now()
-            WHERE mode = 'customer'
+            WHERE (mode IN ('customer', 'exclusive')
+                   OR (mode = 'shared' AND blueprint IS NOT NULL))
               AND status = 'provisioning'
               AND herald_client_id IS NOT NULL
               AND provisioning_claimed_until IS NULL
@@ -173,7 +181,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .fetch_all(&mut ***tx)
         .await
         .map_err(database_error(
-            "fail the customer data planes whose Herald never called in",
+            "fail the data planes whose Herald never called in",
         ))?;
 
         Ok(failed.into_iter().map(DataPlaneId).collect())
@@ -186,13 +194,24 @@ impl<'tx> PostgresClusterClaims<'tx> {
             SELECT dp.id AS "id!"
             FROM data_planes dp
             LEFT JOIN deployments d ON d.id = dp.deployment_id
-            WHERE dp.mode = 'customer'
-              AND (dp.provisioning_claimed_until IS NULL
+            WHERE (dp.provisioning_claimed_until IS NULL
                    OR dp.provisioning_claimed_until < now())
               AND (
-                    ((d.id IS NULL OR d.deleted_at IS NOT NULL)
-                     AND dp.status NOT IN ('disabled', 'failed'))
-                 OR ((d.id IS NULL OR d.deleted_at IS NOT NULL OR dp.status = 'failed')
+                    (dp.mode IN ('customer', 'exclusive')
+                     AND (
+                            ((d.id IS NULL OR d.deleted_at IS NOT NULL)
+                             AND dp.status NOT IN ('disabled', 'failed'))
+                         OR ((d.id IS NULL OR d.deleted_at IS NOT NULL OR dp.status = 'failed')
+                             AND EXISTS (
+                                 SELECT 1
+                                 FROM cluster_inventory ci
+                                 WHERE ci.data_plane_id = dp.id
+                                   AND ci.released_at IS NULL
+                             ))
+                     ))
+                 OR (dp.mode = 'shared'
+                     AND dp.blueprint IS NOT NULL
+                     AND dp.status = 'failed'
                      AND EXISTS (
                          SELECT 1
                          FROM cluster_inventory ci
@@ -207,7 +226,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
         )
         .fetch_all(&mut ***tx)
         .await
-        .map_err(database_error("list customer data planes to tear down"))?;
+        .map_err(database_error("list data planes to tear down"))?;
 
         Ok(ids.into_iter().map(DataPlaneId).collect())
     }
@@ -239,7 +258,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             SELECT dp.id AS "id!"
             FROM data_planes dp
             JOIN deployments d ON d.id = dp.deployment_id
-            WHERE dp.mode = 'customer'
+            WHERE dp.mode IN ('customer', 'exclusive')
               AND dp.status IN ('disabled', 'failed')
               AND d.status = 'deleting'
               AND d.deleted_at IS NOT NULL
@@ -259,7 +278,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .fetch_all(&mut ***tx)
         .await
         .map_err(database_error(
-            "list released customer data planes whose deployment is still deleting",
+            "list released data planes whose deployment is still deleting",
         ))?;
 
         Ok(ids.into_iter().map(DataPlaneId).collect())

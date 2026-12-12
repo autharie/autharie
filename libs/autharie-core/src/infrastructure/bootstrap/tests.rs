@@ -153,7 +153,7 @@ impl HelmRunner for &FakeRunner {
 fn request(id: u128) -> BootstrapRequest {
     BootstrapRequest {
         data_plane_id: DataPlaneId(Uuid::from_u128(id)),
-        organisation_id: OrganisationId(Uuid::from_u128(9)),
+        owner: Some(OrganisationId(Uuid::from_u128(9))),
         region: Region::new("fr-par"),
         kubeconfig: SecretString::new(KUBECONFIG),
     }

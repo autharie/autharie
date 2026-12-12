@@ -4,14 +4,19 @@ use autharie_api::{args::Args, state::AppState};
 use autharie_core::{
     FerrisKeyHeraldIdentities, HelmBootstrapper, PooledCredentialStore, PooledDataPlanes,
     PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
-    customer_clusters::{CustomerClusterWorker, ProvisionReport, TeardownReport, WorkerSettings},
+    clusters::{ClusterWorker, ProvisionReport, TeardownReport, WorkerSettings},
+    dataplane::{
+        cloud_provider::Provider,
+        credential::{CloudCredentialId, CloudCredentialStore, CredentialError, SecretString},
+    },
+    organisation::OrganisationId,
 };
 use autharie_transit::TransitKeyProvider;
 use tokio::time::{MissedTickBehavior, interval};
 use tracing::{error, info};
 
 pub async fn run_customer_cluster_worker(args: Arc<Args>, state: AppState) {
-    if !args.customer_cloud_active() {
+    if !args.cluster_worker_active() {
         return;
     }
 
@@ -65,10 +70,46 @@ async fn teardown_loop(worker: &Worker, every: Duration) {
     }
 }
 
-type Worker = CustomerClusterWorker<
+enum Credentials {
+    Pooled(PooledCredentialStore),
+    Disabled,
+}
+
+impl CloudCredentialStore for Credentials {
+    async fn put(
+        &self,
+        organisation_id: OrganisationId,
+        provider: Provider,
+        secret: SecretString,
+    ) -> Result<CloudCredentialId, CredentialError> {
+        match self {
+            Self::Pooled(store) => store.put(organisation_id, provider, secret).await,
+            Self::Disabled => Err(CredentialError::NotEnabled),
+        }
+    }
+
+    async fn get_for_provisioning(
+        &self,
+        id: &CloudCredentialId,
+    ) -> Result<SecretString, CredentialError> {
+        match self {
+            Self::Pooled(store) => store.get_for_provisioning(id).await,
+            Self::Disabled => Err(CredentialError::NotEnabled),
+        }
+    }
+
+    async fn delete(&self, id: &CloudCredentialId) -> Result<(), CredentialError> {
+        match self {
+            Self::Pooled(store) => store.delete(id).await,
+            Self::Disabled => Err(CredentialError::NotEnabled),
+        }
+    }
+}
+
+type Worker = ClusterWorker<
     PostgresClusterQueue,
     ScalewayProvisioner<
-        PooledCredentialStore,
+        Credentials,
         PooledInventory,
         PooledDataPlanes,
         HelmBootstrapper<FerrisKeyHeraldIdentities, PooledDataPlanes>,
@@ -79,10 +120,15 @@ type Worker = CustomerClusterWorker<
 fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
     let pool = state.service.pool().clone();
 
-    let keys = args
-        .key_manager
-        .config()
-        .and_then(|(config, _)| TransitKeyProvider::new(config).ok())?;
+    let credentials = if args.customer_cloud_active() {
+        let keys = args
+            .key_manager
+            .config()
+            .and_then(|(config, _)| TransitKeyProvider::new(config).ok())?;
+        Credentials::Pooled(PooledCredentialStore::new(pool.clone(), Arc::new(keys)))
+    } else {
+        Credentials::Disabled
+    };
     let realm = args.realm.admin()?;
 
     let bootstrapper = HelmBootstrapper::new(
@@ -91,20 +137,20 @@ fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
         args.customer_cloud.helm_config(&args.auth),
     );
     let provisioner = match ScalewayProvisioner::new(
-        args.customer_cloud.scaleway_config(),
-        PooledCredentialStore::new(pool.clone(), Arc::new(keys)),
+        args.scaleway_config(),
+        credentials,
         PooledInventory::new(pool.clone()),
         PooledDataPlanes::new(pool.clone()),
         bootstrapper,
     ) {
         Ok(provisioner) => provisioner,
         Err(err) => {
-            error!(%err, "the Scaleway client could not be built: customer clusters are not built");
+            error!(%err, "the Scaleway client could not be built: no cluster is built");
             return None;
         }
     };
 
-    Some(CustomerClusterWorker::new(
+    Some(ClusterWorker::new(
         PostgresClusterQueue::new(pool),
         provisioner,
         FerrisKeyHeraldIdentities::new(realm),
@@ -123,7 +169,7 @@ fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
 
 #[cfg(test)]
 mod tests {
-    use autharie_api::args::CustomerCloudArgs;
+    use autharie_api::args::{CustomerCloudArgs, KeyManagerArgs, PlatformClustersArgs};
     use autharie_core::AutharieService;
     use sqlx::postgres::PgPoolOptions;
     use tokio::time::timeout;
@@ -205,5 +251,60 @@ mod tests {
         .await;
 
         assert!(finished.is_err());
+    }
+
+    #[tokio::test]
+    async fn platform_clusters_alone_keep_the_worker_running_without_a_transit_key() {
+        let args = Arc::new(Args {
+            customer_cloud: CustomerCloudArgs {
+                control_plane_url: "https://autharie.example".to_string(),
+                ..CustomerCloudArgs::default()
+            },
+            platform_clusters: PlatformClustersArgs {
+                enabled: true,
+                scaleway_secret_key: Some("secret".to_string()),
+                scaleway_project_id: Some("project".to_string()),
+                ..PlatformClustersArgs::default()
+            },
+            key_manager: KeyManagerArgs {
+                key: " ".to_string(),
+                ..KeyManagerArgs::default()
+            },
+            realm: autharie_api::args::RealmArgs {
+                admin_url: "http://realm.test".to_string(),
+                admin_username: "admin".to_string(),
+                ..Default::default()
+            },
+            ..Args::default()
+        });
+
+        let finished = timeout(
+            Duration::from_millis(300),
+            run_customer_cluster_worker(args.clone(), state(&args)),
+        )
+        .await;
+
+        assert!(finished.is_err());
+        assert!(!args.customer_cloud_active());
+        assert!(args.platform_clusters_active());
+    }
+
+    #[tokio::test]
+    async fn platform_clusters_without_their_key_do_not_start_the_worker() {
+        let args = Arc::new(Args {
+            platform_clusters: PlatformClustersArgs {
+                enabled: true,
+                ..PlatformClustersArgs::default()
+            },
+            ..Args::default()
+        });
+
+        let finished = timeout(
+            Duration::from_millis(500),
+            run_customer_cluster_worker(args.clone(), state(&args)),
+        )
+        .await;
+
+        assert!(finished.is_ok());
     }
 }

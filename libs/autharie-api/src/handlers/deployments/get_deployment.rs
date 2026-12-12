@@ -1,4 +1,6 @@
 use autharie_auth::Identity;
+use std::net::IpAddr;
+
 use autharie_core::deployments::{ports::DeploymentService, provisioning::Provisioning};
 use axum::extract::{Extension, State};
 use axum_extra::routing::TypedPath;
@@ -16,6 +18,9 @@ pub struct GetDeploymentResponse {
     data: DeploymentView,
     #[serde(skip_serializing_if = "Option::is_none")]
     provisioning: Option<Provisioning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    egress_address: Option<IpAddr>,
 }
 
 #[derive(TypedPath, IntoParams, Deserialize)]
@@ -57,14 +62,19 @@ pub async fn get_deployment_handler(
         .service
         .get_deployment_for_organisation(identity.clone(), organisation_id, deployment_id)
         .await?;
-    let provisioning = state
+    let (provisioning, egress_address) = match state
         .service
         .get_provisioning_for_organisation(identity.clone(), organisation_id, deployment_id)
-        .await?;
+        .await?
+    {
+        Some(built) => (Some(built.provisioning), built.egress_address),
+        None => (None, None),
+    };
 
     Ok(Response::OK(GetDeploymentResponse {
         data: DeploymentView::new(deployment, state.args.ovh.domain().as_deref()),
         provisioning,
+        egress_address,
     }))
 }
 

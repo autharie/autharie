@@ -7,7 +7,9 @@ use uuid::Uuid;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::{
-    CoreError, dataplane::credential::CloudCredentialId, deployments::DeploymentId,
+    CoreError,
+    dataplane::{blueprint::ClusterBlueprint, credential::CloudCredentialId},
+    deployments::DeploymentId,
     organisation::OrganisationId,
 };
 
@@ -55,6 +57,11 @@ pub enum DataPlaneAllocation {
     Shared,
     /// Reserved to one organisation. Placement for anyone else must not see it.
     Dedicated { organisation_id: OrganisationId },
+    /// A cluster the platform built for one deployment, and deletes with it.
+    Exclusive {
+        organisation_id: OrganisationId,
+        deployment_id: DeploymentId,
+    },
     /// A cluster created in the customer's own cloud account for one
     /// deployment, and deleted with it.
     Customer {
@@ -69,7 +76,9 @@ impl DataPlaneAllocation {
     pub fn mode(&self) -> DataPlaneMode {
         match self {
             Self::Shared => DataPlaneMode::Shared,
-            Self::Dedicated { .. } | Self::Customer { .. } => DataPlaneMode::Dedicated,
+            Self::Dedicated { .. } | Self::Exclusive { .. } | Self::Customer { .. } => {
+                DataPlaneMode::Dedicated
+            }
         }
     }
 
@@ -79,7 +88,7 @@ impl DataPlaneAllocation {
     pub fn receives_platform_certificate(&self) -> bool {
         match self {
             Self::Shared => true,
-            Self::Dedicated { .. } => true,
+            Self::Dedicated { .. } | Self::Exclusive { .. } => true,
             Self::Customer { .. } => false,
         }
     }
@@ -88,6 +97,9 @@ impl DataPlaneAllocation {
         match self {
             Self::Shared => None,
             Self::Dedicated { organisation_id }
+            | Self::Exclusive {
+                organisation_id, ..
+            }
             | Self::Customer {
                 organisation_id, ..
             } => Some(*organisation_id),
@@ -100,6 +112,10 @@ impl DataPlaneAllocation {
             Self::Shared => true,
             Self::Dedicated {
                 organisation_id: owner,
+            }
+            | Self::Exclusive {
+                organisation_id: owner,
+                ..
             }
             | Self::Customer {
                 organisation_id: owner,
@@ -258,6 +274,18 @@ impl Capacity {
     pub fn admits(&self, used_count: u32) -> bool {
         self.max_deployments.is_none_or(|max| used_count < max)
     }
+}
+
+pub struct BuildDataplaneCommand {
+    pub blueprint: ClusterBlueprint,
+    pub region: Region,
+    pub max_deployments: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlatformBuilds {
+    Available,
+    Unavailable,
 }
 
 pub struct CreateDataplaneCommand {
@@ -695,5 +723,45 @@ mod allocation_tests {
             .mode(),
             DataPlaneMode::Dedicated
         );
+    }
+}
+
+#[cfg(test)]
+mod exclusive_allocation_tests {
+    use super::*;
+    use crate::generate_uuid_v7;
+
+    fn exclusive() -> (DataPlaneAllocation, OrganisationId) {
+        let organisation_id = OrganisationId(generate_uuid_v7());
+        let allocation = DataPlaneAllocation::Exclusive {
+            organisation_id,
+            deployment_id: DeploymentId(generate_uuid_v7()),
+        };
+        (allocation, organisation_id)
+    }
+
+    #[test]
+    fn an_exclusive_plane_satisfies_a_dedicated_intent() {
+        assert_eq!(exclusive().0.mode(), DataPlaneMode::Dedicated);
+    }
+
+    #[test]
+    fn an_exclusive_plane_receives_the_platform_certificate() {
+        assert!(exclusive().0.receives_platform_certificate());
+    }
+
+    #[test]
+    fn an_exclusive_plane_is_owned_by_its_organisation() {
+        let (allocation, organisation_id) = exclusive();
+
+        assert_eq!(allocation.owner(), Some(organisation_id));
+    }
+
+    #[test]
+    fn an_exclusive_plane_accepts_only_its_organisation() {
+        let (allocation, organisation_id) = exclusive();
+
+        assert!(allocation.accepts(organisation_id));
+        assert!(!allocation.accepts(OrganisationId(generate_uuid_v7())));
     }
 }

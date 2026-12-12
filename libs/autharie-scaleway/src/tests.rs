@@ -10,6 +10,7 @@ use std::{
 use autharie_domain::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         cloud_provider::{
             CatalogError, ControlPlaneKind, ControlPlaneOffer, ControlPlaneOfferId,
             CredentialVerifier, Money, NodeOffer, NodeType, Provider, ProviderCatalog,
@@ -35,7 +36,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 use crate::{
-    ScalewayCatalog, ScalewayConfig, ScalewayProvisioner, ScalewayVerifier,
+    PlatformAccount, PlatformClusters, ScalewayCatalog, ScalewayConfig, ScalewayProvisioner,
+    ScalewayVerifier,
     fakes::{FakeBootstrapper, FakeInventory, FakeRepository, FakeStore},
 };
 
@@ -109,11 +111,15 @@ struct Harness {
 }
 
 fn harness(server: &MockServer, data_plane: Option<DataPlane>) -> Harness {
+    harness_with(data_plane, config(server))
+}
+
+fn harness_with(data_plane: Option<DataPlane>, config: ScalewayConfig) -> Harness {
     capture();
     let inventory = FakeInventory::default();
     let bootstrapper = FakeBootstrapper::new(inventory.clone());
     let provisioner = ScalewayProvisioner::new(
-        config(server),
+        config,
         FakeStore {
             secret: secret_json(),
         },
@@ -136,7 +142,7 @@ impl Harness {
     fn request(&self, profile: ClusterProfile) -> ProvisionRequest {
         ProvisionRequest {
             data_plane_id: self.data_plane_id,
-            organisation_id: self.organisation_id,
+            owner: Some(self.organisation_id),
             region: Region::new("fr-par"),
             minimum: DeploymentResources::DEFAULT,
             target: ProvisionTarget::Customer {
@@ -1244,4 +1250,807 @@ async fn verifier_asks_for_iam_read_when_the_key_cannot_be_inspected() {
         verify(&server).await,
         Err(CredentialError::MissingPermissions { missing }) if missing == ["IAMReadOnly"]
     ));
+}
+
+const PLATFORM_KEY: &str = "PLATFORMKEYVALUE-91c2";
+const ZONE: &str = "/vpc-gw/v2/zones/fr-par-1";
+
+fn platform_config(server: &MockServer, gateway_type: Option<&str>) -> ScalewayConfig {
+    let mut platform = PlatformClusters::new(PlatformAccount {
+        secret_key: SecretString::new(PLATFORM_KEY),
+        project_id: "proj-platform".to_string(),
+    });
+    platform.gateway_type = gateway_type.map(str::to_string);
+    ScalewayConfig {
+        platform: Some(platform),
+        ..config(server)
+    }
+}
+
+fn platform_harness(
+    server: &MockServer,
+    data_plane: Option<DataPlane>,
+    gateway_type: Option<&str>,
+) -> Harness {
+    harness_with(data_plane, platform_config(server, gateway_type))
+}
+
+impl Harness {
+    fn platform_request(&self, blueprint: ClusterBlueprint) -> ProvisionRequest {
+        ProvisionRequest {
+            data_plane_id: self.data_plane_id,
+            owner: None,
+            region: Region::new("fr-par"),
+            minimum: DeploymentResources::DEFAULT,
+            target: ProvisionTarget::Platform { blueprint },
+        }
+    }
+}
+
+fn exclusive_data_plane(id: DataPlaneId) -> DataPlane {
+    let mut data_plane = DataPlane::new(
+        DataPlaneAllocation::Exclusive {
+            organisation_id: OrganisationId(Uuid::new_v4()),
+            deployment_id: DeploymentId(Uuid::new_v4()),
+        },
+        Region::new("fr-par"),
+        Capacity::new(1000, 1024, 1).expect("capacity"),
+    );
+    data_plane.id = id;
+    data_plane
+}
+
+fn launch_data_plane(id: DataPlaneId) -> DataPlane {
+    let mut data_plane = DataPlane::to_build(
+        DataPlaneAllocation::Shared,
+        Region::new("fr-par"),
+        Capacity::new(1000, 1024, 1).expect("capacity"),
+        ClusterBlueprint::Launch,
+    );
+    data_plane.id = id;
+    data_plane
+}
+
+fn not_found() -> serde_json::Value {
+    serde_json::json!({"type": "not_found", "message": "gone"})
+}
+
+fn mock_platform_catalog(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/instance/v1/zones/fr-par-1/products/servers")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200).json_body(serde_json::json!({
+            "servers": {"DEV1-M": {"hourly_price": 0.02, "ncpus": 3, "ram": 4 * GIB}}
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/cluster-types")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200).json_body(serde_json::json!({
+            "cluster_types": [
+                {"name": "kapsule-dedicated-4", "availability": "available", "dedicated": true},
+                {"name": "kapsule", "availability": "available", "dedicated": false}
+            ]
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/versions")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200)
+            .json_body(serde_json::json!({"versions": [{"name": "1.31.4"}]}));
+    });
+}
+
+fn mock_gateway_types(server: &MockServer) -> httpmock::Mock<'_> {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("{ZONE}/gateway-types"))
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200).json_body(serde_json::json!({
+            "types": [
+                {"name": "VPC-GW-L", "bandwidth": 1_000_000_000u64, "zone": "fr-par-1"},
+                {"name": "VPC-GW-S", "bandwidth": 100_000_000u64, "zone": "fr-par-1"},
+                {"name": "VPC-GW-M", "bandwidth": 500_000_000u64, "zone": "fr-par-1"}
+            ]
+        }));
+    })
+}
+
+struct PlatformMocks<'a> {
+    network: httpmock::Mock<'a>,
+    ip: httpmock::Mock<'a>,
+    gateway: httpmock::Mock<'a>,
+    gateway_network: httpmock::Mock<'a>,
+    cluster: httpmock::Mock<'a>,
+}
+
+fn mock_platform_creation<'a>(
+    server: &'a MockServer,
+    gateway_type: &str,
+    address: &str,
+) -> PlatformMocks<'a> {
+    let network = server.mock(|when, then| {
+        when.method(POST)
+            .path("/vpc/v2/regions/fr-par/private-networks")
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(r#"{"project_id":"proj-platform"}"#);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pn-1"}));
+    });
+    let ip = server.mock(|when, then| {
+        when.method(POST)
+            .path(format!("{ZONE}/ips"))
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(r#"{"project_id":"proj-platform"}"#);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "ip-1", "address": address}));
+    });
+    let gateway = server.mock(|when, then| {
+        when.method(POST)
+            .path(format!("{ZONE}/gateways"))
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(format!(
+                r#"{{"project_id":"proj-platform","type":"{gateway_type}","ip_id":"ip-1","enable_smtp":false,"enable_bastion":false}}"#
+            ));
+        then.status(200)
+            .json_body(serde_json::json!({"id": "gw-1", "status": "allocating"}));
+    });
+    let gateway_network = server.mock(|when, then| {
+        when.method(POST)
+            .path(format!("{ZONE}/gateway-networks"))
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(
+                r#"{"gateway_id":"gw-1","private_network_id":"pn-1","enable_masquerade":true,"push_default_route":true}"#,
+            );
+        then.status(200)
+            .json_body(serde_json::json!({"id": "gn-1", "status": "created"}));
+    });
+    let cluster = server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters")
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(
+                r#"{"version":"1.31.4","type":"kapsule","private_network_id":"pn-1","project_id":"proj-platform"}"#,
+            );
+        then.status(200)
+            .json_body(serde_json::json!({"id": "cl-1", "status": "creating", "type": "kapsule"}));
+    });
+    PlatformMocks {
+        network,
+        ip,
+        gateway,
+        gateway_network,
+        cluster,
+    }
+}
+
+static DELETIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn host_of(request: &HttpMockRequest) -> String {
+    request
+        .headers
+        .iter()
+        .flatten()
+        .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+fn record_deletion(request: &HttpMockRequest) -> bool {
+    if request.method == "DELETE" {
+        DELETIONS
+            .lock()
+            .expect("deletions lock")
+            .push((host_of(request), request.path.clone()));
+    }
+    false
+}
+
+fn already_deleted(request: &HttpMockRequest) -> bool {
+    let host = host_of(request);
+    DELETIONS
+        .lock()
+        .expect("deletions lock")
+        .iter()
+        .any(|(seen_host, path)| *seen_host == host && *path == request.path)
+}
+
+fn not_deleted_yet(request: &HttpMockRequest) -> bool {
+    !already_deleted(request)
+}
+
+fn mock_gateway_states(server: &MockServer, gateway: &str, gateway_network: &str) {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("{ZONE}/gateways/gw-1"))
+            .matches(not_deleted_yet);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "gw-1", "status": gateway}));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("{ZONE}/gateway-networks/gn-1"))
+            .matches(not_deleted_yet);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "gn-1", "status": gateway_network}));
+    });
+}
+
+fn mock_platform_pool<'a>(server: &'a MockServer, partial: &str) -> httpmock::Mock<'a> {
+    server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools")
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(partial);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1", "status": "scaling"}));
+    })
+}
+
+fn mock_gateway_deletions(server: &MockServer) -> [httpmock::Mock<'_>; 3] {
+    server.mock(|when, then| {
+        when.method(DELETE).matches(record_deletion);
+        then.status(500);
+    });
+    let gateway_network = server.mock(|when, then| {
+        when.method(DELETE)
+            .path(format!("{ZONE}/gateway-networks/gn-1"))
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "gn-1", "status": "detaching"}));
+    });
+    let gateway = server.mock(|when, then| {
+        when.method(DELETE)
+            .path(format!("{ZONE}/gateways/gw-1"))
+            .query_param("delete_ip", "false")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "gw-1", "status": "deleting"}));
+    });
+    let ip = server.mock(|when, then| {
+        when.method(DELETE)
+            .path(format!("{ZONE}/ips/ip-1"))
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(204);
+    });
+    [gateway_network, gateway, ip]
+}
+
+fn mock_gone_after_delete(server: &MockServer) {
+    for path in [
+        format!("{ZONE}/gateway-networks/gn-1"),
+        format!("{ZONE}/gateways/gw-1"),
+        "/k8s/v1/regions/fr-par/pools/pool-1".to_string(),
+        "/k8s/v1/regions/fr-par/clusters/cl-1".to_string(),
+    ] {
+        server.mock(|when, then| {
+            when.method(GET).path(path).matches(already_deleted);
+            then.status(404).json_body(not_found());
+        });
+    }
+}
+
+fn mock_platform_deletions(server: &MockServer) -> [httpmock::Mock<'_>; 6] {
+    let [gateway_network, gateway, ip] = mock_gateway_deletions(server);
+    let pool = server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/k8s/v1/regions/fr-par/pools/pool-1");
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1", "status": "deleting"}));
+    });
+    let cluster = server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1")
+            .query_param("with_additional_resources", "true");
+        then.status(200)
+            .json_body(serde_json::json!({"id": "cl-1", "status": "deleting"}));
+    });
+    let network = server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/vpc/v2/regions/fr-par/private-networks/pn-1");
+        then.status(204);
+    });
+    mock_gone_after_delete(server);
+    [pool, cluster, gateway_network, gateway, ip, network]
+}
+
+fn mock_platform_ready(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1");
+        then.status(200)
+            .json_body(serde_json::json!({"id": "cl-1", "status": "ready", "type": "kapsule"}));
+    });
+    mock_ready(server);
+}
+
+fn no_autoscaling_bounds_and_private_nodes(request: &HttpMockRequest) -> bool {
+    let Some(body) = request.body.as_deref() else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    body.get("min_size").is_none()
+        && body.get("max_size").is_none()
+        && body["autoscaling"] == false
+        && body["autohealing"] == true
+        && body["public_ip_disabled"] == true
+}
+
+fn without_public_ip_disabled(request: &HttpMockRequest) -> bool {
+    let Some(body) = request.body.as_deref() else {
+        return false;
+    };
+    serde_json::from_slice::<serde_json::Value>(body)
+        .map(|body| body.get("public_ip_disabled").is_none())
+        .unwrap_or(false)
+}
+
+fn platform_resources() -> Vec<ProvisionedResource> {
+    vec![
+        resource(ResourceKind::PrivateNetwork, "pn-1"),
+        resource(ResourceKind::GatewayIp, "ip-1"),
+        resource(ResourceKind::PublicGateway, "gw-1"),
+        resource(ResourceKind::GatewayNetwork, "gn-1"),
+        resource(ResourceKind::Cluster, "cl-1"),
+        resource(ResourceKind::NodePool, "pool-1"),
+    ]
+}
+
+fn teardown_order() -> Vec<ProvisionedResource> {
+    vec![
+        resource(ResourceKind::NodePool, "pool-1"),
+        resource(ResourceKind::Cluster, "cl-1"),
+        resource(ResourceKind::GatewayNetwork, "gn-1"),
+        resource(ResourceKind::PublicGateway, "gw-1"),
+        resource(ResourceKind::GatewayIp, "ip-1"),
+        resource(ResourceKind::PrivateNetwork, "pn-1"),
+    ]
+}
+
+/// @spec-offers-20
+#[tokio::test]
+async fn a_starter_build_creates_the_network_the_gateway_the_cluster_and_private_nodes() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    let pool = server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools")
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(
+                r#"{"name":"autharie-pool","node_type":"DEV1-M","size":2,"zone":"fr-par-1","public_ip_disabled":true}"#,
+            )
+            .matches(no_autoscaling_bounds_and_private_nodes);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1", "status": "scaling"}));
+    });
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let cluster = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect("provision");
+
+    assert_eq!(
+        cluster.egress_address,
+        Some("51.15.0.7".parse().expect("address"))
+    );
+    assert_eq!(cluster.capacity.cpu_millis(), 6000);
+    assert_eq!(cluster.capacity.memory_mib(), 8192);
+    assert_eq!(cluster.capacity.storage_gib(), 40);
+    for mock in [
+        &mocks.network,
+        &mocks.ip,
+        &mocks.gateway,
+        &mocks.gateway_network,
+        &mocks.cluster,
+        &pool,
+    ] {
+        mock.assert_hits_async(1).await;
+    }
+    assert_eq!(
+        harness.inventory.all(),
+        platform_resources()
+            .into_iter()
+            .take(5)
+            .chain([resource(ResourceKind::NodePool, "pool-1")])
+            .map(|resource| (resource, false))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(harness.bootstrapper.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    let pool = mock_platform_pool(
+        &server,
+        r#"{"node_type":"DEV1-M","size":3,"autoscaling":true,"min_size":3,"max_size":10,"public_ip_disabled":true,"autohealing":true}"#,
+    );
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let cluster = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Launch))
+        .await
+        .expect("provision");
+
+    pool.assert_hits_async(1).await;
+    mocks.cluster.assert_hits_async(1).await;
+    assert_eq!(cluster.capacity.cpu_millis(), 30_000);
+    assert_eq!(cluster.capacity.memory_mib(), 40_960);
+    assert_eq!(cluster.capacity.storage_gib(), 500);
+    assert_eq!(harness.bootstrapper.owners(), vec![None]);
+}
+
+#[tokio::test]
+async fn the_volume_budget_never_goes_below_what_the_first_deployment_needs() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    mock_platform_pool(&server, r#"{"size":2}"#);
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, None);
+    let mut request = harness.platform_request(ClusterBlueprint::Starter);
+    request.minimum = DeploymentResources::new(500, 1024, 100).expect("resources");
+
+    let cluster = harness
+        .provisioner
+        .provision(request)
+        .await
+        .expect("provision");
+
+    assert_eq!(cluster.capacity.storage_gib(), 100);
+}
+
+#[tokio::test]
+async fn the_pool_waits_for_the_gateway_network_to_be_ready() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "attaching");
+    let pool = mock_platform_pool(&server, r#"{"size":2}"#);
+    mock_platform_deletions(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let error = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect_err("never ready");
+
+    assert!(error.to_string().contains("gateway network"), "{error}");
+    pool.assert_hits_async(0).await;
+    assert!(
+        harness
+            .inventory
+            .all()
+            .iter()
+            .all(|(_, released)| *released)
+    );
+}
+
+#[tokio::test]
+async fn a_configured_gateway_type_is_used_without_listing_the_types() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    let types = server.mock(|when, then| {
+        when.method(GET).path(format!("{ZONE}/gateway-types"));
+        then.status(200).json_body(serde_json::json!({"types": []}));
+    });
+    let mocks = mock_platform_creation(&server, "VPC-GW-XL", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    mock_platform_pool(&server, r#"{"size":2}"#);
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, Some("VPC-GW-XL"));
+
+    harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect("provision");
+
+    types.assert_hits_async(0).await;
+    mocks.gateway.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn without_a_configured_gateway_type_the_smallest_bandwidth_is_used() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    mock_platform_pool(&server, r#"{"size":2}"#);
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, None);
+
+    harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect("provision");
+
+    mocks.gateway.assert_hits_async(1).await;
+}
+
+/// @spec-offers-14
+/// @spec-offers-22
+#[tokio::test]
+async fn a_build_failing_at_the_node_pool_releases_every_recorded_resource_in_order() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools");
+        then.status(500)
+            .json_body(serde_json::json!({"message": "internal"}));
+    });
+    let deletions = mock_platform_deletions(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let error = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect_err("pool creation fails");
+
+    assert!(matches!(error, CoreError::InternalError(_)));
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        teardown_order().into_iter().skip(1).collect::<Vec<_>>()
+    );
+    assert!(
+        harness
+            .inventory
+            .all()
+            .iter()
+            .all(|(_, released)| *released)
+    );
+    let [pool, cluster, gateway_network, gateway, ip, network] = deletions;
+    pool.assert_hits_async(0).await;
+    for mock in [cluster, gateway_network, gateway, ip, network] {
+        mock.assert_hits_async(1).await;
+    }
+    assert!(harness.bootstrapper.calls().is_empty());
+}
+
+/// @spec-offers-23
+#[tokio::test]
+async fn deprovisioning_an_exclusive_plane_releases_everything_and_is_idempotent() {
+    let server = MockServer::start_async().await;
+    let deletions = mock_platform_deletions(&server);
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(&server, Some(exclusive_data_plane(id)), None);
+    for resource in platform_resources() {
+        harness.inventory.seed(id, resource);
+    }
+
+    harness.provisioner.deprovision(&id).await.expect("first");
+    for mock in &deletions {
+        mock.assert_hits_async(1).await;
+    }
+    assert_eq!(harness.inventory.released_in_order(), teardown_order());
+
+    harness.provisioner.deprovision(&id).await.expect("second");
+    for mock in &deletions {
+        mock.assert_hits_async(1).await;
+    }
+    assert!(
+        harness
+            .inventory
+            .all()
+            .iter()
+            .all(|(_, released)| *released)
+    );
+}
+
+#[tokio::test]
+async fn a_shared_plane_with_a_blueprint_is_released_with_the_platform_account() {
+    let server = MockServer::start_async().await;
+    let deletions = mock_platform_deletions(&server);
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(&server, Some(launch_data_plane(id)), None);
+    for resource in platform_resources() {
+        harness.inventory.seed(id, resource);
+    }
+
+    harness.provisioner.deprovision(&id).await.expect("release");
+
+    for mock in &deletions {
+        mock.assert_hits_async(1).await;
+    }
+}
+
+#[tokio::test]
+async fn a_delete_answered_not_found_counts_as_released() {
+    let server = MockServer::start_async().await;
+    for path in [
+        format!("{ZONE}/gateway-networks/gn-1"),
+        format!("{ZONE}/gateways/gw-1"),
+        format!("{ZONE}/ips/ip-1"),
+    ] {
+        server.mock(|when, then| {
+            when.method(DELETE).path(path);
+            then.status(404).json_body(not_found());
+        });
+    }
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(&server, Some(exclusive_data_plane(id)), None);
+    for resource in platform_resources().into_iter().skip(1).take(3) {
+        harness.inventory.seed(id, resource);
+    }
+
+    harness.provisioner.deprovision(&id).await.expect("release");
+
+    assert_eq!(harness.inventory.released_in_order().len(), 3);
+}
+
+#[tokio::test]
+async fn a_gateway_that_reports_failed_fails_the_build_and_rolls_back() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "failed", "ready");
+    let gateway_network = server.mock(|when, then| {
+        when.method(POST).path(format!("{ZONE}/gateway-networks"));
+        then.status(200)
+            .json_body(serde_json::json!({"id": "gn-1", "status": "created"}));
+    });
+    let [_, gateway, ip] = mock_gateway_deletions(&server);
+    server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/vpc/v2/regions/fr-par/private-networks/pn-1");
+        then.status(204);
+    });
+    mock_gone_after_delete(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let error = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect_err("gateway failed");
+
+    assert!(error.to_string().contains("gateway"), "{error}");
+    gateway_network.assert_hits_async(0).await;
+    gateway.assert_hits_async(1).await;
+    ip.assert_hits_async(1).await;
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        vec![
+            resource(ResourceKind::PublicGateway, "gw-1"),
+            resource(ResourceKind::GatewayIp, "ip-1"),
+            resource(ResourceKind::PrivateNetwork, "pn-1"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_address_that_is_not_an_ip_fails_the_build_and_rolls_back() {
+    let server = MockServer::start_async().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    mock_platform_creation(&server, "VPC-GW-S", "not-an-ip");
+    let [_, gateway, ip] = mock_gateway_deletions(&server);
+    server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/vpc/v2/regions/fr-par/private-networks/pn-1");
+        then.status(204);
+    });
+    let harness = platform_harness(&server, None, None);
+
+    let error = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect_err("bad address");
+
+    assert!(matches!(error, CoreError::InternalError(_)));
+    gateway.assert_hits_async(0).await;
+    ip.assert_hits_async(1).await;
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        vec![
+            resource(ResourceKind::GatewayIp, "ip-1"),
+            resource(ResourceKind::PrivateNetwork, "pn-1"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_a_platform_section_a_platform_target_is_refused_before_any_call() {
+    let server = MockServer::start_async().await;
+    let reads = server.mock(|when, then| {
+        when.method(GET);
+        then.status(200).json_body(serde_json::json!({}));
+    });
+    let writes = server.mock(|when, then| {
+        when.method(POST);
+        then.status(200).json_body(serde_json::json!({}));
+    });
+    let harness = harness(&server, None);
+
+    let error = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect_err("not configured");
+
+    assert!(matches!(error, CoreError::ProvisioningUnavailable { .. }));
+    assert!(error.to_string().contains("platform"), "{error}");
+    reads.assert_hits_async(0).await;
+    writes.assert_hits_async(0).await;
+    assert_eq!(harness.inventory.recorded(), 0);
+}
+
+#[tokio::test]
+async fn resizing_a_platform_plane_is_refused() {
+    let server = MockServer::start_async().await;
+    let patch = server.mock(|when, then| {
+        when.method(PATCH);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1"}));
+    });
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(&server, Some(exclusive_data_plane(id)), None);
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::Cluster, "cl-1"));
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::NodePool, "pool-1"));
+
+    let error = harness
+        .provisioner
+        .resize(&id, &profile("kapsule-dedicated-4", "PRO2-S"))
+        .await
+        .expect_err("refused");
+
+    assert!(error.to_string().contains("customer"), "{error}");
+    patch.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn a_customer_pool_never_sends_public_ip_disabled() {
+    let server = MockServer::start_async().await;
+    mock_creation(&server);
+    let pool = server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools")
+            .matches(without_public_ip_disabled);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1", "status": "scaling"}));
+    });
+    mock_ready(&server);
+    let harness = harness(&server, None);
+
+    harness
+        .provisioner
+        .provision(harness.request(profile("kapsule-dedicated-4", "PRO2-S")))
+        .await
+        .expect("provision");
+
+    pool.assert_hits_async(1).await;
 }

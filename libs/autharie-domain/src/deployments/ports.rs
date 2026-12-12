@@ -11,7 +11,7 @@ use crate::{
         Deployment, DeploymentId, DeploymentKind,
         commands::{CreateDeploymentCommand, UpdateDeploymentCommand},
         network::NetworkAccess,
-        provisioning::Provisioning,
+        provisioning::BuiltPlane,
     },
     organisation::OrganisationId,
     version::Version,
@@ -77,17 +77,18 @@ pub trait DeploymentService: Send + Sync {
         deployment_id: DeploymentId,
     ) -> impl Future<Output = Result<Deployment, CoreError>> + Send;
 
-    /// What the cluster behind a customer cloud deployment is doing, for the
-    /// people who own the deployment.
+    /// What the cluster built for one deployment is doing, and the address it
+    /// reaches the internet from, for the people who own the deployment.
     ///
-    /// `None` for any other distribution: a shared or dedicated plane is the
-    /// operator's business, not something a customer waits on.
+    /// `None` when the plane was not built for this deployment alone: a shared
+    /// or dedicated plane is the operator's business, not something a customer
+    /// waits on.
     fn get_provisioning_for_organisation(
         &self,
         identity: Identity,
         organisation_id: OrganisationId,
         deployment_id: DeploymentId,
-    ) -> impl Future<Output = Result<Option<Provisioning>, CoreError>> + Send;
+    ) -> impl Future<Output = Result<Option<BuiltPlane>, CoreError>> + Send;
 
     /// Lists deployments for an organisation
     fn list_deployments_by_organisation(

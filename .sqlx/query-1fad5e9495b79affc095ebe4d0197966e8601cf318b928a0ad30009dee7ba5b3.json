@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET status = 'failed',\n                failure_reason = $2,\n                updated_at = now()\n            WHERE (mode IN ('customer', 'exclusive')\n                   OR (mode = 'shared' AND blueprint IS NOT NULL))\n              AND status = 'provisioning'\n              AND herald_client_id IS NOT NULL\n              AND provisioning_claimed_until IS NULL\n              AND last_seen_at IS NULL\n              AND updated_at < now() - make_interval(secs => $1)\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1fad5e9495b79affc095ebe4d0197966e8601cf318b928a0ad30009dee7ba5b3"
+}

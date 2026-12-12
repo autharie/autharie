@@ -9,6 +9,41 @@ pub(crate) struct PrivateNetwork {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct GatewayIp {
+    pub id: String,
+    pub address: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Gateway {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GatewayNetwork {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Status {
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GatewayTypeList {
+    #[serde(default)]
+    pub types: Vec<GatewayType>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GatewayType {
+    pub name: String,
+    #[serde(default)]
+    pub bandwidth: u64,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Cluster {
     pub id: String,
     #[serde(default)]

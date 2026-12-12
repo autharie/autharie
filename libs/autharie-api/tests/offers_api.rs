@@ -192,6 +192,71 @@ impl Fixture {
         code
     }
 
+    async fn flag_row(&self, name: &str, offer: &str) -> String {
+        let code = self.code(name);
+        let plane = self.plane().await;
+        sqlx::query(
+            "INSERT INTO billing_tiers \
+             (code, name, monthly_price_minor, offer, features, engines, hostings, availability, \
+              legacy) \
+             VALUES ($1, $1, 100, $2, '{mfa}', '{ferriskey}', '{shared}', 'available', false)",
+        )
+        .bind(&code)
+        .bind(offer)
+        .execute(&self.pool)
+        .await
+        .expect("a flag offer row");
+        sqlx::query(
+            "INSERT INTO billing_tier_data_planes (tier_code, data_plane_id) VALUES ($1, $2)",
+        )
+        .bind(&code)
+        .bind(plane)
+        .execute(&self.pool)
+        .await
+        .expect("a data plane for the offer");
+
+        code
+    }
+
+    async fn default_of(&self, key: &str) -> Option<bool> {
+        sqlx::query_scalar("SELECT enabled_by_default FROM feature_flags WHERE key = $1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .expect("the default")
+    }
+
+    async fn set_default(&self, key: &str, enabled: Option<bool>) {
+        match enabled {
+            Some(enabled) => sqlx::query(
+                "INSERT INTO feature_flags (key, enabled_by_default, updated_at, updated_by) \
+                 VALUES ($1, $2, now(), 'the test') \
+                 ON CONFLICT (key) DO UPDATE SET enabled_by_default = EXCLUDED.enabled_by_default",
+            )
+            .bind(key)
+            .bind(enabled)
+            .execute(&self.pool)
+            .await
+            .expect("a default"),
+            None => sqlx::query("DELETE FROM feature_flags WHERE key = $1")
+                .bind(key)
+                .execute(&self.pool)
+                .await
+                .expect("no default"),
+        };
+    }
+
+    async fn selectable(&self, code: &str) -> bool {
+        let (status, body) = call(&self.app(member(), None), Method::GET, "/offers", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        json_of(&body)["data"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .any(|offer| offer["code"] == code)
+    }
+
     async fn subscribe(&self, code: &str) {
         sqlx::query(
             "INSERT INTO billing_subscriptions \
@@ -389,7 +454,7 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
                 "description": "For teams",
                 "price_minor": 4900,
                 "limits": {"deployments": 3, "mcp_servers": 10},
-                "profile": "standard",
+                "profile": "launch",
                 "availability": "hidden"
             })),
         )
@@ -415,7 +480,7 @@ async fn an_operator_creates_an_offer_and_the_provider_holds_one_product_and_one
                 "webhooks": null
             })
         );
-        assert_eq!(created["profile"], "standard");
+        assert_eq!(created["profile"], "launch");
         assert_eq!(created["availability"], "hidden");
         assert_eq!(created["legacy"], false);
 
@@ -1121,4 +1186,28 @@ fn the_openapi_document_names_the_payment_provider_only_in_its_signature_header(
     );
     assert!(document.contains("\"/platform/offers/{code}\""));
     assert!(document.contains("\"/offers\""));
+}
+
+/// @spec-offers-4
+#[tokio::test]
+async fn the_public_offer_list_omits_a_flag_offer_whose_default_is_off() {
+    scenario(async |fixture| {
+        let launch = fixture.flag_row("launch", "launch").await;
+        let standard = fixture.flag_row("plain", "standard").await;
+        let previous = fixture.default_of("offer_launch").await;
+
+        fixture.set_default("offer_launch", Some(false)).await;
+        let hidden = fixture.selectable(&launch).await;
+        let plain_hidden = fixture.selectable(&standard).await;
+
+        fixture.set_default("offer_launch", Some(true)).await;
+        let shown = fixture.selectable(&launch).await;
+
+        fixture.set_default("offer_launch", previous).await;
+
+        assert!(!hidden, "off by default");
+        assert!(plain_hidden, "a plan offer is always listed");
+        assert!(shown, "on by default");
+    })
+    .await;
 }

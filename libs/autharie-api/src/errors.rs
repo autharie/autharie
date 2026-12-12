@@ -397,9 +397,11 @@ impl From<CoreError> for ApiError {
             CoreError::ClusterResizeNotRecorded { .. } => ApiError::InternalServerError {
                 reason: value.to_string(),
             },
-            CoreError::DeploymentNameReserved { .. } => ApiError::Unprocessable {
-                reason: value.to_string(),
-            },
+            CoreError::DeploymentNameReserved { .. } | CoreError::BlueprintNotShared { .. } => {
+                ApiError::Unprocessable {
+                    reason: value.to_string(),
+                }
+            }
             CoreError::DeploymentNameTaken
             | CoreError::OrganisationLimitReached { .. } => ApiError::Conflict {
                 reason: value.to_string(),
@@ -458,6 +460,8 @@ impl From<CoreError> for ApiError {
                 | BillingError::TierNotSelectable { .. }
                 | BillingError::TierDisallowsEngine { .. }
                 | BillingError::TierDisallowsHosting { .. }
+                | BillingError::RetiredOffer { .. }
+                | BillingError::DedicatedOfferNamesDataPlanes { .. }
                 | BillingError::InvalidTierCode { .. }
                 | BillingError::InvalidPeriod { .. }
                 | BillingError::InvalidHosting { .. }
@@ -687,6 +691,8 @@ impl From<CoreError> for ApiError {
             | CoreError::InvalidOrganisationStatus { .. }
             | CoreError::InvalidPlan { .. }
             | CoreError::InvalidOffer { .. }
+            | CoreError::InvalidClusterBlueprint { .. }
+            | CoreError::OfferOpenedByFlag { .. }
             | CoreError::InvalidEnvironment { .. }
             | CoreError::InvalidRetention { .. }
             | CoreError::InvalidArchiveReport { .. }

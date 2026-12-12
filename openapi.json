@@ -15543,6 +15543,103 @@
         ]
       }
     },
+    "/platform/dataplanes": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "ask the platform to build a shared data plane",
+        "description": "Records the intent only: a shared data plane in provisioning with the blueprint set. The cluster worker builds the cluster, gives it its Herald identity and its capacity, and the first heartbeat makes it active. Refused when this installation has no platform account to build in. Requires operate_fleet.",
+        "operationId": "build_dataplane_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuildDataPlaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The data plane to be built",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDataPlaneResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The blueprint or the capacity is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Platform clusters are not configured on this installation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The blueprint cannot be built as a shared data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/dataplanes/upgrade": {
       "post": {
         "tags": [
@@ -21268,6 +21365,29 @@
           "breaking"
         ]
       },
+      "BuildDataPlaneRequest": {
+        "type": "object",
+        "required": [
+          "blueprint",
+          "region",
+          "max_deployments"
+        ],
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "description": "`launch` is the only blueprint a shared data plane can be built from."
+          },
+          "max_deployments": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many deployments the built plane accepts, whatever room it has.",
+            "minimum": 0
+          },
+          "region": {
+            "type": "string"
+          }
+        }
+      },
       "Cadence": {
         "oneOf": [
           {
@@ -21533,6 +21653,13 @@
             "format": "date-time"
           }
         }
+      },
+      "ClusterBlueprint": {
+        "type": "string",
+        "enum": [
+          "launch",
+          "starter"
+        ]
       },
       "ClusterMode": {
         "type": "string",
@@ -22396,6 +22523,16 @@
           "allocation": {
             "$ref": "#/components/schemas/DataPlaneAllocation"
           },
+          "blueprint": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClusterBlueprint"
+              }
+            ]
+          },
           "capacity": {
             "$ref": "#/components/schemas/Capacity"
           },
@@ -22403,6 +22540,12 @@
             "type": "string",
             "format": "date-time",
             "description": "When this data plane was registered. What `Provisioning` is measured\nagainst: without it, a plane that never came up is indistinguishable\nfrom one created a second ago."
+          },
+          "egress_address": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "failure_reason": {
             "type": [
@@ -22481,6 +22624,31 @@
                   "organisation_id"
                 ],
                 "properties": {
+                  "organisation_id": {
+                    "$ref": "#/components/schemas/OrganisationId"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A cluster the platform built for one deployment, and deletes with it.",
+            "required": [
+              "exclusive"
+            ],
+            "properties": {
+              "exclusive": {
+                "type": "object",
+                "description": "A cluster the platform built for one deployment, and deletes with it.",
+                "required": [
+                  "organisation_id",
+                  "deployment_id"
+                ],
+                "properties": {
+                  "deployment_id": {
+                    "$ref": "#/components/schemas/DeploymentId"
+                  },
                   "organisation_id": {
                     "$ref": "#/components/schemas/OrganisationId"
                   }
@@ -23657,7 +23825,9 @@
         "type": "string",
         "enum": [
           "customer_cloud",
-          "agents"
+          "agents",
+          "offer_launch",
+          "offer_starter"
         ]
       },
       "FeatureResponse": {
@@ -23809,6 +23979,7 @@
         "description": "One thing an operator did to the installation.\n\nAn enum where [`super::AuditAction`] is a string. That one is open because\nevery bounded context writes into it and the set has no owner; this one is\nclosed and the installation owns it, so a name is a variant here and the\ntest below walks [`FleetAuditAction::ALL`] -- an action added without a\nname never reaches the database.\n\nEvery variant is renamed explicitly rather than left to `rename_all`,\nwhich would derive `data_plane_registered` from the variant while\n[`fmt::Display`] writes `dataplane.registered` into the column. Two names\nfor one action is not a cosmetic difference: somebody filtering a trail\nreads the JSON name and greps the database for it. The test below asserts\nthe two agree for every variant.",
         "enum": [
           "dataplane.registered",
+          "dataplane.build_requested",
           "dataplane.drained",
           "dataplane.disabled",
           "dataplane.returned_to_service",
@@ -24009,6 +24180,12 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/DeploymentView"
+          },
+          "egress_address": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "provisioning": {
             "oneOf": [
@@ -26623,9 +26800,11 @@
         "description": "One offer.\n\nNamed for what a customer recognises rather than for the infrastructure\nbehind it -- except [`Offer::Private`], where the isolation *is* what is\nbeing bought and hiding it would be coy.",
         "enum": [
           "free",
+          "launch",
           "sandbox",
           "standard",
           "scale",
+          "starter",
           "private"
         ]
       },

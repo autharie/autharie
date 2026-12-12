@@ -3,24 +3,20 @@ use std::time::Duration;
 use autharie_domain::{
     CoreError,
     dataplane::{
-        cluster_profile::ClusterProfile,
-        credential::CloudCredentialId,
         entities::DataPlane,
+        provisioner::ProvisionTarget,
         value_objects::{DataPlaneId, DeploymentResources},
     },
-    deployments::DeploymentId,
 };
 
 #[derive(Debug, Clone)]
 pub struct ClaimedCluster {
     pub data_plane: DataPlane,
-    pub deployment_id: DeploymentId,
-    pub credential_id: CloudCredentialId,
-    pub profile: ClusterProfile,
+    pub target: ProvisionTarget,
     pub resources: DeploymentResources,
 }
 
-pub trait CustomerClusterQueue: Send + Sync {
+pub trait ClusterQueue: Send + Sync {
     fn claim(
         &self,
         lease: Duration,

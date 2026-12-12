@@ -203,10 +203,11 @@ impl Tier {
         (!self.legacy).then_some(&self.limits)
     }
 
-    /// An editor offer is only valid once it names the data planes it runs on. A legacy
+    /// An editor offer is only valid once it names the data planes it runs on, unless its
+    /// offer has a blueprint: the platform builds that cluster, so it names none. A legacy
     /// offer predates that and keeps the default placement.
     pub fn is_valid(&self) -> bool {
-        self.legacy || !self.data_planes.is_empty()
+        self.legacy || self.offer.blueprint().is_some() == self.data_planes.is_empty()
     }
 
     /// What a customer may pick: available, and valid. An offer that lost its last data
@@ -414,6 +415,36 @@ mod tests {
             "a legacy offer keeps the default placement"
         );
         assert!(tier.is_selectable());
+    }
+
+    /// @spec-offers-9
+    #[test]
+    fn a_starter_tier_is_selectable_without_a_data_plane_and_invalid_with_one() {
+        let mut tier = tier();
+        tier.offer = Offer::Starter;
+        tier.data_planes.clear();
+
+        assert!(tier.is_valid());
+        assert!(tier.is_selectable());
+
+        tier.data_planes
+            .push(DataPlaneId(uuid::Uuid::from_u128(0xda7a)));
+
+        assert!(!tier.is_valid());
+        assert!(!tier.is_selectable());
+    }
+
+    #[test]
+    fn a_launch_tier_needs_a_data_plane_like_any_shared_offer() {
+        let mut tier = tier();
+        tier.offer = Offer::Launch;
+
+        assert!(tier.is_valid());
+
+        tier.data_planes.clear();
+
+        assert!(!tier.is_valid());
+        assert!(!tier.is_selectable());
     }
 
     #[test]

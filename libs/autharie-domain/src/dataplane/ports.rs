@@ -9,9 +9,9 @@ use crate::{
         entities::DataPlane,
         herald_identity::{HeraldBinding, MintedHeraldIdentity, RegisteredDataPlane},
         value_objects::{
-            CreateDataplaneCommand, DataPlaneAllocation, DataPlaneId, DataPlaneMode,
-            DeploymentResources, ListDataPlaneDeploymentsCommand, PlacementRequest, PlaneLoad,
-            Region, ServiceIntent,
+            BuildDataplaneCommand, CreateDataplaneCommand, DataPlaneAllocation, DataPlaneId,
+            DataPlaneMode, DeploymentResources, ListDataPlaneDeploymentsCommand, PlacementRequest,
+            PlaneLoad, Region, ServiceIntent,
         },
     },
     deployments::{Deployment, DeploymentId, commands::ReportDeploymentOutcomeCommand},
@@ -30,6 +30,12 @@ pub trait DataPlaneService: Send + Sync {
         identity: Identity,
         command: CreateDataplaneCommand,
     ) -> impl Future<Output = Result<RegisteredDataPlane, CoreError>> + Send;
+
+    fn build_dataplane(
+        &self,
+        identity: Identity,
+        command: BuildDataplaneCommand,
+    ) -> impl Future<Output = Result<DataPlane, CoreError>> + Send;
 
     /// Replaces the credential a data plane's Herald authenticates with.
     ///

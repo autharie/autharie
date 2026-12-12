@@ -145,6 +145,40 @@ spec:
                   name: {{ .Values.billing.existingSecret }}
                   key: {{ .Values.billing.existingSecretWebhookSecretKey }}
             {{- end }}
+            # Platform clusters
+            {{- if .Values.platformClusters.enabled }}
+            - name: AUTHARIE_PLATFORM_CLUSTERS_ENABLED
+              value: "true"
+            - name: CUSTOMER_CLOUD_CONTROL_PLANE_URL
+              value: {{ required "platformClusters.controlPlaneUrl is required when platformClusters.enabled" .Values.platformClusters.controlPlaneUrl | quote }}
+            - name: AUTHARIE_PLATFORM_SCALEWAY_PROJECT_ID
+              value: {{ required "platformClusters.projectId is required when platformClusters.enabled" .Values.platformClusters.projectId | quote }}
+            - name: AUTHARIE_PLATFORM_SCALEWAY_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "platformClusters.existingSecret is required when platformClusters.enabled" .Values.platformClusters.existingSecret }}
+                  key: {{ .Values.platformClusters.existingSecretSecretKeyKey }}
+            {{- with .Values.platformClusters.gatewayType }}
+            - name: AUTHARIE_PLATFORM_GATEWAY_TYPE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: AUTHARIE_PLATFORM_LAUNCH_NODE_TYPE
+              value: {{ .Values.platformClusters.launch.nodeType | quote }}
+            - name: AUTHARIE_PLATFORM_LAUNCH_MIN_NODES
+              value: {{ .Values.platformClusters.launch.minNodes | quote }}
+            - name: AUTHARIE_PLATFORM_LAUNCH_MAX_NODES
+              value: {{ .Values.platformClusters.launch.maxNodes | quote }}
+            - name: AUTHARIE_PLATFORM_LAUNCH_VOLUME_GIB
+              value: {{ .Values.platformClusters.launch.volumeGib | quote }}
+            - name: AUTHARIE_PLATFORM_STARTER_NODE_TYPE
+              value: {{ .Values.platformClusters.starter.nodeType | quote }}
+            - name: AUTHARIE_PLATFORM_STARTER_MIN_NODES
+              value: {{ .Values.platformClusters.starter.minNodes | quote }}
+            - name: AUTHARIE_PLATFORM_STARTER_MAX_NODES
+              value: {{ .Values.platformClusters.starter.maxNodes | quote }}
+            - name: AUTHARIE_PLATFORM_STARTER_VOLUME_GIB
+              value: {{ .Values.platformClusters.starter.volumeGib | quote }}
+            {{- end }}
             # Support
             {{- if .Values.support.webhookUrl }}
             - name: SUPPORT_WEBHOOK_URL

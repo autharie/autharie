@@ -13,15 +13,24 @@ use crate::CoreError;
 pub enum Feature {
     CustomerCloud,
     Agents,
+    OfferLaunch,
+    OfferStarter,
 }
 
 impl Feature {
-    pub const ALL: [Self; 2] = [Self::CustomerCloud, Self::Agents];
+    pub const ALL: [Self; 4] = [
+        Self::CustomerCloud,
+        Self::Agents,
+        Self::OfferLaunch,
+        Self::OfferStarter,
+    ];
 
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::CustomerCloud => "customer_cloud",
             Self::Agents => "agents",
+            Self::OfferLaunch => "offer_launch",
+            Self::OfferStarter => "offer_starter",
         }
     }
 
@@ -32,6 +41,12 @@ impl Feature {
             }
             Self::Agents => {
                 "Connect MCP servers and agents to a deployment (MCP gateway, policies, agent registry)."
+            }
+            Self::OfferLaunch => {
+                "Create deployments on the Launch offer (a namespace on a shared cluster)."
+            }
+            Self::OfferStarter => {
+                "Create deployments on the Starter offer (a cluster of the deployment's own)."
             }
         }
     }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason\n            FROM data_planes\n            WHERE region = $1\n              AND mode = 'shared'\n              AND status = 'active'\n            ",
+  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address\n            FROM data_planes\n            WHERE region = $1\n              AND mode = 'dedicated'\n              AND organisation_id = $2\n            ",
   "describe": {
     "columns": [
       {
@@ -92,11 +92,22 @@
         "ordinal": 17,
         "name": "failure_reason",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 18,
+        "name": "blueprint",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 19,
+        "name": "egress_address",
+        "type_info": "Text"
       }
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -117,8 +128,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "71fb59c44a3db61731597f154ae954e4c00e18539c9b1ca77fbab2910acc6ae5"
+  "hash": "085fe50f5d83990856f88bad431ce81e4e6456154cdc2ca5b5f5c28e88eec4f2"
 }

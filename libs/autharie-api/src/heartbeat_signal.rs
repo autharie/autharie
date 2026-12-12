@@ -95,6 +95,8 @@ mod tests {
 
         let now = Utc::now();
         let dp = DataPlane {
+            blueprint: None,
+            egress_address: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),
@@ -121,6 +123,8 @@ mod tests {
 
         let now = Utc::now();
         let dp = DataPlane {
+            blueprint: None,
+            egress_address: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),
@@ -147,6 +151,8 @@ mod tests {
 
         let now = Utc::now();
         let dp = DataPlane {
+            blueprint: None,
+            egress_address: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),

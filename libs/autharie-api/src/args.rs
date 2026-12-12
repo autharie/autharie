@@ -3,8 +3,8 @@ use std::{fmt, path::PathBuf, time::Duration};
 use clap::Parser;
 
 use autharie_core::{
-    AuthConfig, AutharieConfig, DataPlaneConfig, DatabaseConfig, HelmConfig, ScalewayConfig,
-    customer_clusters::WorkerSettings, version::Version,
+    AuthConfig, AutharieConfig, ClusterShape, DataPlaneConfig, DatabaseConfig, HelmConfig,
+    PlatformAccount, PlatformClusters, ScalewayConfig, clusters::WorkerSettings, version::Version,
 };
 use url::Url;
 
@@ -52,6 +52,9 @@ pub struct Args {
     pub customer_cloud: CustomerCloudArgs,
 
     #[command(flatten)]
+    pub platform_clusters: PlatformClustersArgs,
+
+    #[command(flatten)]
     pub billing: BillingArgs,
 
     #[command(flatten)]
@@ -81,6 +84,45 @@ impl Args {
 
     pub fn customer_cloud_active(&self) -> bool {
         self.customer_cloud.enabled && self.customer_cloud_blocker().is_none()
+    }
+
+    pub fn platform_clusters_blocker(&self) -> Option<&'static str> {
+        if non_blank(self.platform_clusters.scaleway_secret_key.as_deref()).is_none() {
+            return Some("no platform Scaleway secret key is configured");
+        }
+        if non_blank(self.platform_clusters.scaleway_project_id.as_deref()).is_none() {
+            return Some("no platform Scaleway project id is configured");
+        }
+        if self.customer_cloud.control_plane_url.trim().is_empty() {
+            return Some(
+                "--customer-cloud-control-plane-url is empty, so no cluster could reach this control plane",
+            );
+        }
+        if self.realm.admin().is_none() {
+            return Some(
+                "no realm administrator is configured, so no Herald identity can be minted",
+            );
+        }
+        None
+    }
+
+    pub fn platform_clusters_active(&self) -> bool {
+        self.platform_clusters.enabled && self.platform_clusters_blocker().is_none()
+    }
+
+    pub fn scaleway_config(&self) -> ScalewayConfig {
+        ScalewayConfig {
+            platform: if self.platform_clusters_active() {
+                self.platform_clusters.clusters()
+            } else {
+                None
+            },
+            ..self.customer_cloud.scaleway_config()
+        }
+    }
+
+    pub fn cluster_worker_active(&self) -> bool {
+        self.customer_cloud_active() || self.platform_clusters_active()
     }
 }
 
@@ -304,6 +346,165 @@ impl CustomerCloudArgs {
             claim_lease: Duration::from_secs(self.claim_lease_seconds),
             ..WorkerSettings::default()
         }
+    }
+}
+
+#[derive(clap::Args, Clone)]
+pub struct PlatformClustersArgs {
+    #[arg(
+        id = "platform_clusters_enabled",
+        long = "platform-clusters-enabled",
+        env = "AUTHARIE_PLATFORM_CLUSTERS_ENABLED",
+        long_help = "Whether this installation builds clusters in its own Scaleway account for the Launch and Starter offers"
+    )]
+    pub enabled: bool,
+
+    #[arg(
+        long = "platform-scaleway-secret-key",
+        env = "AUTHARIE_PLATFORM_SCALEWAY_SECRET_KEY",
+        hide_env_values = true,
+        long_help = "The secret key of the platform's own Scaleway account"
+    )]
+    pub scaleway_secret_key: Option<String>,
+
+    #[arg(
+        long = "platform-scaleway-project-id",
+        env = "AUTHARIE_PLATFORM_SCALEWAY_PROJECT_ID",
+        long_help = "The Scaleway project platform clusters are built in"
+    )]
+    pub scaleway_project_id: Option<String>,
+
+    #[arg(
+        long = "platform-gateway-type",
+        env = "AUTHARIE_PLATFORM_GATEWAY_TYPE",
+        long_help = "The Public Gateway type. The one with the smallest bandwidth when unset"
+    )]
+    pub gateway_type: Option<String>,
+
+    #[arg(
+        long = "platform-launch-node-type",
+        env = "AUTHARIE_PLATFORM_LAUNCH_NODE_TYPE",
+        default_value = "DEV1-M",
+        long_help = "The node type of the shared Launch cluster"
+    )]
+    pub launch_node_type: String,
+
+    #[arg(
+        long = "platform-launch-min-nodes",
+        env = "AUTHARIE_PLATFORM_LAUNCH_MIN_NODES",
+        default_value_t = 3,
+        long_help = "The fewest nodes of the shared Launch cluster"
+    )]
+    pub launch_min_nodes: u32,
+
+    #[arg(
+        long = "platform-launch-max-nodes",
+        env = "AUTHARIE_PLATFORM_LAUNCH_MAX_NODES",
+        default_value_t = 10,
+        long_help = "The most nodes the shared Launch cluster scales to"
+    )]
+    pub launch_max_nodes: u32,
+
+    #[arg(
+        long = "platform-launch-volume-gib",
+        env = "AUTHARIE_PLATFORM_LAUNCH_VOLUME_GIB",
+        default_value_t = 500,
+        long_help = "The volume budget, in GiB, of the shared Launch cluster"
+    )]
+    pub launch_volume_gib: u32,
+
+    #[arg(
+        long = "platform-starter-node-type",
+        env = "AUTHARIE_PLATFORM_STARTER_NODE_TYPE",
+        default_value = "DEV1-M",
+        long_help = "The node type of a Starter cluster"
+    )]
+    pub starter_node_type: String,
+
+    #[arg(
+        long = "platform-starter-min-nodes",
+        env = "AUTHARIE_PLATFORM_STARTER_MIN_NODES",
+        default_value_t = 2,
+        long_help = "The number of nodes of a Starter cluster"
+    )]
+    pub starter_min_nodes: u32,
+
+    #[arg(
+        long = "platform-starter-max-nodes",
+        env = "AUTHARIE_PLATFORM_STARTER_MAX_NODES",
+        default_value_t = 2,
+        long_help = "The most nodes a Starter cluster may have, used to size its capacity"
+    )]
+    pub starter_max_nodes: u32,
+
+    #[arg(
+        long = "platform-starter-volume-gib",
+        env = "AUTHARIE_PLATFORM_STARTER_VOLUME_GIB",
+        default_value_t = 40,
+        long_help = "The volume budget, in GiB, of a Starter cluster"
+    )]
+    pub starter_volume_gib: u32,
+}
+
+impl Default for PlatformClustersArgs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scaleway_secret_key: None,
+            scaleway_project_id: None,
+            gateway_type: None,
+            launch_node_type: "DEV1-M".to_string(),
+            launch_min_nodes: 3,
+            launch_max_nodes: 10,
+            launch_volume_gib: 500,
+            starter_node_type: "DEV1-M".to_string(),
+            starter_min_nodes: 2,
+            starter_max_nodes: 2,
+            starter_volume_gib: 40,
+        }
+    }
+}
+
+impl fmt::Debug for PlatformClustersArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformClustersArgs")
+            .field("enabled", &self.enabled)
+            .field("scaleway_secret_key", &format_args!("[redacted]"))
+            .field("scaleway_project_id", &self.scaleway_project_id)
+            .field("gateway_type", &self.gateway_type)
+            .field("launch_node_type", &self.launch_node_type)
+            .field("launch_min_nodes", &self.launch_min_nodes)
+            .field("launch_max_nodes", &self.launch_max_nodes)
+            .field("launch_volume_gib", &self.launch_volume_gib)
+            .field("starter_node_type", &self.starter_node_type)
+            .field("starter_min_nodes", &self.starter_min_nodes)
+            .field("starter_max_nodes", &self.starter_max_nodes)
+            .field("starter_volume_gib", &self.starter_volume_gib)
+            .finish()
+    }
+}
+
+impl PlatformClustersArgs {
+    pub fn clusters(&self) -> Option<PlatformClusters> {
+        let secret_key = non_blank(self.scaleway_secret_key.as_deref())?;
+        let project_id = non_blank(self.scaleway_project_id.as_deref())?;
+        let mut clusters = PlatformClusters::new(PlatformAccount::new(secret_key, project_id));
+        clusters.gateway_type = non_blank(self.gateway_type.as_deref());
+        clusters.launch = ClusterShape {
+            node_type: self.launch_node_type.clone(),
+            min_nodes: self.launch_min_nodes,
+            max_nodes: self.launch_max_nodes,
+            storage_gib: self.launch_volume_gib,
+            ..clusters.launch
+        };
+        clusters.starter = ClusterShape {
+            node_type: self.starter_node_type.clone(),
+            min_nodes: self.starter_min_nodes,
+            max_nodes: self.starter_max_nodes,
+            storage_gib: self.starter_volume_gib,
+            ..clusters.starter
+        };
+        Some(clusters)
     }
 }
 
@@ -1241,6 +1442,165 @@ mod tests {
             with.auth.issuer,
             "http://ferriskey-api:3333/realms/autharie"
         );
+    }
+
+    fn platform_args(secret: &str, project: &str, control_plane_url: &str, admin: &str) -> Args {
+        Args {
+            platform_clusters: PlatformClustersArgs {
+                enabled: true,
+                scaleway_secret_key: Some(secret.to_string()),
+                scaleway_project_id: Some(project.to_string()),
+                ..PlatformClustersArgs::default()
+            },
+            customer_cloud: CustomerCloudArgs {
+                control_plane_url: control_plane_url.to_string(),
+                ..CustomerCloudArgs::default()
+            },
+            realm: RealmArgs {
+                admin_url: "http://realm.test".to_string(),
+                admin_username: admin.to_string(),
+                ..RealmArgs::default()
+            },
+            ..Args::default()
+        }
+    }
+
+    #[test]
+    fn platform_clusters_are_off_by_default_and_defaults_match_the_flags() {
+        let parsed = Args::try_parse_from(["autharie"]).expect("no arguments parse");
+        let defaults = PlatformClustersArgs::default();
+
+        assert!(!parsed.platform_clusters.enabled);
+        assert!(!parsed.platform_clusters_active());
+        assert_eq!(parsed.platform_clusters.scaleway_secret_key, None);
+        assert_eq!(parsed.platform_clusters.scaleway_project_id, None);
+        assert_eq!(parsed.platform_clusters.gateway_type, None);
+        assert_eq!(parsed.platform_clusters.launch_node_type, "DEV1-M");
+        assert_eq!(parsed.platform_clusters.launch_min_nodes, 3);
+        assert_eq!(parsed.platform_clusters.launch_max_nodes, 10);
+        assert_eq!(parsed.platform_clusters.launch_volume_gib, 500);
+        assert_eq!(parsed.platform_clusters.starter_node_type, "DEV1-M");
+        assert_eq!(parsed.platform_clusters.starter_min_nodes, 2);
+        assert_eq!(parsed.platform_clusters.starter_max_nodes, 2);
+        assert_eq!(parsed.platform_clusters.starter_volume_gib, 40);
+        assert_eq!(
+            parsed.platform_clusters.launch_min_nodes,
+            defaults.launch_min_nodes
+        );
+        assert_eq!(
+            parsed.platform_clusters.starter_volume_gib,
+            defaults.starter_volume_gib
+        );
+        assert!(parsed.platform_clusters.clusters().is_none());
+    }
+
+    #[test]
+    fn enabling_platform_clusters_without_what_they_need_says_what_is_missing() {
+        assert!(
+            platform_args(" ", "proj", "https://cp", "admin")
+                .platform_clusters_blocker()
+                .is_some()
+        );
+        assert!(
+            platform_args("key", "", "https://cp", "admin")
+                .platform_clusters_blocker()
+                .is_some()
+        );
+        assert!(
+            platform_args("key", "proj", " ", "admin")
+                .platform_clusters_blocker()
+                .is_some()
+        );
+        assert!(
+            platform_args("key", "proj", "https://cp", "")
+                .platform_clusters_blocker()
+                .is_some()
+        );
+        assert!(!platform_args("key", "", "https://cp", "admin").platform_clusters_active());
+        assert!(platform_args("key", "proj", "https://cp", "admin").platform_clusters_active());
+    }
+
+    #[test]
+    fn platform_clusters_do_not_need_the_transit_key_nor_customer_cloud() {
+        let args = Args {
+            key_manager: KeyManagerArgs {
+                key: " ".to_string(),
+                ..KeyManagerArgs::default()
+            },
+            ..platform_args("key", "proj", "https://cp", "admin")
+        };
+
+        assert!(args.key_manager.config().is_none());
+        assert!(!args.customer_cloud.enabled);
+        assert!(args.platform_clusters_active());
+        assert!(!args.customer_cloud_active());
+        assert!(args.cluster_worker_active());
+    }
+
+    #[test]
+    fn disabled_platform_clusters_stay_inactive_with_everything_configured() {
+        let mut args = platform_args("key", "proj", "https://cp", "admin");
+        args.platform_clusters.enabled = false;
+
+        assert!(!args.platform_clusters_active());
+        assert!(!args.cluster_worker_active());
+        assert!(args.scaleway_config().platform.is_none());
+    }
+
+    #[test]
+    fn the_platform_section_reaches_the_scaleway_config_with_its_overrides() {
+        let mut args = platform_args(" key ", " proj ", "https://cp", "admin");
+        args.platform_clusters.gateway_type = Some("VPC-GW-M".to_string());
+        args.platform_clusters.launch_max_nodes = 12;
+        args.platform_clusters.starter_node_type = "DEV1-L".to_string();
+        args.platform_clusters.starter_volume_gib = 60;
+
+        let platform = args.scaleway_config().platform.expect("platform section");
+
+        assert_eq!(platform.account.project_id, "proj");
+        assert_eq!(platform.account.secret_key.expose(), "key");
+        assert_eq!(platform.gateway_type.as_deref(), Some("VPC-GW-M"));
+        assert_eq!(platform.launch.node_type, "DEV1-M");
+        assert_eq!(platform.launch.min_nodes, 3);
+        assert_eq!(platform.launch.max_nodes, 12);
+        assert!(platform.launch.autoscaling);
+        assert_eq!(platform.launch.storage_gib, 500);
+        assert_eq!(platform.starter.node_type, "DEV1-L");
+        assert_eq!(platform.starter.min_nodes, 2);
+        assert!(!platform.starter.autoscaling);
+        assert_eq!(platform.starter.storage_gib, 60);
+    }
+
+    #[test]
+    fn the_platform_secret_key_is_never_in_debug_output() {
+        let args = platform_args("PLATFORM-SECRET-VALUE", "proj", "https://cp", "admin");
+
+        let printed = format!("{args:?} {:?}", args.scaleway_config());
+
+        assert!(!printed.contains("PLATFORM-SECRET-VALUE"));
+        assert!(printed.contains("proj"));
+    }
+
+    #[test]
+    fn platform_clusters_parse_from_their_flags() {
+        let parsed = Args::try_parse_from([
+            "autharie",
+            "--platform-clusters-enabled",
+            "--platform-scaleway-secret-key",
+            "key",
+            "--platform-scaleway-project-id",
+            "proj",
+            "--platform-launch-min-nodes",
+            "4",
+            "--platform-starter-volume-gib",
+            "80",
+        ])
+        .expect("arguments parse");
+
+        assert!(parsed.platform_clusters.enabled);
+        assert_eq!(parsed.platform_clusters.launch_min_nodes, 4);
+        assert_eq!(parsed.platform_clusters.starter_volume_gib, 80);
+        assert!(parsed.platform_clusters.clusters().is_some());
     }
 
     #[test]
