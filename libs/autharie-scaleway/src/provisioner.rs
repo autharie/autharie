@@ -37,6 +37,7 @@ use crate::{
 const MIB: u64 = 1024 * 1024;
 const STATUS_READY: &str = "ready";
 const STATUS_DELETED: &str = "deleted";
+const STATUS_DELETING: &str = "deleting";
 const STATUS_FAILED: &str = "failed";
 const STATUS_GATEWAY_RUNNING: &str = "running";
 const CLUSTER_TYPE_SHORTAGE: &str = "shortage";
@@ -698,10 +699,59 @@ where
             return Err(error);
         }
 
-        self.teardown(session, layout, id, vec![old.clone()])
-            .await?;
-        info!(data_plane_id = %id, "old node pool released");
+        match self.teardown(session, layout, id, vec![old.clone()]).await {
+            Ok(()) => info!(data_plane_id = %id, "old node pool released"),
+            Err(error) => warn!(
+                data_plane_id = %id,
+                %error,
+                "the old node pool could not be released, the next reshape or the teardown releases it"
+            ),
+        }
         Ok(())
+    }
+
+    async fn live_pool(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        id: &DataPlaneId,
+        resources: &[ProvisionedResource],
+        shape: &ClusterShape,
+    ) -> Result<(ProvisionedResource, Pool), CoreError> {
+        let mut live = Vec::new();
+        for resource in resources
+            .iter()
+            .filter(|resource| resource.kind == ResourceKind::NodePool)
+        {
+            match session
+                .get::<Pool>(&layout.pool(&resource.provider_id), &[])
+                .await
+            {
+                Ok(pool) if pool.status == STATUS_DELETING || pool.status == STATUS_DELETED => {}
+                Ok(pool) => live.push((resource.clone(), pool)),
+                Err(error) if error.is_not_found() => {
+                    self.inventory.mark_released(id, resource).await?;
+                }
+                Err(error) => return Err(failure("read the node pool", error)),
+            }
+        }
+        let keep = live
+            .iter()
+            .position(|(_, pool)| pool.node_type == shape.node_type)
+            .unwrap_or(0);
+        if keep >= live.len() {
+            return Err(CoreError::InternalError(format!(
+                "data plane {id} has no live node pool to reshape"
+            )));
+        }
+        let kept = live.swap_remove(keep);
+        let leftovers: Vec<ProvisionedResource> =
+            live.into_iter().map(|(resource, _)| resource).collect();
+        if !leftovers.is_empty() {
+            warn!(data_plane_id = %id, count = leftovers.len(), "releasing node pools left by an earlier reshape");
+            self.teardown(session, layout, id, leftovers).await?;
+        }
+        Ok(kept)
     }
 
     async fn teardown(
@@ -991,9 +1041,9 @@ where
         }
 
         let resources = self.inventory.unreleased(id).await?;
-        let find = |kind: ResourceKind| resources.iter().find(|resource| resource.kind == kind);
-        let (Some(cluster), Some(old)) =
-            (find(ResourceKind::Cluster), find(ResourceKind::NodePool))
+        let Some(cluster) = resources
+            .iter()
+            .find(|resource| resource.kind == ResourceKind::Cluster)
         else {
             return Err(CoreError::InternalError(format!(
                 "data plane {id} has no recorded cluster to reshape"
@@ -1012,15 +1062,14 @@ where
             )
             .await?;
 
-        let pool: Pool = session
-            .get(&layout.pool(&old.provider_id), &[])
-            .await
-            .map_err(|error| failure("read the node pool", error))?;
+        let (old, pool) = self
+            .live_pool(&session, &layout, id, &resources, shape)
+            .await?;
         if pool.node_type == shape.node_type {
             self.patch_platform_pool(&session, &layout, &cluster.provider_id, &pool, shape)
                 .await?;
         } else {
-            self.replace_platform_pool(&session, &layout, id, &cluster.provider_id, old, shape)
+            self.replace_platform_pool(&session, &layout, id, &cluster.provider_id, &old, shape)
                 .await?;
         }
         Ok(capacity)

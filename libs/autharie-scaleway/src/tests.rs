@@ -2386,6 +2386,110 @@ async fn a_replacement_pool_that_never_becomes_ready_is_removed_and_the_old_one_
 }
 
 #[tokio::test]
+async fn a_pool_already_gone_from_an_earlier_reshape_is_released_and_skipped() {
+    let server = MockServer::start_async().await;
+    mock_reshape_cluster(&server);
+    server.mock(|when, then| {
+        when.method(GET).path("/k8s/v1/regions/fr-par/pools/pool-0");
+        then.status(404).json_body(not_found());
+    });
+    mock_old_pool(&server, "DEV1-M", 3);
+    let patch = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/k8s/v1/regions/fr-par/pools/pool-1");
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1"}));
+    });
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(&server, Some(launch_data_plane(id)), None);
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::Cluster, "cl-1"));
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::NodePool, "pool-0"));
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::NodePool, "pool-1"));
+
+    harness
+        .provisioner
+        .reshape(&id, &bigger_shape("DEV1-M"))
+        .await
+        .expect("reshaped");
+
+    patch.assert_hits_async(1).await;
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        vec![resource(ResourceKind::NodePool, "pool-0")]
+    );
+}
+
+#[tokio::test]
+async fn a_second_live_pool_left_by_an_earlier_reshape_is_removed_before_the_reshape() {
+    let server = MockServer::start_async().await;
+    mock_reshape_cluster(&server);
+    server.mock(|when, then| {
+        when.method(DELETE).matches(record_deletion);
+        then.status(500);
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/pools/pool-0")
+            .matches(not_deleted_yet);
+        then.status(200).json_body(serde_json::json!({
+            "id": "pool-0", "status": "ready", "node_type": "DEV1-M", "size": 1
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/pools/pool-0")
+            .matches(already_deleted);
+        then.status(404).json_body(not_found());
+    });
+    mock_old_pool(&server, "DEV1-L", 1);
+    let delete_leftover = mock_pool_deletion(&server, "pool-0");
+    let delete_kept = mock_pool_deletion(&server, "pool-1");
+    let patch = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/k8s/v1/regions/fr-par/pools/pool-1");
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1"}));
+    });
+    let creation = server.mock(|when, then| {
+        when.method(POST).path_contains("/pools");
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-9"}));
+    });
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(&server, Some(launch_data_plane(id)), None);
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::Cluster, "cl-1"));
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::NodePool, "pool-0"));
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::NodePool, "pool-1"));
+
+    harness
+        .provisioner
+        .reshape(&id, &bigger_shape("DEV1-L"))
+        .await
+        .expect("reshaped");
+
+    delete_leftover.assert_hits_async(1).await;
+    delete_kept.assert_hits_async(0).await;
+    creation.assert_hits_async(0).await;
+    patch.assert_hits_async(1).await;
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        vec![resource(ResourceKind::NodePool, "pool-0")]
+    );
+}
+
+#[tokio::test]
 async fn a_customer_cluster_is_never_reshaped() {
     let server = MockServer::start_async().await;
     let id = DataPlaneId(Uuid::new_v4());
