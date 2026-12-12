@@ -237,11 +237,19 @@ platformClusters:
   existingSecretSecretKeyKey: secret-key
   # The Public Gateway type. The one with the smallest bandwidth when empty.
   gatewayType: ""
+  limits:
+    nodeTypes:
+      - DEV1-M
+      - DEV1-L
+    minNodes: 1
+    maxNodes: 3
+    maxVolumeGib: 100
+    fleetMaxNodes: 6
   launch:
     nodeType: DEV1-M
-    minNodes: 3
-    maxNodes: 10
-    volumeGib: 500
+    minNodes: 1
+    maxNodes: 3
+    volumeGib: 100
   starter:
     nodeType: DEV1-M
     minNodes: 2
