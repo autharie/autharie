@@ -235,6 +235,18 @@ spec:
               value: {{ .Values.dataplane.deletedRetentionDays | quote }}
             - name: PROVISIONING_TIMEOUT_MINUTES
               value: {{ .Values.dataplane.provisioningTimeoutMinutes | quote }}
+            {{- with .Values.dataplane.chart }}
+            - name: CUSTOMER_CLOUD_CHART
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.dataplane.chartVersion }}
+            - name: CUSTOMER_CLOUD_CHART_VERSION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.dataplane.imageTag }}
+            - name: CUSTOMER_CLOUD_IMAGE_TAG
+              value: {{ . | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /
