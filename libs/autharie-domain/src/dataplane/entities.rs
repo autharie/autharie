@@ -7,6 +7,7 @@ use crate::{
     CoreError,
     dataplane::blueprint::ClusterBlueprint,
     dataplane::provisioner::ProvisionedCluster,
+    dataplane::shape::{ClusterShape, ReshapeError},
     dataplane::value_objects::{
         Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneLiveness, DataPlaneStatus, Region,
     },
@@ -61,6 +62,12 @@ pub struct DataPlane {
 
     #[schema(value_type = Option<String>)]
     pub egress_address: Option<std::net::IpAddr>,
+
+    pub shape: Option<ClusterShape>,
+
+    pub pending_shape: Option<ClusterShape>,
+
+    pub reshape_failure: Option<String>,
 }
 
 impl DataPlane {
@@ -87,6 +94,9 @@ impl DataPlane {
             failure_reason: None,
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
         }
     }
 
@@ -95,11 +105,34 @@ impl DataPlane {
         region: Region,
         capacity: Capacity,
         blueprint: ClusterBlueprint,
+        shape: ClusterShape,
     ) -> Self {
         Self {
             blueprint: Some(blueprint),
+            shape: Some(shape),
             ..Self::new(allocation, region, capacity)
         }
+    }
+
+    pub fn request_reshape(&mut self, shape: ClusterShape) -> Result<(), ReshapeError> {
+        if self.blueprint.is_none() {
+            return Err(ReshapeError::NotPlatformBuilt);
+        }
+        if !matches!(
+            self.status,
+            DataPlaneStatus::Active | DataPlaneStatus::Draining
+        ) {
+            return Err(ReshapeError::NotActive {
+                status: self.status.to_string(),
+            });
+        }
+        if self.pending_shape.is_some() {
+            return Err(ReshapeError::AlreadyPending);
+        }
+
+        self.pending_shape = Some(shape);
+        self.reshape_failure = None;
+        Ok(())
     }
 
     /// Whether this data plane was supposed to come up and did not.
@@ -257,6 +290,9 @@ mod tests {
             failure_reason: None,
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
         }
     }
 
@@ -412,11 +448,90 @@ mod tests {
             Region::new("fr-par"),
             Capacity::new(5000, 10240, 10).expect("capacity"),
             ClusterBlueprint::Launch,
+            a_shape(1, 3),
         );
 
         assert_eq!(plane.status, DataPlaneStatus::Provisioning);
         assert_eq!(plane.blueprint, Some(ClusterBlueprint::Launch));
+        assert_eq!(plane.shape, Some(a_shape(1, 3)));
+        assert_eq!(plane.pending_shape, None);
         assert_eq!(plane.egress_address, None);
+    }
+
+    fn a_shape(min_nodes: u32, max_nodes: u32) -> ClusterShape {
+        ClusterShape::new("DEV1-M", min_nodes, max_nodes, 100).expect("a shape")
+    }
+
+    fn built_plane(status: DataPlaneStatus) -> DataPlane {
+        DataPlane {
+            status,
+            ..DataPlane::to_build(
+                DataPlaneAllocation::Shared,
+                Region::new("fr-par"),
+                Capacity::new(5000, 10240, 10).expect("capacity"),
+                ClusterBlueprint::Launch,
+                a_shape(1, 2),
+            )
+        }
+    }
+
+    #[test]
+    fn an_active_or_draining_plane_takes_a_pending_shape_and_forgets_the_last_failure() {
+        for status in [DataPlaneStatus::Active, DataPlaneStatus::Draining] {
+            let mut plane = built_plane(status);
+            plane.reshape_failure = Some("the pool never became ready".to_string());
+
+            plane.request_reshape(a_shape(1, 3)).expect("accepted");
+
+            assert_eq!(plane.pending_shape, Some(a_shape(1, 3)));
+            assert_eq!(
+                plane.shape,
+                Some(a_shape(1, 2)),
+                "{status:?} keeps its shape"
+            );
+            assert_eq!(plane.reshape_failure, None);
+        }
+    }
+
+    #[test]
+    fn a_plane_with_a_pending_shape_refuses_another() {
+        let mut plane = built_plane(DataPlaneStatus::Active);
+        plane.request_reshape(a_shape(1, 3)).expect("accepted");
+
+        let refused = plane.request_reshape(a_shape(2, 3)).expect_err("pending");
+
+        assert_eq!(refused, ReshapeError::AlreadyPending);
+        assert_eq!(plane.pending_shape, Some(a_shape(1, 3)));
+    }
+
+    #[test]
+    fn only_an_active_or_draining_plane_can_be_reshaped() {
+        for status in [
+            DataPlaneStatus::Provisioning,
+            DataPlaneStatus::Disabled,
+            DataPlaneStatus::Failed,
+        ] {
+            let mut plane = built_plane(status);
+
+            let refused = plane.request_reshape(a_shape(1, 3)).expect_err("refused");
+
+            assert!(
+                matches!(refused, ReshapeError::NotActive { .. }),
+                "{status:?}"
+            );
+            assert_eq!(plane.pending_shape, None);
+        }
+    }
+
+    #[test]
+    fn a_plane_nobody_built_has_no_shape_to_change() {
+        let mut plane = dataplane(Some(Utc::now()), DataPlaneStatus::Active);
+
+        let refused = plane
+            .request_reshape(a_shape(1, 3))
+            .expect_err("registered");
+
+        assert_eq!(refused, ReshapeError::NotPlatformBuilt);
     }
 
     #[test]

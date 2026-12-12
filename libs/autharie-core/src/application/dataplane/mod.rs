@@ -10,7 +10,11 @@ use autharie_domain::{
         entities::DataPlane,
         herald_identity::RegisteredDataPlane,
         ports::DataPlaneService,
+        reshape::{ReshapeService, ReshapeServiceImpl},
         service::DataPlaneServiceImpl,
+        shape::ClusterShape,
+        shape::ShapeOptions,
+        shape_options::{ShapeOptionsService, ShapeOptionsServiceImpl},
         value_objects::{
             BuildDataplaneCommand, CreateDataplaneCommand, DataPlaneId,
             ListDataPlaneDeploymentsCommand, ServiceIntent,
@@ -34,6 +38,44 @@ use crate::{
     infrastructure::role::permissions_in,
     policy::{AuthariePolicy, PlatformRightsPolicy},
 };
+
+impl ShapeOptionsService for AutharieService {
+    #[transactional(data_plane)]
+    async fn shape_options(
+        &self,
+        identity: Identity,
+        region: Region,
+    ) -> Result<ShapeOptions, CoreError> {
+        ShapeOptionsServiceImpl::new(
+            data_plane_repository,
+            PlatformRightsPolicy::new(),
+            self.platform_catalog(),
+            self.platform_builds(),
+        )
+        .shape_options(identity, region)
+        .await
+    }
+}
+
+impl ReshapeService for AutharieService {
+    #[transactional(data_plane, fleet_audit)]
+    async fn reshape_dataplane(
+        &self,
+        identity: Identity,
+        id: DataPlaneId,
+        shape: ClusterShape,
+    ) -> Result<DataPlane, CoreError> {
+        ReshapeServiceImpl::new(
+            data_plane_repository,
+            PlatformRightsPolicy::new(),
+            self.platform_catalog(),
+            fleet_audit_repository,
+            self.platform_builds(),
+        )
+        .reshape_dataplane(identity, id, shape)
+        .await
+    }
+}
 
 impl DataPlaneService for AutharieService {
     #[transactional(data_plane, deployment, fleet_audit)]

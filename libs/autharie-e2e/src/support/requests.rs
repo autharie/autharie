@@ -221,6 +221,10 @@ impl DataPlaneRepository for InMemoryDataPlanes {
         Ok(None)
     }
 
+    async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+        Ok(0)
+    }
+
     async fn save(&self, _: &DataPlane) -> Result<(), CoreError> {
         Ok(())
     }

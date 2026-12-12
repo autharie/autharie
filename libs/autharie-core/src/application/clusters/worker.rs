@@ -15,6 +15,8 @@ use tracing::{error, info, warn};
 use super::ports::{ClaimedCluster, ClusterQueue};
 
 const GENERIC_FAILURE: &str = "the cluster could not be created because of an internal error";
+const GENERIC_RESHAPE_FAILURE: &str =
+    "the cluster could not be reshaped because of an internal error";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerSettings {
@@ -46,6 +48,13 @@ pub struct TeardownReport {
     pub released: u32,
     pub retrying: u32,
     pub confirmed: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReshapeReport {
+    pub reshaped: u32,
+    pub failed: u32,
+    pub deferred: u32,
 }
 
 enum Outcome {
@@ -145,6 +154,66 @@ where
         Ok(report)
     }
 
+    pub async fn reshape_pending(&self) -> Result<ReshapeReport, CoreError> {
+        let claimed = self
+            .queue
+            .claim_reshapes(self.settings.claim_lease, self.settings.batch)
+            .await?;
+
+        let outcomes = join_all(
+            claimed
+                .into_iter()
+                .map(|data_plane| self.reshape_one(data_plane)),
+        )
+        .await;
+
+        let mut report = ReshapeReport::default();
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Provisioned => report.reshaped += 1,
+                Outcome::Failed => report.failed += 1,
+                Outcome::Deferred => report.deferred += 1,
+            }
+        }
+        Ok(report)
+    }
+
+    async fn reshape_one(&self, data_plane: DataPlane) -> Outcome {
+        let id = data_plane.id;
+        let Some(shape) = data_plane.pending_shape else {
+            return Outcome::Deferred;
+        };
+
+        info!(data_plane_id = %id, "reshaping a cluster");
+        match self.provisioner.reshape(&id, &shape).await {
+            Ok(capacity) => match self.queue.complete_reshape(&id, &shape, &capacity).await {
+                Ok(true) => {
+                    info!(data_plane_id = %id, "cluster reshaped");
+                    Outcome::Provisioned
+                }
+                Ok(false) => {
+                    warn!(data_plane_id = %id, "the pending shape changed while its cluster was reshaped");
+                    Outcome::Deferred
+                }
+                Err(error) => {
+                    error!(data_plane_id = %id, %error, "a reshaped cluster could not be recorded, it is reshaped again when the claim expires");
+                    Outcome::Deferred
+                }
+            },
+            Err(error) => {
+                let reason = readable_reason(&error, GENERIC_RESHAPE_FAILURE);
+                warn!(data_plane_id = %id, %error, "reshaping a cluster failed");
+                match self.queue.fail_reshape(&id, &reason).await {
+                    Ok(_) => Outcome::Failed,
+                    Err(failure) => {
+                        error!(data_plane_id = %id, error = %failure, "a failed reshape could not be recorded");
+                        Outcome::Deferred
+                    }
+                }
+            }
+        }
+    }
+
     async fn confirm_deletion(&self, id: &DataPlaneId, report: &mut TeardownReport) {
         match self.queue.confirm_deleted(id).await {
             Ok(true) => {
@@ -211,7 +280,7 @@ where
                 }
             }
             Err(error) => {
-                let reason = readable_reason(&error);
+                let reason = readable_reason(&error, GENERIC_FAILURE);
                 warn!(data_plane_id = %id, %error, "provisioning a cluster failed");
                 match self.queue.fail(&id, &reason).await {
                     Ok(_) => Outcome::Failed,
@@ -238,11 +307,11 @@ where
     }
 }
 
-fn readable_reason(error: &CoreError) -> String {
+fn readable_reason(error: &CoreError, generic: &str) -> String {
     match error {
         CoreError::Provision(error) => error.to_string(),
         CoreError::Credential(error) => error.to_string(),
         CoreError::Profile(error) => error.to_string(),
-        _ => GENERIC_FAILURE.to_string(),
+        _ => generic.to_string(),
     }
 }

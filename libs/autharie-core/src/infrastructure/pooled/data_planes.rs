@@ -120,6 +120,10 @@ impl DataPlaneRepository for PooledDataPlanes {
         in_tx!(&self.pool, PostgresDataPlaneRepository, save(dataplane))
     }
 
+    async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+        in_tx!(&self.pool, PostgresDataPlaneRepository, nodes_in_use())
+    }
+
     async fn remove(&self, id: &DataPlaneId) -> Result<Removal, CoreError> {
         in_tx!(&self.pool, PostgresDataPlaneRepository, remove(id))
     }

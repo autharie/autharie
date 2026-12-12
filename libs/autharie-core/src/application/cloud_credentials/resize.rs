@@ -240,6 +240,7 @@ mod tests {
             cluster_profile::{ClusterMode, Replication},
             credential::{CloudCredential, CloudCredentialId, ScopeCheck},
             provisioner::{ProvisionRequest, ProvisionedCluster},
+            shape::ClusterShape,
             value_objects::{
                 Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DeploymentResources,
                 PlacementRequest, PlaneLoad, Region,
@@ -335,6 +336,10 @@ mod tests {
                 return Err(CoreError::InternalError("provider down".to_string()));
             }
             Ok(())
+        }
+
+        async fn reshape(&self, _: &DataPlaneId, _: &ClusterShape) -> Result<Capacity, CoreError> {
+            unreachable!("a resize never reshapes")
         }
     }
 
@@ -470,6 +475,10 @@ mod tests {
 
         async fn save(&self, _: &DataPlane) -> Result<(), CoreError> {
             unreachable!()
+        }
+
+        async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+            Ok(0)
         }
 
         async fn remove(

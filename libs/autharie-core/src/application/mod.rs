@@ -17,7 +17,7 @@ use crate::{
     },
     infrastructure::{
         announcement_images::AnnouncementImages, credentials::CloudProviders,
-        logs::InProcessLogRelay,
+        logs::InProcessLogRelay, platform_catalog::PlatformCatalog,
     },
 };
 
@@ -105,6 +105,8 @@ pub struct AutharieService {
 
     platform_builds: PlatformBuilds,
 
+    platform_catalog: PlatformCatalog,
+
     credential_keys: Option<Arc<TransitKeyProvider>>,
 
     platform_labels: Vec<String>,
@@ -156,6 +158,7 @@ impl AutharieService {
             cloud: CloudProviders::default(),
             resizers: ClusterResizers::default(),
             platform_builds: PlatformBuilds::Unavailable,
+            platform_catalog: PlatformCatalog::default(),
             credential_keys: None,
             platform_labels: Vec::new(),
             announcement_images: AnnouncementImages::default(),
@@ -222,7 +225,16 @@ impl AutharieService {
     }
 
     pub(crate) fn platform_builds(&self) -> PlatformBuilds {
-        self.platform_builds
+        self.platform_builds.clone()
+    }
+
+    pub fn with_platform_catalog(mut self, platform_catalog: PlatformCatalog) -> Self {
+        self.platform_catalog = platform_catalog;
+        self
+    }
+
+    pub(crate) fn platform_catalog(&self) -> PlatformCatalog {
+        self.platform_catalog.clone()
     }
 
     pub(crate) fn cluster_resizers(&self) -> &ClusterResizers {

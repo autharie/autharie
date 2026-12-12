@@ -15651,7 +15651,7 @@
             }
           },
           "400": {
-            "description": "The blueprint or the capacity is not valid",
+            "description": "The blueprint, the capacity or the shape is not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -15681,7 +15681,7 @@
             }
           },
           "409": {
-            "description": "Platform clusters are not configured on this installation",
+            "description": "Platform clusters are not configured on this installation, or the fleet cap would be passed",
             "content": {
               "application/json": {
                 "schema": {
@@ -15692,6 +15692,83 @@
           },
           "422": {
             "description": "The blueprint cannot be built as a shared data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/dataplanes/shape-options": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "what shape a platform cluster may be given",
+        "description": "The limits set by the installation, the Launch and Starter defaults, the allowed node types with their resources and monthly price in the region, the most nodes all platform clusters may reach together and how many are in use. The prices cover the nodes only. Requires view_estate.",
+        "operationId": "shape_options_handler",
+        "parameters": [
+          {
+            "name": "region",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The shapes a platform cluster may take",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShapeOptionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the view_estate right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Platform clusters are not configured on this installation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15933,6 +16010,113 @@
           },
           "503": {
             "description": "No image registry is configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/dataplanes/{dataplane_id}/shape": {
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "ask the platform to change the shape of a data plane it built",
+        "description": "Records the intent only: the data plane keeps its shape and carries the new one as its pending shape until the cluster worker has applied it. A change of node type builds a new node pool and removes the old one. When the worker fails, the pending shape is cleared and the reason is kept in reshape_failure. Requires operate_fleet.",
+        "operationId": "reshape_dataplane_handler",
+        "parameters": [
+          {
+            "name": "dataplane_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DataPlaneId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClusterShape"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The data plane, with its pending shape",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDataPlaneResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The shape is not valid or is outside the limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data plane cannot be reshaped now, the new shape cannot hold what is placed on it, or the fleet cap would be passed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -20594,6 +20778,82 @@
                 }
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "InvalidShape"
+            ],
+            "properties": {
+              "InvalidShape": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "FleetCapReached"
+            ],
+            "properties": {
+              "FleetCapReached": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ReshapeRefused"
+            ],
+            "properties": {
+              "ReshapeRefused": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ShapeTooSmall"
+            ],
+            "properties": {
+              "ShapeTooSmall": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         ]
       },
@@ -21463,6 +21723,16 @@
           },
           "region": {
             "type": "string"
+          },
+          "shape": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClusterShape"
+              }
+            ]
           }
         }
       },
@@ -21814,6 +22084,35 @@
             "type": "string"
           },
           "replication": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ClusterShape": {
+        "type": "object",
+        "required": [
+          "node_type",
+          "min_nodes",
+          "max_nodes",
+          "volume_gib"
+        ],
+        "properties": {
+          "max_nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "min_nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "node_type": {
+            "type": "string"
+          },
+          "volume_gib": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
@@ -22671,8 +22970,34 @@
               }
             ]
           },
+          "pending_shape": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClusterShape"
+              }
+            ]
+          },
           "region": {
             "$ref": "#/components/schemas/Region"
+          },
+          "reshape_failure": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shape": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClusterShape"
+              }
+            ]
           },
           "status": {
             "$ref": "#/components/schemas/DataPlaneStatus"
@@ -24058,6 +24383,7 @@
         "enum": [
           "dataplane.registered",
           "dataplane.build_requested",
+          "dataplane.reshape_requested",
           "dataplane.drained",
           "dataplane.disabled",
           "dataplane.returned_to_service",
@@ -26870,6 +27196,33 @@
       "NodeType": {
         "type": "string"
       },
+      "NodeTypeOffer": {
+        "type": "object",
+        "required": [
+          "name",
+          "cpu_millis",
+          "memory_mib",
+          "monthly_price"
+        ],
+        "properties": {
+          "cpu_millis": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "monthly_price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "ObjectLocation": {
         "type": "string"
       },
@@ -29225,6 +29578,87 @@
                 "description": "Absent means no window, and therefore no automatic upgrade whatever the\npolicy says. Declining to name one is a choice, not an omission."
               }
             ]
+          }
+        }
+      },
+      "ShapeLimits": {
+        "type": "object",
+        "required": [
+          "node_types",
+          "min_nodes",
+          "max_nodes",
+          "max_volume_gib",
+          "fleet_max_nodes"
+        ],
+        "properties": {
+          "fleet_max_nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_volume_gib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "min_nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "node_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ShapeOptions": {
+        "type": "object",
+        "required": [
+          "limits",
+          "launch",
+          "starter",
+          "node_types",
+          "nodes_in_use"
+        ],
+        "properties": {
+          "launch": {
+            "$ref": "#/components/schemas/ClusterShape"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ShapeLimits"
+          },
+          "node_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeTypeOffer"
+            }
+          },
+          "nodes_in_use": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "starter": {
+            "$ref": "#/components/schemas/ClusterShape"
+          }
+        }
+      },
+      "ShapeOptionsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ShapeOptions"
           }
         }
       },

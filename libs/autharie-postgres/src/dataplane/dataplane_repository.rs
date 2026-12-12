@@ -13,6 +13,7 @@ use autharie_domain::{
         credential_repository::DataPlaneFailures,
         entities::DataPlane,
         ports::{DataPlaneRepository, Removal},
+        shape::ClusterShape,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
             DeploymentResources, PlacementPolicy, PlacementRequest, PlaneLoad, Region,
@@ -24,6 +25,8 @@ use autharie_domain::{
 };
 use autharie_macros::repository;
 use autharie_persistence::SharedTx;
+
+const FLEET_CAP_LOCK: &str = "platform-fleet-cap";
 
 #[derive(FromRow)]
 struct DataPlaneRow {
@@ -47,6 +50,12 @@ struct DataPlaneRow {
     failure_reason: Option<String>,
     blueprint: Option<String>,
     egress_address: Option<String>,
+    node_type: Option<String>,
+    min_nodes: Option<i32>,
+    max_nodes: Option<i32>,
+    volume_gib: Option<i32>,
+    pending_shape: Option<serde_json::Value>,
+    reshape_failure: Option<String>,
 }
 
 impl DataPlaneRow {
@@ -97,9 +106,40 @@ impl DataPlaneRow {
             })
             .transpose()?;
 
+        let shape = match (
+            self.node_type,
+            self.min_nodes,
+            self.max_nodes,
+            self.volume_gib,
+        ) {
+            (Some(node_type), Some(min_nodes), Some(max_nodes), Some(volume_gib)) => {
+                Some(ClusterShape {
+                    node_type,
+                    min_nodes: shape_amount(min_nodes)?,
+                    max_nodes: shape_amount(max_nodes)?,
+                    volume_gib: shape_amount(volume_gib)?,
+                })
+            }
+            _ => None,
+        };
+        let pending_shape = self
+            .pending_shape
+            .map(|raw| {
+                serde_json::from_value::<ClusterShape>(raw).map_err(|e| {
+                    CoreError::InternalError(format!(
+                        "data plane {} has an unreadable pending shape: {e}",
+                        self.id
+                    ))
+                })
+            })
+            .transpose()?;
+
         Ok(DataPlane {
             blueprint,
             egress_address,
+            shape,
+            pending_shape,
+            reshape_failure: self.reshape_failure,
             id: DataPlaneId(self.id),
             allocation,
             region: Region::new(self.region),
@@ -161,7 +201,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    credential_id,
                    failure_reason,
                    blueprint,
-                   egress_address
+                   egress_address,
+                   node_type,
+                   min_nodes,
+                   max_nodes,
+                   volume_gib,
+                   pending_shape,
+                   reshape_failure
             FROM data_planes
             WHERE id = $1
             "#,
@@ -202,7 +248,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    credential_id,
                    failure_reason,
                    blueprint,
-                   egress_address
+                   egress_address,
+                   node_type,
+                   min_nodes,
+                   max_nodes,
+                   volume_gib,
+                   pending_shape,
+                   reshape_failure
             FROM data_planes
             WHERE herald_subject = $1
             "#,
@@ -246,7 +298,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    credential_id,
                    failure_reason,
                    blueprint,
-                   egress_address
+                   egress_address,
+                   node_type,
+                   min_nodes,
+                   max_nodes,
+                   volume_gib,
+                   pending_shape,
+                   reshape_failure
             FROM data_planes
             WHERE region = $1
               AND mode = 'shared'
@@ -313,7 +371,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            dp.credential_id,
                            dp.failure_reason,
                            dp.blueprint,
-                           dp.egress_address
+                           dp.egress_address,
+                           dp.node_type,
+                           dp.min_nodes,
+                           dp.max_nodes,
+                           dp.volume_gib,
+                           dp.pending_shape,
+                           dp.reshape_failure
                     FROM data_planes dp
                     LEFT JOIN deployments d
                       ON d.dataplane_id = dp.id
@@ -372,7 +436,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            dp.credential_id,
                            dp.failure_reason,
                            dp.blueprint,
-                           dp.egress_address
+                           dp.egress_address,
+                           dp.node_type,
+                           dp.min_nodes,
+                           dp.max_nodes,
+                           dp.volume_gib,
+                           dp.pending_shape,
+                           dp.reshape_failure
                     FROM data_planes dp
                     LEFT JOIN deployments d
                       ON d.dataplane_id = dp.id
@@ -439,7 +509,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    credential_id,
                    failure_reason,
                    blueprint,
-                   egress_address
+                   egress_address,
+                   node_type,
+                   min_nodes,
+                   max_nodes,
+                   volume_gib,
+                   pending_shape,
+                   reshape_failure
             FROM data_planes
             ORDER BY region ASC, id ASC
             "#
@@ -550,6 +626,14 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
     async fn save(&self, dataplane: &DataPlane) -> Result<(), CoreError> {
         let (mode, deployment_id, credential_id) = allocation_to_row(&dataplane.allocation);
         let egress_address = dataplane.egress_address.map(|address| address.to_string());
+        let pending_shape = dataplane
+            .pending_shape
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| {
+                CoreError::InternalError(format!("Failed to encode the pending shape: {e}"))
+            })?;
         let now = Utc::now();
         {
             let mut tx = self.tx.lock().await;
@@ -574,9 +658,15 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 credential_id,
                 failure_reason,
                 blueprint,
-                egress_address
+                egress_address,
+                node_type,
+                min_nodes,
+                max_nodes,
+                volume_gib,
+                pending_shape,
+                reshape_failure
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
             ON CONFLICT (id)
             DO UPDATE SET
                 mode = $2,
@@ -593,7 +683,9 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 gateway_address = $14,
                 deployment_id = $15,
                 credential_id = $16,
-                failure_reason = $17
+                failure_reason = $17,
+                pending_shape = $24,
+                reshape_failure = $25
             "#,
                 dataplane.id.0,
                 mode,
@@ -614,6 +706,12 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 dataplane.failure_reason.as_deref(),
                 dataplane.blueprint.map(ClusterBlueprint::as_str),
                 egress_address,
+                dataplane.shape.as_ref().map(|shape| shape.node_type.as_str()),
+                dataplane.shape.as_ref().map(|shape| shape.min_nodes as i32),
+                dataplane.shape.as_ref().map(|shape| shape.max_nodes as i32),
+                dataplane.shape.as_ref().map(|shape| shape.volume_gib as i32),
+                pending_shape,
+                dataplane.reshape_failure.as_deref(),
             )
             .execute(&mut ***tx)
             .await
@@ -623,6 +721,47 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         })?;
 
         Ok(())
+    }
+
+    async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(FLEET_CAP_LOCK)
+            .execute(&mut ***tx)
+            .await
+            .map_err(|e| CoreError::DatabaseError {
+                message: format!("Failed to serialise the fleet cap check: {}", e),
+            })?;
+
+        let nodes = sqlx::query_scalar!(
+            r#"
+            SELECT COALESCE(
+                       SUM(GREATEST(
+                           dp.max_nodes,
+                           COALESCE((dp.pending_shape ->> 'max_nodes')::INTEGER, 0)
+                       )),
+                       0
+                   )::BIGINT AS "nodes!"
+            FROM data_planes dp
+            WHERE dp.blueprint IS NOT NULL
+              AND (dp.status = 'provisioning'
+                   OR EXISTS (
+                       SELECT 1
+                       FROM cluster_inventory ci
+                       WHERE ci.data_plane_id = dp.id
+                         AND ci.released_at IS NULL
+                   ))
+            "#
+        )
+        .fetch_one(&mut ***tx)
+        .await
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to count the nodes in use: {}", e),
+        })?;
+
+        u32::try_from(nodes)
+            .map_err(|_| CoreError::InternalError(format!("Invalid nodes in use: {nodes}")))
     }
 
     async fn remove(&self, id: &DataPlaneId) -> Result<Removal, CoreError> {
@@ -821,7 +960,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    credential_id,
                    failure_reason,
                    blueprint,
-                   egress_address
+                   egress_address,
+                   node_type,
+                   min_nodes,
+                   max_nodes,
+                   volume_gib,
+                   pending_shape,
+                   reshape_failure
             FROM data_planes
             WHERE region = $1
               AND mode = 'dedicated'
@@ -870,6 +1015,11 @@ impl DataPlaneFailures for PostgresDataPlaneRepository<'_> {
 
         Ok(affected > 0)
     }
+}
+
+fn shape_amount(value: i32) -> Result<u32, CoreError> {
+    u32::try_from(value)
+        .map_err(|_| CoreError::InternalError(format!("Invalid data plane shape value: {value}")))
 }
 
 fn used_amount(sum: i64) -> Result<u32, CoreError> {

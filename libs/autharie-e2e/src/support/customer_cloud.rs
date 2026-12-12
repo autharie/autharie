@@ -39,9 +39,10 @@ use autharie_domain::{
         inventory::{ClusterInventory, ProvisionedResource},
         ports::{DataPlaneRepository, HeraldBindingStore, HeraldIdentityProvisioner, Removal},
         provisioner::ProvisionTarget,
+        shape::ClusterShape,
         value_objects::{
-            DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus, DeploymentResources,
-            PlacementRequest, PlaneLoad, Region,
+            Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
+            DeploymentResources, PlacementRequest, PlaneLoad, Region,
         },
     },
     deployments::{
@@ -404,6 +405,10 @@ impl DataPlaneRepository for Platform {
         Ok(Removal::Removed)
     }
 
+    async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+        Ok(0)
+    }
+
     async fn save(&self, dataplane: &DataPlane) -> Result<(), CoreError> {
         let mut state = self.state();
         match state.planes.iter_mut().find(|row| row.id == dataplane.id) {
@@ -553,6 +558,23 @@ impl SealedSecretRepository for Platform {
 }
 
 impl ClusterQueue for Platform {
+    async fn claim_reshapes(&self, _: Duration, _: u32) -> Result<Vec<DataPlane>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn complete_reshape(
+        &self,
+        _: &DataPlaneId,
+        _: &ClusterShape,
+        _: &Capacity,
+    ) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
+    async fn fail_reshape(&self, _: &DataPlaneId, _: &str) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
     async fn claim(&self, _: Duration, limit: u32) -> Result<Vec<ClaimedCluster>, CoreError> {
         let mut state = self.state();
         let State {

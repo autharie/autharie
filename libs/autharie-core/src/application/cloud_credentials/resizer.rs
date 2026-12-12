@@ -10,7 +10,8 @@ use autharie_domain::{
         cluster_profile::ClusterProfile,
         herald_identity::HeraldBinding,
         provisioner::{ClusterProvisioner, ProvisionRequest, ProvisionedCluster},
-        value_objects::DataPlaneId,
+        shape::ClusterShape,
+        value_objects::{Capacity, DataPlaneId},
     },
 };
 use autharie_scaleway::{ScalewayConfig, ScalewayError, ScalewayProvisioner};
@@ -129,6 +130,16 @@ impl ClusterProvisioner for ClusterResizers {
             }
             Self::Scaleway(provisioner) => provisioner.resize(id, profile).await,
         }
+    }
+
+    async fn reshape(
+        &self,
+        _id: &DataPlaneId,
+        _shape: &ClusterShape,
+    ) -> Result<Capacity, CoreError> {
+        Err(CoreError::ProvisioningUnavailable {
+            reason: ONLY_RESIZES.to_string(),
+        })
     }
 }
 

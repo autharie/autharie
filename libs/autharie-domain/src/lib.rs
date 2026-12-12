@@ -353,6 +353,12 @@ pub enum CoreError {
     Provision(#[from] crate::dataplane::provisioner::ProvisionError),
 
     #[error(transparent)]
+    Shape(#[from] crate::dataplane::shape::ShapeError),
+
+    #[error(transparent)]
+    Reshape(#[from] crate::dataplane::shape::ReshapeError),
+
+    #[error(transparent)]
     ObjectStore(#[from] crate::backups::ObjectStoreError),
 
     #[error(transparent)]

@@ -162,6 +162,16 @@ spec:
             - name: AUTHARIE_PLATFORM_GATEWAY_TYPE
               value: {{ . | quote }}
             {{- end }}
+            - name: AUTHARIE_PLATFORM_NODE_TYPES
+              value: {{ join "," .Values.platformClusters.limits.nodeTypes | quote }}
+            - name: AUTHARIE_PLATFORM_LIMIT_MIN_NODES
+              value: {{ .Values.platformClusters.limits.minNodes | quote }}
+            - name: AUTHARIE_PLATFORM_LIMIT_MAX_NODES
+              value: {{ .Values.platformClusters.limits.maxNodes | quote }}
+            - name: AUTHARIE_PLATFORM_LIMIT_MAX_VOLUME_GIB
+              value: {{ .Values.platformClusters.limits.maxVolumeGib | quote }}
+            - name: AUTHARIE_PLATFORM_FLEET_MAX_NODES
+              value: {{ .Values.platformClusters.limits.fleetMaxNodes | quote }}
             - name: AUTHARIE_PLATFORM_LAUNCH_NODE_TYPE
               value: {{ .Values.platformClusters.launch.nodeType | quote }}
             - name: AUTHARIE_PLATFORM_LAUNCH_MIN_NODES

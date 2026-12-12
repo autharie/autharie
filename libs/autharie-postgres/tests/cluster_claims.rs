@@ -16,7 +16,8 @@ use autharie_domain::{
         entities::DataPlane,
         herald_identity::HeraldBinding,
         inventory::{ClusterInventory, ProvisionedResource, ResourceKind},
-        ports::DataPlaneRepository,
+        ports::{DataPlaneRepository, Removal},
+        shape::ClusterShape,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
             DeploymentResources, PlacementPolicy, PlacementRequest, Region,
@@ -272,6 +273,10 @@ fn a_deployment(
     }
 }
 
+fn a_shape() -> ClusterShape {
+    ClusterShape::new("DEV1-M", 2, 2, 40).expect("a shape")
+}
+
 async fn seed_exclusive_plane(pool: &PgPool, account: &Seeded) -> (DataPlaneId, DeploymentId) {
     with_tx(pool, db_error, async |tx: SharedTx<'_>| {
         let deployment_id = DeploymentId(Uuid::new_v4());
@@ -283,6 +288,7 @@ async fn seed_exclusive_plane(pool: &PgPool, account: &Seeded) -> (DataPlaneId, 
             Region::new(REGION),
             Capacity::new(1, 1, 1).expect("non-zero capacity"),
             ClusterBlueprint::Starter,
+            a_shape(),
         );
         PostgresDataPlaneRepository::new(&tx).save(&plane).await?;
         PostgresDeploymentRepository::new(&tx)
@@ -308,6 +314,7 @@ async fn seed_shared_plane(pool: &PgPool, blueprint: Option<ClusterBlueprint>) -
                 Region::new(REGION),
                 capacity,
                 blueprint,
+                a_shape(),
             ),
             None => DataPlane::new(DataPlaneAllocation::Shared, Region::new(REGION), capacity),
         };
@@ -651,6 +658,91 @@ async fn a_failed_built_shared_plane_with_unreleased_inventory_is_torn_down() {
     let listed: HashSet<_> = candidates(&pool).await.into_iter().collect();
 
     assert_eq!(listed, HashSet::from([failed_holding]));
+    wipe(&pool).await;
+}
+
+async fn disabled_launch_plane_holding_a_cluster(
+    pool: &PgPool,
+) -> (DataPlaneId, ProvisionedResource) {
+    let plane = seed_shared_plane(pool, Some(ClusterBlueprint::Launch)).await;
+    let resource = record(pool, plane, "launch-cluster").await;
+    make_active(pool, plane).await;
+    sqlx::query("UPDATE data_planes SET status = 'disabled' WHERE id = $1")
+        .bind(plane.0)
+        .execute(pool)
+        .await
+        .expect("the plane was disabled");
+    (plane, resource)
+}
+
+async fn remove(pool: &PgPool, plane: DataPlaneId) -> Removal {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDataPlaneRepository::new(&tx).remove(&plane).await
+    })
+    .await
+    .expect("the removal ran")
+}
+
+/// @spec-shape-16
+#[tokio::test]
+async fn a_disabled_launch_plane_hosting_nothing_is_torn_down_then_removed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let (plane, resource) = disabled_launch_plane_holding_a_cluster(&pool).await;
+
+    assert_eq!(remove(&pool, plane).await, Removal::InfrastructureRemains);
+    assert_eq!(candidates(&pool).await, vec![plane]);
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let claims = PostgresClusterClaims::new(&tx);
+        let disabled = claims.disable(&plane).await?;
+        PostgresClusterInventory::new(&tx)
+            .mark_released(&plane, &resource)
+            .await?;
+        Ok(disabled)
+    })
+    .await
+    .map(|disabled| assert!(!disabled))
+    .expect("the cluster was released");
+
+    assert!(candidates(&pool).await.is_empty());
+    assert_eq!(remove(&pool, plane).await, Removal::Removed);
+    wipe(&pool).await;
+}
+
+/// @spec-shape-17
+#[tokio::test]
+async fn a_disabled_launch_plane_still_hosting_a_deployment_is_left_alone() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _resource) = disabled_launch_plane_holding_a_cluster(&pool).await;
+    let deployment = DeploymentId(Uuid::new_v4());
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .insert(a_deployment(
+                deployment,
+                plane,
+                &account,
+                Distribution::Shared,
+            ))
+            .await
+    })
+    .await
+    .expect("the deployment was placed");
+
+    assert!(candidates(&pool).await.is_empty());
+    assert_eq!(remove(&pool, plane).await, Removal::InfrastructureRemains);
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .delete(deployment)
+            .await
+    })
+    .await
+    .expect("the deployment was deleted");
+
+    assert_eq!(candidates(&pool).await, vec![plane]);
     wipe(&pool).await;
 }
 
@@ -1110,5 +1202,199 @@ async fn an_exclusive_plane_does_not_make_a_region_served() {
     seed_shared_plane(&pool, None).await;
 
     assert!(served(pool.clone()).await);
+    wipe(&pool).await;
+}
+
+fn shape_of(node_type: &str, min_nodes: u32, max_nodes: u32) -> ClusterShape {
+    ClusterShape::new(node_type, min_nodes, max_nodes, 100).expect("a shape")
+}
+
+async fn seed_reshaping_plane(
+    pool: &PgPool,
+    status: DataPlaneStatus,
+    pending: Option<ClusterShape>,
+) -> DataPlaneId {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        let mut plane = DataPlane::to_build(
+            DataPlaneAllocation::Shared,
+            Region::new(REGION),
+            Capacity::new(8_000, 16_384, 100)?.with_max_deployments(50)?,
+            ClusterBlueprint::Launch,
+            shape_of("DEV1-M", 1, 2),
+        );
+        plane.status = status;
+        if let Some(pending) = pending {
+            plane
+                .request_reshape(pending)
+                .expect("an active or draining plane takes a reshape");
+        }
+        PostgresDataPlaneRepository::new(&tx).save(&plane).await?;
+        Ok(plane.id)
+    })
+    .await
+    .expect("the reshaping plane was seeded")
+}
+
+async fn claim_reshapes(pool: &PgPool, lease_seconds: f64) -> Vec<DataPlaneId> {
+    let claimed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .claim_reshapes(lease_seconds, 1000)
+            .await
+    })
+    .await
+    .expect("the claim ran");
+    mine(pool, claimed).await
+}
+
+async fn reshape_claim(pool: &PgPool, id: DataPlaneId) -> bool {
+    sqlx::query_scalar("SELECT reshape_claimed_until IS NOT NULL FROM data_planes WHERE id = $1")
+        .bind(id.0)
+        .fetch_one(pool)
+        .await
+        .expect("the claim column was read")
+}
+
+#[tokio::test]
+async fn only_an_active_or_draining_plane_with_a_pending_shape_and_no_live_lease_is_claimed_for_a_reshape()
+ {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let pending = Some(shape_of("DEV1-M", 1, 3));
+    let active = seed_reshaping_plane(&pool, DataPlaneStatus::Active, pending.clone()).await;
+    let draining = seed_reshaping_plane(&pool, DataPlaneStatus::Draining, pending.clone()).await;
+    seed_reshaping_plane(&pool, DataPlaneStatus::Provisioning, None).await;
+    seed_reshaping_plane(&pool, DataPlaneStatus::Active, None).await;
+    let disabled = seed_reshaping_plane(&pool, DataPlaneStatus::Active, pending.clone()).await;
+    sqlx::query("UPDATE data_planes SET status = 'disabled' WHERE id = $1")
+        .bind(disabled.0)
+        .execute(&pool)
+        .await
+        .expect("the plane was disabled");
+
+    let first: HashSet<_> = claim_reshapes(&pool, 3600.0).await.into_iter().collect();
+
+    assert_eq!(first, HashSet::from([active, draining]));
+    assert!(reshape_claim(&pool, active).await);
+    assert!(claim_reshapes(&pool, 3600.0).await.is_empty());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_stale_reshape_claim_is_taken_over() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let plane = seed_reshaping_plane(
+        &pool,
+        DataPlaneStatus::Active,
+        Some(shape_of("DEV1-L", 1, 3)),
+    )
+    .await;
+
+    assert_eq!(claim_reshapes(&pool, 0.0).await, vec![plane]);
+    assert_eq!(claim_reshapes(&pool, 3600.0).await, vec![plane]);
+    assert!(claim_reshapes(&pool, 3600.0).await.is_empty());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn completing_a_reshape_applies_the_shape_and_capacity_and_clears_the_rest() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let pending = shape_of("DEV1-L", 1, 3);
+    let plane = seed_reshaping_plane(&pool, DataPlaneStatus::Active, Some(pending.clone())).await;
+    sqlx::query("UPDATE data_planes SET reshape_failure = 'an earlier failure' WHERE id = $1")
+        .bind(plane.0)
+        .execute(&pool)
+        .await
+        .expect("a stale failure was set");
+    claim_reshapes(&pool, 3600.0).await;
+    let capacity = Capacity::new(12_000, 24_576, 100).expect("capacity");
+
+    let applied = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .complete_reshape(&plane, &pending, &capacity)
+            .await
+    })
+    .await
+    .expect("the completion ran");
+
+    assert!(applied);
+    let stored = read(&pool, plane).await;
+    assert_eq!(stored.shape, Some(pending));
+    assert_eq!(stored.pending_shape, None);
+    assert_eq!(stored.reshape_failure, None);
+    assert_eq!(stored.status, DataPlaneStatus::Active);
+    assert_eq!(stored.capacity.cpu_millis(), 12_000);
+    assert_eq!(stored.capacity.memory_mib(), 24_576);
+    assert_eq!(stored.capacity.storage_gib(), 100);
+    assert_eq!(stored.capacity.max_deployments(), Some(50));
+    assert!(!reshape_claim(&pool, plane).await);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_reshape_is_not_completed_for_a_shape_that_is_no_longer_pending() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let plane = seed_reshaping_plane(
+        &pool,
+        DataPlaneStatus::Active,
+        Some(shape_of("DEV1-L", 1, 3)),
+    )
+    .await;
+    let other = shape_of("DEV1-M", 1, 3);
+    let capacity = Capacity::new(12_000, 24_576, 100).expect("capacity");
+
+    let applied = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .complete_reshape(&plane, &other, &capacity)
+            .await
+    })
+    .await
+    .expect("the completion ran");
+
+    assert!(!applied);
+    let stored = read(&pool, plane).await;
+    assert_eq!(stored.shape, Some(shape_of("DEV1-M", 1, 2)));
+    assert_eq!(stored.pending_shape, Some(shape_of("DEV1-L", 1, 3)));
+    assert_eq!(stored.capacity.cpu_millis(), 8_000);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_failed_reshape_clears_the_pending_shape_and_keeps_the_plane_as_it_was() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let plane = seed_reshaping_plane(
+        &pool,
+        DataPlaneStatus::Draining,
+        Some(shape_of("DEV1-L", 1, 3)),
+    )
+    .await;
+    claim_reshapes(&pool, 3600.0).await;
+
+    let recorded = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let claims = PostgresClusterClaims::new(&tx);
+        let first = claims
+            .fail_reshape(&plane, "the node pool never became ready")
+            .await?;
+        let second = claims.fail_reshape(&plane, "again").await?;
+        Ok((first, second))
+    })
+    .await
+    .expect("the failure ran");
+
+    assert_eq!(recorded, (true, false));
+    let stored = read(&pool, plane).await;
+    assert_eq!(stored.pending_shape, None);
+    assert_eq!(
+        stored.reshape_failure.as_deref(),
+        Some("the node pool never became ready")
+    );
+    assert_eq!(stored.status, DataPlaneStatus::Draining);
+    assert_eq!(stored.shape, Some(shape_of("DEV1-M", 1, 2)));
+    assert_eq!(stored.capacity.cpu_millis(), 8_000);
+    assert!(!reshape_claim(&pool, plane).await);
+    assert!(claim_reshapes(&pool, 3600.0).await.is_empty());
     wipe(&pool).await;
 }

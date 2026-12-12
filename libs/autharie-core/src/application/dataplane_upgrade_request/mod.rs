@@ -592,6 +592,10 @@ mod tests {
             Ok(())
         }
 
+        async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+            Ok(0)
+        }
+
         async fn remove(
             &self,
             _: &DataPlaneId,

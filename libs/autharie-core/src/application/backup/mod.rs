@@ -466,6 +466,7 @@ impl BackupService for AutharieService {
             quota_repository,
             offer_override_repository,
         )
+        .with_platform_builds(self.platform_builds())
         // Placed, not created: whether this caller may restore was settled
         // above, against the right an operator holds or the one a member holds
         // on their own organisation. Going through `create_deployment` would

@@ -865,6 +865,9 @@ mod tests {
         DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,

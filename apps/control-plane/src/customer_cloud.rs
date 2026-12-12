@@ -4,7 +4,7 @@ use autharie_api::{args::Args, state::AppState};
 use autharie_core::{
     FerrisKeyHeraldIdentities, HelmBootstrapper, PooledCredentialStore, PooledDataPlanes,
     PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
-    clusters::{ClusterWorker, ProvisionReport, TeardownReport, WorkerSettings},
+    clusters::{ClusterWorker, ProvisionReport, ReshapeReport, TeardownReport, WorkerSettings},
     dataplane::{
         cloud_provider::Provider,
         credential::{CloudCredentialId, CloudCredentialStore, CredentialError, SecretString},
@@ -32,6 +32,7 @@ pub async fn run_customer_cluster_worker(args: Arc<Args>, state: AppState) {
 
     tokio::join!(
         provision_loop(&worker, every),
+        reshape_loop(&worker, every),
         teardown_loop(&worker, every)
     );
 }
@@ -52,6 +53,20 @@ async fn provision_loop(worker: &Worker, every: Duration) {
             Ok(report) if report == ProvisionReport::default() => {}
             Ok(report) => info!(?report, "provisioning customer clusters finished a pass"),
             Err(err) => error!(%err, "failed to provision customer clusters"),
+        }
+    }
+}
+
+async fn reshape_loop(worker: &Worker, every: Duration) {
+    let mut ticker = ticker(every);
+
+    loop {
+        ticker.tick().await;
+
+        match worker.reshape_pending().await {
+            Ok(report) if report == ReshapeReport::default() => {}
+            Ok(report) => info!(?report, "reshaping platform clusters finished a pass"),
+            Err(err) => error!(%err, "failed to reshape platform clusters"),
         }
     }
 }

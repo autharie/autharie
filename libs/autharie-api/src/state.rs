@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use autharie_core::{
-    AutharieConfig, AutharieService, CloudProviders, PooledCredentialStore,
+    AutharieConfig, AutharieService, CloudProviders, PlatformCatalog, PooledCredentialStore,
     cloud_credentials::ClusterResizers, create_service, dataplane::value_objects::PlatformBuilds,
 };
 use autharie_s3::S3ObjectStore;
@@ -114,11 +114,32 @@ pub fn customer_cluster_resizers(
     }
 }
 
-fn platform_builds(args: &Args) -> PlatformBuilds {
-    if args.platform_clusters_active() {
-        PlatformBuilds::Available
+fn platform_builds(args: &Args) -> Result<PlatformBuilds, ApiError> {
+    let shapes =
+        args.platform_clusters
+            .shapes()
+            .map_err(|error| ApiError::InternalServerError {
+                reason: error.to_string(),
+            })?;
+
+    Ok(if args.platform_clusters_active() {
+        PlatformBuilds::Available(shapes)
     } else {
         PlatformBuilds::Unavailable
+    })
+}
+
+fn platform_catalog(args: &Args) -> PlatformCatalog {
+    if !args.platform_clusters_active() {
+        return PlatformCatalog::Unconfigured;
+    }
+
+    match PlatformCatalog::scaleway(args.scaleway_config()) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            error!(%error, "the Scaleway client could not be built: platform node types cannot be listed");
+            PlatformCatalog::Unconfigured
+        }
     }
 }
 
@@ -145,6 +166,7 @@ fn platform_labels(args: &Args) -> Vec<String> {
 }
 
 pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
+    let builds = platform_builds(&args)?;
     let config: AutharieConfig = AutharieConfig::from(args.as_ref().clone());
     let keys = args
         .key_manager
@@ -174,7 +196,8 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
     let service = service
         .with_cloud_providers(cloud)
         .with_cluster_resizers(resizers)
-        .with_platform_builds(platform_builds(&args))
+        .with_platform_builds(builds)
+        .with_platform_catalog(platform_catalog(&args))
         .with_announcement_images(announcement_images(&args));
 
     // Best-effort, like every other optional integration here: a cluster
@@ -359,8 +382,25 @@ mod tests {
     #[test]
     fn platform_builds_follow_the_platform_account_being_configured() {
         assert_eq!(
-            platform_builds(&Args::default()),
+            platform_builds(&Args::default()).expect("defaults within the limits"),
             PlatformBuilds::Unavailable
+        );
+    }
+
+    /// @spec-shape-18
+    #[tokio::test]
+    async fn defaults_outside_the_limits_stop_the_control_plane_before_it_connects() {
+        let mut args = Args::default();
+        args.platform_clusters.launch_max_nodes = 10;
+
+        let Err(refused) = state(Arc::new(args)).await else {
+            panic!("the control plane started with a default above the limits");
+        };
+
+        assert!(
+            matches!(&refused, ApiError::InternalServerError { reason }
+                if reason.contains("launch") && reason.contains("max_nodes 10")),
+            "{refused}"
         );
     }
 

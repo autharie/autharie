@@ -13,8 +13,10 @@ use autharie_domain::{
             ClusterProvisioner, ProvisionError, ProvisionRequest, ProvisionTarget,
             ProvisionedCluster,
         },
+        shape::ClusterShape,
         value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, Region},
     },
+    generate_uuid_v7,
     organisation::OrganisationId,
 };
 use serde_json::json;
@@ -22,7 +24,7 @@ use tokio::time::sleep;
 use tracing::{info, warn};
 
 use crate::{
-    config::{ClusterShape, PlatformClusters, ScalewayConfig},
+    config::{PlatformClusters, ScalewayConfig},
     error::{ApiError, ScalewayError},
     http::{Http, Session},
     layout::Layout,
@@ -35,6 +37,7 @@ use crate::{
 const MIB: u64 = 1024 * 1024;
 const STATUS_READY: &str = "ready";
 const STATUS_DELETED: &str = "deleted";
+const STATUS_DELETING: &str = "deleting";
 const STATUS_FAILED: &str = "failed";
 const STATUS_GATEWAY_RUNNING: &str = "running";
 const CLUSTER_TYPE_SHORTAGE: &str = "shortage";
@@ -382,7 +385,7 @@ where
             size: spec.shape.min_nodes,
             bounds: spec
                 .shape
-                .autoscaling
+                .autoscaling()
                 .then_some((spec.shape.min_nodes, spec.shape.max_nodes)),
             private_nodes: true,
         };
@@ -625,6 +628,132 @@ where
         )))
     }
 
+    async fn patch_platform_pool(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        cluster_id: &str,
+        pool: &Pool,
+        shape: &ClusterShape,
+    ) -> Result<(), CoreError> {
+        let mut body = json!({
+            "autoscaling": shape.autoscaling(),
+            "size": pool.size.max(shape.min_nodes).min(shape.max_nodes),
+        });
+        if shape.autoscaling() {
+            body["min_size"] = json!(shape.min_nodes);
+            body["max_size"] = json!(shape.max_nodes);
+        }
+        let _: Pool = session
+            .patch(&layout.pool(&pool.id), &body)
+            .await
+            .map_err(|error| failure("resize the node pool", error))?;
+        self.wait_ready(session, layout, cluster_id, &pool.id).await
+    }
+
+    async fn replace_platform_pool(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        id: &DataPlaneId,
+        cluster_id: &str,
+        old: &ProvisionedResource,
+        shape: &ClusterShape,
+    ) -> Result<(), CoreError> {
+        let token = generate_uuid_v7().simple().to_string();
+        let tags = Build::new(id, &Region::new(&layout.region), None).tags;
+        let mut body = json!({
+            "name": format!("{POOL_NAME}-{}", &token[token.len() - 8..]),
+            "node_type": shape.node_type,
+            "size": shape.min_nodes,
+            "autoscaling": shape.autoscaling(),
+            "autohealing": true,
+            "zone": layout.zone,
+            "tags": tags,
+            "public_ip_disabled": true,
+        });
+        if shape.autoscaling() {
+            body["min_size"] = json!(shape.min_nodes);
+            body["max_size"] = json!(shape.max_nodes);
+        }
+        let created: Pool = session
+            .post(&layout.pools(cluster_id), &body)
+            .await
+            .map_err(|error| failure("create the node pool", error))?;
+        let new = ProvisionedResource {
+            kind: ResourceKind::NodePool,
+            provider_id: created.id.clone(),
+        };
+        self.record_created(session, layout, id, new.clone())
+            .await?;
+        info!(data_plane_id = %id, "replacement node pool created");
+
+        if let Err(error) = self
+            .wait_ready(session, layout, cluster_id, &created.id)
+            .await
+        {
+            warn!(data_plane_id = %id, %error, "the replacement node pool is not ready, removing it");
+            if let Err(cleanup) = self.teardown(session, layout, id, vec![new]).await {
+                warn!(data_plane_id = %id, error = %cleanup, "the replacement node pool could not be removed");
+            }
+            return Err(error);
+        }
+
+        match self.teardown(session, layout, id, vec![old.clone()]).await {
+            Ok(()) => info!(data_plane_id = %id, "old node pool released"),
+            Err(error) => warn!(
+                data_plane_id = %id,
+                %error,
+                "the old node pool could not be released, the next reshape or the teardown releases it"
+            ),
+        }
+        Ok(())
+    }
+
+    async fn live_pool(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        id: &DataPlaneId,
+        resources: &[ProvisionedResource],
+        shape: &ClusterShape,
+    ) -> Result<(ProvisionedResource, Pool), CoreError> {
+        let mut live = Vec::new();
+        for resource in resources
+            .iter()
+            .filter(|resource| resource.kind == ResourceKind::NodePool)
+        {
+            match session
+                .get::<Pool>(&layout.pool(&resource.provider_id), &[])
+                .await
+            {
+                Ok(pool) if pool.status == STATUS_DELETING || pool.status == STATUS_DELETED => {}
+                Ok(pool) => live.push((resource.clone(), pool)),
+                Err(error) if error.is_not_found() => {
+                    self.inventory.mark_released(id, resource).await?;
+                }
+                Err(error) => return Err(failure("read the node pool", error)),
+            }
+        }
+        let keep = live
+            .iter()
+            .position(|(_, pool)| pool.node_type == shape.node_type)
+            .unwrap_or(0);
+        if keep >= live.len() {
+            return Err(CoreError::InternalError(format!(
+                "data plane {id} has no live node pool to reshape"
+            )));
+        }
+        let kept = live.swap_remove(keep);
+        let leftovers: Vec<ProvisionedResource> =
+            live.into_iter().map(|(resource, _)| resource).collect();
+        if !leftovers.is_empty() {
+            warn!(data_plane_id = %id, count = leftovers.len(), "releasing node pools left by an earlier reshape");
+            self.teardown(session, layout, id, leftovers).await?;
+        }
+        Ok(kept)
+    }
+
     async fn teardown(
         &self,
         session: &Session<'_>,
@@ -774,17 +903,17 @@ where
                 self.finish(&session, &layout, &data_plane_id, capacity, outcome)
                     .await
             }
-            ProvisionTarget::Platform { blueprint } => {
+            ProvisionTarget::Platform { shape, .. } => {
                 let platform = self.platform()?;
                 let session = Session::platform(&self.http, &platform.account)?;
-                let shape = platform.shape(blueprint);
+                let shape = &shape;
                 let capacity = self
                     .capacity(
                         &session,
                         &layout,
                         &shape.node_type,
                         shape.max_nodes,
-                        shape.storage_gib.max(minimum.storage_gib),
+                        shape.volume_gib.max(minimum.storage_gib),
                     )
                     .await?;
                 let control_plane = self.mutualized_control_plane(&session, &layout).await?;
@@ -901,6 +1030,49 @@ where
                 .map_err(|error| failure("change the control plane", error))?;
         }
         Ok(())
+    }
+
+    async fn reshape(&self, id: &DataPlaneId, shape: &ClusterShape) -> Result<Capacity, CoreError> {
+        let (account, region) = self.locate(id).await?;
+        if !matches!(account, Account::Platform) {
+            return Err(CoreError::InternalError(format!(
+                "data plane {id} was not built in the platform account: only a platform cluster is reshaped"
+            )));
+        }
+
+        let resources = self.inventory.unreleased(id).await?;
+        let Some(cluster) = resources
+            .iter()
+            .find(|resource| resource.kind == ResourceKind::Cluster)
+        else {
+            return Err(CoreError::InternalError(format!(
+                "data plane {id} has no recorded cluster to reshape"
+            )));
+        };
+
+        let session = Session::platform(&self.http, &self.platform()?.account)?;
+        let layout = Layout::new(&self.config, region.as_str());
+        let capacity = self
+            .capacity(
+                &session,
+                &layout,
+                &shape.node_type,
+                shape.max_nodes,
+                shape.volume_gib,
+            )
+            .await?;
+
+        let (old, pool) = self
+            .live_pool(&session, &layout, id, &resources, shape)
+            .await?;
+        if pool.node_type == shape.node_type {
+            self.patch_platform_pool(&session, &layout, &cluster.provider_id, &pool, shape)
+                .await?;
+        } else {
+            self.replace_platform_pool(&session, &layout, id, &cluster.provider_id, &old, shape)
+                .await?;
+        }
+        Ok(capacity)
     }
 }
 

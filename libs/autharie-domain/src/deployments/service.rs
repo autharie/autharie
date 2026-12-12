@@ -8,7 +8,8 @@ use crate::{
         ports::DataPlaneRepository,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
-            DeploymentResources, PlacementPolicy, PlacementRequest, PlacementWindows, Region,
+            DeploymentResources, PlacementPolicy, PlacementRequest, PlacementWindows,
+            PlatformBuilds, Region,
         },
     },
     deployments::{
@@ -134,6 +135,7 @@ where
     policy: P,
     quotas: Q,
     offer_overrides: F,
+    platform_builds: PlatformBuilds,
 }
 
 impl<D, U, DP, O, P, Q, F> DeploymentServiceImpl<D, U, DP, O, P, Q, F>
@@ -166,7 +168,13 @@ where
             policy,
             quotas,
             offer_overrides,
+            platform_builds: PlatformBuilds::Unavailable,
         }
+    }
+
+    pub fn with_platform_builds(mut self, platform_builds: PlatformBuilds) -> Self {
+        self.platform_builds = platform_builds;
+        self
     }
 
     /// Placement for `DataPlaneMode::Shared`, unchanged from before this data
@@ -425,6 +433,17 @@ where
         resources: DeploymentResources,
         blueprint: ClusterBlueprint,
     ) -> Result<DataPlane, CoreError> {
+        let PlatformBuilds::Available(shapes) = &self.platform_builds else {
+            return Err(CoreError::ProvisioningUnavailable {
+                reason: "platform clusters are not configured on this installation".to_string(),
+            });
+        };
+        let shape = shapes.default_for(blueprint).clone();
+        shapes.limits.admit_in_fleet(
+            self.dataplane_repository.nodes_in_use().await?,
+            shape.max_nodes,
+        )?;
+
         let dataplane = DataPlane::to_build(
             DataPlaneAllocation::Exclusive {
                 organisation_id,
@@ -433,6 +452,7 @@ where
             region.clone(),
             Self::minimum_capacity(resources)?,
             blueprint,
+            shape,
         );
 
         self.dataplane_repository.save(&dataplane).await?;
@@ -1079,6 +1099,9 @@ mod tests {
         DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
@@ -1104,6 +1127,9 @@ mod tests {
         DataPlane {
             blueprint: None,
             egress_address: None,
+            shape: None,
+            pending_shape: None,
+            reshape_failure: None,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Dedicated { organisation_id },
@@ -2084,6 +2110,30 @@ mod tests {
             InMemoryQuotas::default(),
             InMemoryOffers::default(),
         )
+        .with_platform_builds(PlatformBuilds::Available(starter_shapes()))
+    }
+
+    fn starter_shapes() -> crate::dataplane::shape::PlatformShapes {
+        use crate::dataplane::shape::{ClusterShape, PlatformShapes, ShapeLimits};
+
+        PlatformShapes::new(
+            ShapeLimits {
+                node_types: vec!["DEV1-M".to_string()],
+                min_nodes: 1,
+                max_nodes: 3,
+                max_volume_gib: 100,
+                fleet_max_nodes: 6,
+            },
+            ClusterShape::new("DEV1-M", 1, 3, 100).expect("a shape"),
+            ClusterShape::new("DEV1-M", 2, 2, 40).expect("a shape"),
+        )
+        .expect("defaults within the limits")
+    }
+
+    fn with_nodes_in_use(planes: &mut MockDataPlaneRepository, in_use: u32) {
+        planes
+            .expect_nodes_in_use()
+            .returning(move || Box::pin(async move { Ok(in_use) }));
     }
 
     /// @spec-offers-17
@@ -2100,6 +2150,7 @@ mod tests {
 
         let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        with_nodes_in_use(&mut mock_dataplane_repo, 0);
         mock_dataplane_repo.expect_find_available().times(0);
         mock_dataplane_repo
             .expect_find_dedicated_for_organisation()
@@ -2134,8 +2185,65 @@ mod tests {
             Some(crate::dataplane::blueprint::ClusterBlueprint::Starter)
         );
         assert_eq!(plane.status, DataPlaneStatus::Provisioning);
+        assert_eq!(plane.shape, Some(starter_shapes().starter));
         assert_eq!(deployment.dataplane_id, plane.id);
         assert_eq!(deployment.status, DeploymentStatus::Pending);
+    }
+
+    /// @spec-shape-5
+    #[tokio::test]
+    async fn a_starter_deployment_past_the_fleet_cap_is_refused_and_writes_nothing() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().never();
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        with_nodes_in_use(&mut mock_dataplane_repo, 5);
+        mock_dataplane_repo.expect_save().never();
+
+        let refused = starter_service(mock_repo, mock_dataplane_repo)
+            .create_deployment(caller(), starter_command())
+            .await
+            .expect_err("the fleet is full");
+
+        assert!(
+            matches!(
+                refused,
+                CoreError::Shape(crate::dataplane::shape::ShapeError::FleetCapReached {
+                    cap: 6,
+                    in_use: 5,
+                    adding: 2
+                })
+            ),
+            "{refused}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_starter_deployment_without_platform_clusters_is_refused_and_writes_nothing() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().never();
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo.expect_save().never();
+
+        let service = DeploymentServiceImpl::new(
+            mock_repo,
+            StubUserRepository,
+            mock_dataplane_repo,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        );
+
+        let refused = service
+            .create_deployment(caller(), starter_command())
+            .await
+            .expect_err("nothing to build in");
+
+        assert!(
+            matches!(refused, CoreError::ProvisioningUnavailable { .. }),
+            "{refused}"
+        );
     }
 
     #[tokio::test]
@@ -2150,6 +2258,7 @@ mod tests {
         });
 
         let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        with_nodes_in_use(&mut mock_dataplane_repo, 0);
         let mut saves = mockall::Sequence::new();
         mock_dataplane_repo
             .expect_save()

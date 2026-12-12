@@ -1,7 +1,9 @@
 use autharie_auth::Identity;
+use autharie_core::CoreError;
 use autharie_core::dataplane::{
     blueprint::ClusterBlueprint,
     ports::DataPlaneService,
+    shape::ClusterShape,
     value_objects::{BuildDataplaneCommand, Region},
 };
 use axum::{Extension, Json, extract::State};
@@ -25,6 +27,7 @@ pub struct BuildDataPlaneRequest {
     pub region: String,
     /// How many deployments the built plane accepts, whatever room it has.
     pub max_deployments: u32,
+    pub shape: Option<ClusterShape>,
 }
 
 #[utoipa::path(
@@ -40,10 +43,10 @@ pub struct BuildDataPlaneRequest {
     request_body = BuildDataPlaneRequest,
     responses(
         (status = 202, description = "The data plane to be built", body = GetDataPlaneResponse),
-        (status = 400, description = "The blueprint or the capacity is not valid", body = ApiError),
+        (status = 400, description = "The blueprint, the capacity or the shape is not valid", body = ApiError),
         (status = 401, description = "Unauthorized", body = ApiError),
         (status = 403, description = "The caller does not hold operate_fleet", body = ApiError),
-        (status = 409, description = "Platform clusters are not configured on this installation", body = ApiError),
+        (status = 409, description = "Platform clusters are not configured on this installation, or the fleet cap would be passed", body = ApiError),
         (status = 422, description = "The blueprint cannot be built as a shared data plane", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)
     ),
@@ -56,6 +59,18 @@ pub async fn build_dataplane_handler(
     Json(request): Json<BuildDataPlaneRequest>,
 ) -> Result<Response<GetDataPlaneResponse>, ApiError> {
     let blueprint = request.blueprint.parse::<ClusterBlueprint>()?;
+    let shape = request
+        .shape
+        .map(|shape| {
+            ClusterShape::new(
+                shape.node_type,
+                shape.min_nodes,
+                shape.max_nodes,
+                shape.volume_gib,
+            )
+        })
+        .transpose()
+        .map_err(CoreError::from)?;
 
     let dataplane = state
         .service
@@ -65,6 +80,7 @@ pub async fn build_dataplane_handler(
                 blueprint,
                 region: Region::new(request.region),
                 max_deployments: request.max_deployments,
+                shape,
             },
         )
         .await?;

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address\n            FROM data_planes\n            WHERE region = $1\n              AND mode = 'shared'\n              AND status = 'active'\n            ",
+  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address,\n                   node_type,\n                   min_nodes,\n                   max_nodes,\n                   volume_gib,\n                   pending_shape,\n                   reshape_failure\n            FROM data_planes\n            WHERE region = $1\n              AND mode = 'dedicated'\n              AND organisation_id = $2\n            ",
   "describe": {
     "columns": [
       {
@@ -102,11 +102,42 @@
         "ordinal": 19,
         "name": "egress_address",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 20,
+        "name": "node_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 21,
+        "name": "min_nodes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 22,
+        "name": "max_nodes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 23,
+        "name": "volume_gib",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 24,
+        "name": "pending_shape",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 25,
+        "name": "reshape_failure",
+        "type_info": "Text"
       }
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -129,8 +160,14 @@
       true,
       true,
       true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "1f0f6325226a9289a18daf553774f64d211bed8abcb20fb477fbebdadf772125"
+  "hash": "ebe09d6932ff495a1701323d60c58d2c8915f67051d2d653e028a6c054349794"
 }

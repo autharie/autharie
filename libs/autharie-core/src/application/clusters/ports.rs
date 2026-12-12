@@ -5,7 +5,8 @@ use autharie_domain::{
     dataplane::{
         entities::DataPlane,
         provisioner::ProvisionTarget,
-        value_objects::{DataPlaneId, DeploymentResources},
+        shape::ClusterShape,
+        value_objects::{Capacity, DataPlaneId, DeploymentResources},
     },
 };
 
@@ -54,5 +55,24 @@ pub trait ClusterQueue: Send + Sync {
     fn confirm_deleted(
         &self,
         id: &DataPlaneId,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn claim_reshapes(
+        &self,
+        lease: Duration,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<DataPlane>, CoreError>> + Send;
+
+    fn complete_reshape(
+        &self,
+        id: &DataPlaneId,
+        shape: &ClusterShape,
+        capacity: &Capacity,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn fail_reshape(
+        &self,
+        id: &DataPlaneId,
+        reason: &str,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 }
