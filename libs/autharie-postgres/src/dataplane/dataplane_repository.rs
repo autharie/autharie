@@ -387,6 +387,12 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                       AND dp.status = 'active'
                       AND dp.last_seen_at >= $5
                       AND (dp.mode = 'shared' OR dp.organisation_id = $8)
+                      AND (dp.mode <> 'shared'
+                           OR NOT EXISTS (SELECT 1 FROM data_plane_organisations a
+                                          WHERE a.data_plane_id = dp.id)
+                           OR EXISTS (SELECT 1 FROM data_plane_organisations a
+                                      WHERE a.data_plane_id = dp.id
+                                        AND a.organisation_id = $8))
                       AND (cardinality($9::uuid[]) = 0 OR dp.id = ANY($9))
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,
@@ -451,6 +457,12 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                       AND dp.status = 'active'
                       AND dp.last_seen_at >= $4
                       AND (dp.mode = 'shared' OR dp.organisation_id = $7)
+                      AND (dp.mode <> 'shared'
+                           OR NOT EXISTS (SELECT 1 FROM data_plane_organisations a
+                                          WHERE a.data_plane_id = dp.id)
+                           OR EXISTS (SELECT 1 FROM data_plane_organisations a
+                                      WHERE a.data_plane_id = dp.id
+                                        AND a.organisation_id = $7))
                       AND (cardinality($8::uuid[]) = 0 OR dp.id = ANY($8))
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,

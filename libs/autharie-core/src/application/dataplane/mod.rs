@@ -1,4 +1,5 @@
 use autharie_auth::Identity;
+use autharie_domain::organisation::OrganisationId;
 use autharie_domain::{
     CoreError,
     action::{
@@ -7,6 +8,7 @@ use autharie_domain::{
     },
     dataplane::value_objects::Region,
     dataplane::{
+        access::{DataPlaneAccess, DataPlaneAccessService, DataPlaneAccessServiceImpl},
         entities::DataPlane,
         herald_identity::RegisteredDataPlane,
         ports::DataPlaneService,
@@ -29,7 +31,8 @@ use autharie_domain::{
 };
 use autharie_macros::transactional;
 use autharie_postgres::{
-    catalog::PostgresReleaseRepository, deployments::PostgresDeploymentRepository,
+    audit::PostgresFleetAuditRepository, catalog::PostgresReleaseRepository,
+    dataplane::PostgresDataPlaneRepository, deployments::PostgresDeploymentRepository,
     organisation::PostgresOrganisationRepository,
 };
 
@@ -77,6 +80,43 @@ impl ReshapeService for AutharieService {
     }
 }
 
+impl DataPlaneAccessService for AutharieService {
+    #[transactional(data_plane, data_plane_access, organisation, fleet_audit)]
+    async fn get_access(
+        &self,
+        identity: Identity,
+        dataplane_id: DataPlaneId,
+    ) -> Result<DataPlaneAccess, CoreError> {
+        DataPlaneAccessServiceImpl::new(
+            data_plane_repository,
+            data_plane_access_repository,
+            organisation_repository,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .get_access(identity, dataplane_id)
+        .await
+    }
+
+    #[transactional(data_plane, data_plane_access, organisation, fleet_audit)]
+    async fn set_allowed_organisations(
+        &self,
+        identity: Identity,
+        dataplane_id: DataPlaneId,
+        organisation_ids: Vec<OrganisationId>,
+    ) -> Result<DataPlaneAccess, CoreError> {
+        DataPlaneAccessServiceImpl::new(
+            data_plane_repository,
+            data_plane_access_repository,
+            organisation_repository,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .set_allowed_organisations(identity, dataplane_id, organisation_ids)
+        .await
+    }
+}
+
 impl DataPlaneService for AutharieService {
     #[transactional(data_plane, deployment, fleet_audit)]
     async fn create_dataplane(
@@ -96,13 +136,29 @@ impl DataPlaneService for AutharieService {
         .await
     }
 
-    #[transactional(data_plane, deployment, fleet_audit)]
+    #[transactional(data_plane, data_plane_access, deployment, organisation, fleet_audit)]
     async fn build_dataplane(
         &self,
         identity: Identity,
-        command: BuildDataplaneCommand,
+        mut command: BuildDataplaneCommand,
     ) -> Result<DataPlane, CoreError> {
-        DataPlaneServiceImpl::new(
+        let access = DataPlaneAccessServiceImpl::new(
+            PostgresDataPlaneRepository::new(&tx),
+            data_plane_access_repository,
+            organisation_repository,
+            PlatformRightsPolicy::new(),
+            PostgresFleetAuditRepository::new(&tx),
+        );
+        let allowed = match command.organisation_ids.take() {
+            Some(ids) => Some(
+                access
+                    .prepare_build(identity.clone(), command.blueprint, ids)
+                    .await?,
+            ),
+            None => None,
+        };
+
+        let plane = DataPlaneServiceImpl::new(
             data_plane_repository,
             deployment_repository,
             self.heartbeat_window(),
@@ -112,7 +168,13 @@ impl DataPlaneService for AutharieService {
         )
         .with_platform_builds(self.platform_builds())
         .build_dataplane(identity, command)
-        .await
+        .await?;
+
+        if let Some(allowed) = allowed {
+            access.attach_to_new_plane(&plane.id, &allowed).await?;
+        }
+
+        Ok(plane)
     }
 
     /// Minting a client is a call to the identity provider, made inside this

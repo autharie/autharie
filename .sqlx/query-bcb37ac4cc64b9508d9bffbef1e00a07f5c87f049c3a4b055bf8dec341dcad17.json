@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO data_plane_organisations (data_plane_id, organisation_id)\n            SELECT $1, UNNEST($2::uuid[])\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bcb37ac4cc64b9508d9bffbef1e00a07f5c87f049c3a4b055bf8dec341dcad17"
+}

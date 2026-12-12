@@ -2,6 +2,7 @@ use crate::{
     CoreError,
     backups::ArchivePrefix,
     dataplane::{
+        access::{DataPlaneAccessRepository, NoAccessLimits},
         blueprint::ClusterBlueprint,
         credential::CloudCredentialId,
         entities::DataPlane,
@@ -117,7 +118,7 @@ fn draft(
 }
 
 #[derive(Debug)]
-pub struct DeploymentServiceImpl<D, U, DP, O, P, Q, F>
+pub struct DeploymentServiceImpl<D, U, DP, O, P, Q, F, A = NoAccessLimits>
 where
     D: DeploymentRepository,
     U: UserRepository,
@@ -126,6 +127,7 @@ where
     P: DeploymentPolicy,
     Q: QuotaRepository,
     F: OfferOverrideRepository,
+    A: DataPlaneAccessRepository,
 {
     organisation_repository: O,
     deployment_repository: D,
@@ -136,9 +138,10 @@ where
     quotas: Q,
     offer_overrides: F,
     platform_builds: PlatformBuilds,
+    access: A,
 }
 
-impl<D, U, DP, O, P, Q, F> DeploymentServiceImpl<D, U, DP, O, P, Q, F>
+impl<D, U, DP, O, P, Q, F> DeploymentServiceImpl<D, U, DP, O, P, Q, F, NoAccessLimits>
 where
     D: DeploymentRepository,
     U: UserRepository,
@@ -169,9 +172,40 @@ where
             quotas,
             offer_overrides,
             platform_builds: PlatformBuilds::Unavailable,
+            access: NoAccessLimits,
         }
     }
 
+    pub fn with_access<A: DataPlaneAccessRepository>(
+        self,
+        access: A,
+    ) -> DeploymentServiceImpl<D, U, DP, O, P, Q, F, A> {
+        DeploymentServiceImpl {
+            deployment_repository: self.deployment_repository,
+            user_repository: self.user_repository,
+            dataplane_repository: self.dataplane_repository,
+            organisation_repository: self.organisation_repository,
+            windows: self.windows,
+            policy: self.policy,
+            quotas: self.quotas,
+            offer_overrides: self.offer_overrides,
+            platform_builds: self.platform_builds,
+            access,
+        }
+    }
+}
+
+impl<D, U, DP, O, P, Q, F, A> DeploymentServiceImpl<D, U, DP, O, P, Q, F, A>
+where
+    D: DeploymentRepository,
+    U: UserRepository,
+    DP: DataPlaneRepository,
+    O: OrganisationRepository,
+    P: DeploymentPolicy,
+    Q: QuotaRepository,
+    F: OfferOverrideRepository,
+    A: DataPlaneAccessRepository,
+{
     pub fn with_platform_builds(mut self, platform_builds: PlatformBuilds) -> Self {
         self.platform_builds = platform_builds;
         self
@@ -214,6 +248,18 @@ where
         match dataplane {
             Some(dataplane) => Ok(dataplane),
             None if !candidates.is_empty() => {
+                if !self
+                    .access
+                    .admits_any(&organisation_id, candidates, None)
+                    .await?
+                {
+                    error!(
+                        planes = candidates.len(),
+                        "no data plane of the offer accepts this organisation"
+                    );
+                    return Err(CoreError::NoDataPlaneOpenToOrganisation);
+                }
+
                 error!(
                     planes = candidates.len(),
                     "none of the data planes of the offer has room"
@@ -232,6 +278,15 @@ where
                     return Err(CoreError::UnknownRegion {
                         region: region_name,
                     });
+                }
+
+                if !self
+                    .access
+                    .admits_any(&organisation_id, &[], Some(region))
+                    .await?
+                {
+                    error!(region = %region_name, "no data plane of the region accepts this organisation");
+                    return Err(CoreError::NoDataPlaneOpenToOrganisation);
                 }
 
                 if self
@@ -635,8 +690,9 @@ where
     }
 }
 
-impl<D, U, DP, O, P, Q, F> DeploymentService for DeploymentServiceImpl<D, U, DP, O, P, Q, F>
+impl<D, U, DP, O, P, Q, F, A> DeploymentService for DeploymentServiceImpl<D, U, DP, O, P, Q, F, A>
 where
+    A: DataPlaneAccessRepository,
     D: DeploymentRepository,
     U: UserRepository,
     DP: DataPlaneRepository,
@@ -1774,6 +1830,129 @@ mod tests {
             }
             other => panic!("expected NoDataPlaneAvailable, got {other:?}"),
         }
+    }
+
+    fn refusing_on_access(
+        admitted: bool,
+    ) -> crate::dataplane::access::MockDataPlaneAccessRepository {
+        let mut access = crate::dataplane::access::MockDataPlaneAccessRepository::new();
+        access
+            .expect_admits_any()
+            .times(1)
+            .returning(move |_, _, _| Box::pin(async move { Ok(admitted) }));
+        access
+    }
+
+    fn offer_planes() -> Vec<DataPlaneId> {
+        vec![DataPlaneId(Uuid::from_u128(11))]
+    }
+
+    /// @spec-access-3
+    #[tokio::test]
+    async fn an_offer_whose_planes_do_not_list_the_organisation_is_refused_as_closed_to_it() {
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo
+            .expect_find_available()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(None) }));
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().times(0);
+
+        let service = DeploymentServiceImpl::new(
+            mock_repo,
+            StubUserRepository,
+            mock_dataplane_repo,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        )
+        .with_access(refusing_on_access(false));
+
+        let result = service
+            .create_deployment(
+                caller(),
+                command_for("fr-par", DataPlaneMode::Shared).with_candidate_planes(offer_planes()),
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::NoDataPlaneOpenToOrganisation)),
+            "{result:?}"
+        );
+    }
+
+    /// @spec-access-4
+    #[tokio::test]
+    async fn a_full_plane_that_lists_the_organisation_is_full_and_not_closed() {
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo
+            .expect_find_available()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(None) }));
+
+        let service = DeploymentServiceImpl::new(
+            no_live_deployments(),
+            StubUserRepository,
+            mock_dataplane_repo,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        )
+        .with_access(refusing_on_access(true));
+
+        let result = service
+            .create_deployment(
+                caller(),
+                command_for("fr-par", DataPlaneMode::Shared).with_candidate_planes(offer_planes()),
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::NoDataPlaneAvailable { .. })),
+            "{result:?}"
+        );
+    }
+
+    /// @spec-access-3
+    #[tokio::test]
+    async fn a_region_whose_planes_do_not_list_the_organisation_is_closed_to_it() {
+        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
+        mock_dataplane_repo
+            .expect_find_available()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(None) }));
+        mock_dataplane_repo
+            .expect_region_is_served()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(true) }));
+        mock_dataplane_repo
+            .expect_region_blocked_by_deployment_count()
+            .times(0);
+
+        let service = DeploymentServiceImpl::new(
+            no_live_deployments(),
+            StubUserRepository,
+            mock_dataplane_repo,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        )
+        .with_access(refusing_on_access(false));
+
+        let result = service
+            .create_deployment(caller(), command_for("fr-par", DataPlaneMode::Shared))
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::NoDataPlaneOpenToOrganisation)),
+            "{result:?}"
+        );
     }
 
     /// The point of #270: a plane can be full by count alone, resources

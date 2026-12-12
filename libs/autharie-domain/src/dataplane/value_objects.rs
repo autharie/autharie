@@ -285,6 +285,7 @@ pub struct BuildDataplaneCommand {
     pub region: Region,
     pub max_deployments: u32,
     pub shape: Option<ClusterShape>,
+    pub organisation_ids: Option<Vec<OrganisationId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

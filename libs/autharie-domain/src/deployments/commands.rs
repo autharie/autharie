@@ -142,6 +142,12 @@ impl CreateDeploymentCommand {
         Ok(self)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_candidate_planes(mut self, planes: Vec<DataPlaneId>) -> Self {
+        self.candidate_planes = planes;
+        self
+    }
+
     pub fn offer_from_tier(&self) -> bool {
         self.offer_from_tier
     }
