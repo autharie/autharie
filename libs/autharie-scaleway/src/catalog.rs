@@ -23,7 +23,6 @@ use crate::{
 };
 
 const HOURS_PER_MONTH: f64 = 720.0;
-const PLATFORM_HOURS_PER_MONTH: f64 = 730.0;
 const MIB: u64 = 1024 * 1024;
 const CLUSTER_TYPE_SHORTAGE: &str = "shortage";
 const PRODUCT_CATALOG_PATH: &str = "/product-catalog/v2alpha1/public-catalog/products";
@@ -204,7 +203,7 @@ impl PlatformNodeCatalog for ScalewayPlatformCatalog {
                     cpu_millis: server.ncpus.saturating_mul(1000),
                     memory_mib: u32::try_from(server.ram / MIB).unwrap_or(u32::MAX),
                     monthly_price: Money::new(to_minor_units(
-                        server.hourly_price * PLATFORM_HOURS_PER_MONTH,
+                        server.hourly_price * HOURS_PER_MONTH,
                     )?),
                 })
             })

@@ -67,7 +67,7 @@ Decisions taken on 2026-12-12:
 
   Otherwise it sets `pending_shape` and clears `reshape_failure`.
 - `ReshapeError::TooSmall` when the capacity of the new shape cannot hold the resources already placed on the plane (`PlaneLoad`).
-- Port `PlatformNodeCatalog::node_types(region) -> Vec<NodeTypeOffer { name, cpu_millis, memory_mib, monthly_price: Money }>`, implemented by `autharie-scaleway` with the platform account. Monthly price is the hourly price times 730.
+- Port `PlatformNodeCatalog::node_types(region) -> Vec<NodeTypeOffer { name, cpu_millis, memory_mib, monthly_price: Money }>`, implemented by `autharie-scaleway` with the platform account. Monthly price is the hourly price times 720.
 - `ClusterProvisioner` gains `reshape(id, &ClusterShape) -> Result<Capacity, CoreError>`.
 - `ProvisionTarget::Platform` carries the shape. The worker builds what the plane says, not what the chart says.
 
