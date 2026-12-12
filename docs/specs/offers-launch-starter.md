@@ -90,7 +90,7 @@ Decisions: ADR 0017 (native adapter builds platform clusters), ADR 0018 (one clu
 - `SubscriptionLifecycle::choose`: a requested offer with `OfferAccess::Flag` and no catalogue tier is `BillingError::TierRequired`.
 - `Tier::is_valid`: `legacy`, or the offer has a blueprint and `data_planes` is empty, or `data_planes` is not empty.
 - `OfferAdminService`: refuses a retired `profile` on create, refuses data planes on a tier whose offer has a blueprint.
-- Tier listings: `GET /offers` keeps a tier only if its offer is a plan offer or its flag default is on. `GET /organisations/{id}/billing/tiers` keeps a tier only if `require_open` passes for that organisation.
+- Tier listings: `GET /offers` keeps a tier only if its offer is a plan offer or its flag default is on. `GET /organisations/{id}/billing/tiers` keeps a tier only if `require_open` passes for that organisation. `GET /organisations/{id}/billing/offers` returns those same tiers in the body of `GET /offers` (price with tax, limits, profile): it is what a console lists when a deployment is created.
 
 `dataplane`:
 
@@ -164,6 +164,7 @@ Offer flags:
 - `@spec-offers-7` Scenario: an operator creates a tier with profile `standard`. Then the answer is a refusal naming the retired offer, and no Stripe product is created.
 - `@spec-offers-8` Scenario: a request names offer `starter` with no tier. Then the answer is `TierRequired`.
 - `@spec-offers-9` Scenario: an operator creates an available tier with profile `starter` and no data plane. Then it is selectable. With a data plane in the body it is refused.
+- `@spec-offers-28` Scenario: `GET /organisations/{id}/billing/offers` omits the Starter offer while `offer_starter` is off for the organisation and lists it, with its profile, price and limits, once it is on.
 
 Launch:
 
@@ -326,3 +327,4 @@ Amended: 2026-12-11 a failed build closes the deployment's subscription (accepta
 Amended: 2026-12-11 Starter ingress stays the chart's load balancer, decided rather than open.
 Amended: 2026-12-12 decommissioning a healthy built shared plane is out of scope; only a failed one is torn down.
 Amended: 2026-12-12 closing the subscription of a failed build applies to exclusive planes only and runs in the queue's transaction.
+Amended: 2026-12-12 the catalogue of one organisation (`GET /organisations/{id}/billing/offers`, acceptance 28): `GET /offers` does not know the organisation, so an offer opened by an override was never listed to the console.
