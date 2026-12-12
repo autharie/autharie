@@ -285,7 +285,7 @@ fn mock_ready(server: &MockServer) {
 
 #[tokio::test]
 async fn provision_records_every_resource_then_bootstraps() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_creation(&server);
     mock_pool_creation(&server);
     mock_ready(&server);
@@ -325,7 +325,7 @@ async fn provision_records_every_resource_then_bootstraps() {
 
 #[tokio::test]
 async fn quota_failure_is_a_readable_reason_and_rolls_back() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_servers(&server);
     server.mock(|when, then| {
         when.method(POST)
@@ -375,7 +375,7 @@ async fn quota_failure_is_a_readable_reason_and_rolls_back() {
 
 #[tokio::test]
 async fn inventory_records_use_the_supplied_data_plane_id() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_creation(&server);
     mock_pool_creation(&server);
     mock_ready(&server);
@@ -429,7 +429,7 @@ fn cluster_dead(_: &HttpMockRequest) -> bool {
 
 #[tokio::test]
 async fn pool_that_never_converges_is_reported_and_rolled_back() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_creation(&server);
     mock_pool_creation(&server);
     server.mock(|when, then| {
@@ -508,7 +508,7 @@ async fn pool_that_never_converges_is_reported_and_rolled_back() {
 
 #[tokio::test]
 async fn failure_creating_the_second_resource_leaves_a_consistent_inventory() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_servers(&server);
     server.mock(|when, then| {
         when.method(POST)
@@ -564,7 +564,7 @@ async fn failure_creating_the_second_resource_leaves_a_consistent_inventory() {
 
 #[tokio::test]
 async fn deprovision_removes_the_recorded_resources_and_a_second_call_removes_nothing() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let delete_pool = server.mock(|when, then| {
         when.method(DELETE)
             .path("/k8s/v1/regions/fr-par/pools/pool-1");
@@ -622,7 +622,7 @@ async fn deprovision_removes_the_recorded_resources_and_a_second_call_removes_no
 
 #[tokio::test]
 async fn teardown_after_a_crash_deletes_exactly_what_was_recorded() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_deletions(&server);
     let delete_pool = server.mock(|when, then| {
         when.method(DELETE)
@@ -698,7 +698,7 @@ fn capture() -> &'static Capture {
 async fn no_secret_reaches_a_log_line_or_an_error() {
     let capture = capture();
 
-    let ok_server = MockServer::start_async().await;
+    let ok_server = mock_server().await;
     mock_creation(&ok_server);
     mock_pool_creation(&ok_server);
     mock_ready(&ok_server);
@@ -708,7 +708,7 @@ async fn no_secret_reaches_a_log_line_or_an_error() {
         .await
         .expect("provision");
 
-    let failing_server = MockServer::start_async().await;
+    let failing_server = mock_server().await;
     mock_servers(&failing_server);
     failing_server.mock(|when, then| {
         when.method(POST)
@@ -777,7 +777,7 @@ fn resize_harness(server: &MockServer) -> (Harness, DataPlaneId) {
 
 #[tokio::test]
 async fn resize_updates_the_pool_bounds_and_the_control_plane() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_resize_state(&server, "PRO2-S", "kapsule");
     server.mock(|when, then| {
         when.method(GET)
@@ -813,7 +813,7 @@ async fn resize_updates_the_pool_bounds_and_the_control_plane() {
 
 #[tokio::test]
 async fn resize_refuses_a_node_type_change_without_touching_anything() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_resize_state(&server, "PRO2-M", "kapsule-dedicated-4");
     let patch = server.mock(|when, then| {
         when.method(PATCH);
@@ -834,7 +834,7 @@ async fn resize_refuses_a_node_type_change_without_touching_anything() {
 
 #[tokio::test]
 async fn resize_refuses_a_control_plane_the_cluster_cannot_reach() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_resize_state(&server, "PRO2-S", "kapsule");
     server.mock(|when, then| {
         when.method(GET)
@@ -871,7 +871,7 @@ fn catalog(server: &MockServer) -> ScalewayCatalog<FakeStore> {
 
 #[tokio::test]
 async fn catalog_maps_cluster_types_and_instance_prices() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     server.mock(|when, then| {
         when.method(GET)
             .path("/k8s/v1/regions/fr-par/cluster-types")
@@ -943,7 +943,7 @@ async fn catalog_maps_cluster_types_and_instance_prices() {
 
 #[tokio::test]
 async fn catalog_maps_a_rejected_key_and_an_unknown_region() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     server.mock(|when, then| {
         when.method(GET)
             .path("/k8s/v1/regions/fr-par/cluster-types");
@@ -1029,7 +1029,7 @@ async fn verify(server: &MockServer) -> Result<(), CredentialError> {
 
 #[tokio::test]
 async fn verifier_accepts_the_minimal_permission_sets() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
 
     verify(&server).await.expect("accepted");
@@ -1054,7 +1054,7 @@ fn mock_application(server: &MockServer, name: &str) {
 
 #[tokio::test]
 async fn verifier_names_the_application_its_key_belongs_to() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
     mock_application(&server, "autharie");
 
@@ -1065,7 +1065,7 @@ async fn verifier_names_the_application_its_key_belongs_to() {
 
 #[tokio::test]
 async fn verifier_trims_the_name_of_the_application() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
     mock_application(&server, "  autharie  ");
 
@@ -1076,7 +1076,7 @@ async fn verifier_trims_the_name_of_the_application() {
 
 #[tokio::test]
 async fn verifier_gives_no_name_to_an_application_without_one() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
     mock_application(&server, "   ");
 
@@ -1087,7 +1087,7 @@ async fn verifier_gives_no_name_to_an_application_without_one() {
 
 #[tokio::test]
 async fn verifier_accepts_a_key_whose_application_cannot_be_read() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
     server.mock(|when, then| {
         when.method(GET).path("/iam/v1alpha1/applications/app-1");
@@ -1103,7 +1103,7 @@ async fn verifier_accepts_a_key_whose_application_cannot_be_read() {
 
 #[tokio::test]
 async fn verifier_gives_no_name_to_a_key_that_belongs_to_a_person() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     server.mock(|when, then| {
         when.method(GET).path("/iam/v1alpha1/api-keys/SCWACCESSKEY");
         then.status(200)
@@ -1156,7 +1156,7 @@ async fn verify_with_organization(
 
 #[tokio::test]
 async fn verifier_accepts_the_organization_of_the_project() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
 
     verify_with_organization(&server, "org-1")
@@ -1166,7 +1166,7 @@ async fn verifier_accepts_the_organization_of_the_project() {
 
 #[tokio::test]
 async fn verifier_refuses_an_organization_the_project_does_not_belong_to() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
 
     let error = verify_with_organization(&server, "org-other")
@@ -1182,7 +1182,7 @@ async fn verifier_refuses_an_organization_the_project_does_not_belong_to() {
 
 #[tokio::test]
 async fn verifier_without_an_organization_behaves_as_before() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &MINIMAL);
 
     verify(&server).await.expect("accepted");
@@ -1190,7 +1190,7 @@ async fn verifier_without_an_organization_behaves_as_before() {
 
 #[tokio::test]
 async fn verifier_lists_what_is_missing() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_iam(&server, &["KubernetesFullAccess", "IAMReadOnly"]);
 
     let error = verify(&server).await.expect_err("missing");
@@ -1204,7 +1204,7 @@ async fn verifier_lists_what_is_missing() {
 
 #[tokio::test]
 async fn verifier_lists_what_is_excess() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let mut granted = MINIMAL.to_vec();
     granted.push("AllProductsFullAccess");
     mock_iam(&server, &granted);
@@ -1219,7 +1219,7 @@ async fn verifier_lists_what_is_excess() {
 
 #[tokio::test]
 async fn verifier_rejects_an_unauthenticated_key_and_a_malformed_payload() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     server.mock(|when, then| {
         when.method(GET).path("/iam/v1alpha1/api-keys/SCWACCESSKEY");
         then.status(401)
@@ -1239,7 +1239,7 @@ async fn verifier_rejects_an_unauthenticated_key_and_a_malformed_payload() {
 
 #[tokio::test]
 async fn verifier_asks_for_iam_read_when_the_key_cannot_be_inspected() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     server.mock(|when, then| {
         when.method(GET).path("/iam/v1alpha1/api-keys/SCWACCESSKEY");
         then.status(403).json_body(
@@ -1447,6 +1447,16 @@ fn mock_platform_creation<'a>(
 
 static DELETIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+async fn mock_server() -> MockServer {
+    let server = MockServer::start_async().await;
+    let port = format!(":{}", server.address().port());
+    DELETIONS
+        .lock()
+        .expect("deletions lock")
+        .retain(|(host, _)| !host.ends_with(&port));
+    server
+}
+
 fn host_of(request: &HttpMockRequest) -> String {
     request
         .headers
@@ -1633,7 +1643,7 @@ fn teardown_order() -> Vec<ProvisionedResource> {
 /// @spec-offers-20
 #[tokio::test]
 async fn a_starter_build_creates_the_network_the_gateway_the_cluster_and_private_nodes() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -1689,7 +1699,7 @@ async fn a_starter_build_creates_the_network_the_gateway_the_cluster_and_private
 
 #[tokio::test]
 async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -1717,7 +1727,7 @@ async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
 
 #[tokio::test]
 async fn a_platform_build_follows_the_shape_the_plane_carries() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -1743,7 +1753,7 @@ async fn a_platform_build_follows_the_shape_the_plane_carries() {
 
 #[tokio::test]
 async fn the_platform_catalog_lists_node_types_with_resources_and_a_monthly_price() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     let catalog = ScalewayPlatformCatalog::new(platform_config(&server, None)).expect("a catalog");
 
@@ -1761,7 +1771,7 @@ async fn the_platform_catalog_lists_node_types_with_resources_and_a_monthly_pric
 
 #[tokio::test]
 async fn without_platform_clusters_the_catalog_is_unavailable() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let catalog = ScalewayPlatformCatalog::new(config(&server)).expect("a catalog");
 
     let refused = catalog
@@ -1774,7 +1784,7 @@ async fn without_platform_clusters_the_catalog_is_unavailable() {
 
 #[tokio::test]
 async fn the_volume_budget_never_goes_below_what_the_first_deployment_needs() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -1796,7 +1806,7 @@ async fn the_volume_budget_never_goes_below_what_the_first_deployment_needs() {
 
 #[tokio::test]
 async fn the_pool_waits_for_the_gateway_network_to_be_ready() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -1824,7 +1834,7 @@ async fn the_pool_waits_for_the_gateway_network_to_be_ready() {
 
 #[tokio::test]
 async fn a_configured_gateway_type_is_used_without_listing_the_types() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     let types = server.mock(|when, then| {
         when.method(GET).path(format!("{ZONE}/gateway-types"));
@@ -1848,7 +1858,7 @@ async fn a_configured_gateway_type_is_used_without_listing_the_types() {
 
 #[tokio::test]
 async fn without_a_configured_gateway_type_the_smallest_bandwidth_is_used() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     let mocks = mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -1870,7 +1880,7 @@ async fn without_a_configured_gateway_type_the_smallest_bandwidth_is_used() {
 /// @spec-offers-22
 #[tokio::test]
 async fn a_build_failing_at_the_node_pool_releases_every_recorded_resource_in_order() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -1913,7 +1923,7 @@ async fn a_build_failing_at_the_node_pool_releases_every_recorded_resource_in_or
 /// @spec-offers-23
 #[tokio::test]
 async fn deprovisioning_an_exclusive_plane_releases_everything_and_is_idempotent() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let deletions = mock_platform_deletions(&server);
     let id = DataPlaneId(Uuid::new_v4());
     let harness = platform_harness(&server, Some(exclusive_data_plane(id)), None);
@@ -1942,7 +1952,7 @@ async fn deprovisioning_an_exclusive_plane_releases_everything_and_is_idempotent
 
 #[tokio::test]
 async fn a_shared_plane_with_a_blueprint_is_released_with_the_platform_account() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let deletions = mock_platform_deletions(&server);
     let id = DataPlaneId(Uuid::new_v4());
     let harness = platform_harness(&server, Some(launch_data_plane(id)), None);
@@ -1959,7 +1969,7 @@ async fn a_shared_plane_with_a_blueprint_is_released_with_the_platform_account()
 
 #[tokio::test]
 async fn a_delete_answered_not_found_counts_as_released() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     for path in [
         format!("{ZONE}/gateway-networks/gn-1"),
         format!("{ZONE}/gateways/gw-1"),
@@ -1983,7 +1993,7 @@ async fn a_delete_answered_not_found_counts_as_released() {
 
 #[tokio::test]
 async fn a_gateway_that_reports_failed_fails_the_build_and_rolls_back() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
@@ -2024,7 +2034,7 @@ async fn a_gateway_that_reports_failed_fails_the_build_and_rolls_back() {
 
 #[tokio::test]
 async fn an_address_that_is_not_an_ip_fails_the_build_and_rolls_back() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_platform_catalog(&server);
     mock_gateway_types(&server);
     mock_platform_creation(&server, "VPC-GW-S", "not-an-ip");
@@ -2056,7 +2066,7 @@ async fn an_address_that_is_not_an_ip_fails_the_build_and_rolls_back() {
 
 #[tokio::test]
 async fn without_a_platform_section_a_platform_target_is_refused_before_any_call() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let reads = server.mock(|when, then| {
         when.method(GET);
         then.status(200).json_body(serde_json::json!({}));
@@ -2082,7 +2092,7 @@ async fn without_a_platform_section_a_platform_target_is_refused_before_any_call
 
 #[tokio::test]
 async fn resizing_a_platform_plane_is_refused() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let patch = server.mock(|when, then| {
         when.method(PATCH);
         then.status(200)
@@ -2109,7 +2119,7 @@ async fn resizing_a_platform_plane_is_refused() {
 
 #[tokio::test]
 async fn a_customer_pool_never_sends_public_ip_disabled() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_creation(&server);
     let pool = server.mock(|when, then| {
         when.method(POST)
@@ -2252,7 +2262,7 @@ fn bigger_shape(node_type: &str) -> ClusterShape {
 #[tokio::test]
 async fn a_reshape_keeping_the_node_type_patches_the_pool_and_sizes_the_capacity_for_the_new_maximum()
  {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_reshape_cluster(&server);
     mock_old_pool(&server, "DEV1-M", 5);
     let patch = server.mock(|when, then| {
@@ -2286,7 +2296,7 @@ async fn a_reshape_keeping_the_node_type_patches_the_pool_and_sizes_the_capacity
 
 #[tokio::test]
 async fn a_reshape_to_a_fixed_size_patches_the_pool_without_bounds() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_reshape_cluster(&server);
     mock_old_pool(&server, "DEV1-M", 3);
     let patch = server.mock(|when, then| {
@@ -2313,7 +2323,7 @@ async fn a_reshape_to_a_fixed_size_patches_the_pool_without_bounds() {
 /// @spec-shape-9
 #[tokio::test]
 async fn a_reshape_to_another_node_type_builds_the_new_pool_then_removes_the_old_one() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_reshape_cluster(&server);
     mock_old_pool(&server, "DEV1-M", 3);
     mock_old_pool_gone_after_delete(&server);
@@ -2350,7 +2360,7 @@ async fn a_reshape_to_another_node_type_builds_the_new_pool_then_removes_the_old
 /// @spec-shape-10
 #[tokio::test]
 async fn a_replacement_pool_that_never_becomes_ready_is_removed_and_the_old_one_stays() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_reshape_cluster(&server);
     mock_old_pool(&server, "DEV1-M", 3);
     mock_old_pool_gone_after_delete(&server);
@@ -2387,7 +2397,7 @@ async fn a_replacement_pool_that_never_becomes_ready_is_removed_and_the_old_one_
 
 #[tokio::test]
 async fn a_pool_already_gone_from_an_earlier_reshape_is_released_and_skipped() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_reshape_cluster(&server);
     server.mock(|when, then| {
         when.method(GET).path("/k8s/v1/regions/fr-par/pools/pool-0");
@@ -2427,7 +2437,7 @@ async fn a_pool_already_gone_from_an_earlier_reshape_is_released_and_skipped() {
 
 #[tokio::test]
 async fn a_second_live_pool_left_by_an_earlier_reshape_is_removed_before_the_reshape() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     mock_reshape_cluster(&server);
     server.mock(|when, then| {
         when.method(DELETE).matches(record_deletion);
@@ -2491,7 +2501,7 @@ async fn a_second_live_pool_left_by_an_earlier_reshape_is_removed_before_the_res
 
 #[tokio::test]
 async fn a_customer_cluster_is_never_reshaped() {
-    let server = MockServer::start_async().await;
+    let server = mock_server().await;
     let id = DataPlaneId(Uuid::new_v4());
     let harness = platform_harness(
         &server,
