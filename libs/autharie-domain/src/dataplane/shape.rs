@@ -127,11 +127,7 @@ pub struct ShapeLimits {
 
 impl ShapeLimits {
     pub fn admit(&self, shape: &ClusterShape) -> Result<(), ShapeError> {
-        if !self
-            .node_types
-            .iter()
-            .any(|allowed| *allowed == shape.node_type)
-        {
+        if !self.node_types.contains(&shape.node_type) {
             return Err(ShapeError::NodeTypeNotAllowed {
                 node_type: shape.node_type.clone(),
                 allowed: self.node_types.join(", "),
