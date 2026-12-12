@@ -59,6 +59,7 @@ use crate::{
             __path_list_tenant_quotas_handler, __path_set_tenant_quota_handler,
             list_tenant_quotas_handler, set_tenant_quota_handler,
         },
+        reshape_dataplane::{__path_reshape_dataplane_handler, reshape_dataplane_handler},
         revenue::{__path_platform_revenue_handler, platform_revenue_handler},
         shape_options::{__path_shape_options_handler, shape_options_handler},
         signals::{__path_list_signals_handler, list_signals_handler},
@@ -83,6 +84,7 @@ pub mod offers;
 pub mod offers_catalogue;
 pub mod organisation_quotas;
 pub mod quotas;
+pub mod reshape_dataplane;
 pub mod revenue;
 pub mod shape_options;
 pub mod signals;
@@ -99,6 +101,7 @@ pub mod signals;
         remove_announcement_image_handler,
         delete_announcement_handler,
         build_dataplane_handler,
+        reshape_dataplane_handler,
         shape_options_handler,
         upgrade_dataplanes_handler,
         list_dataplane_upgrades_handler,
@@ -147,6 +150,7 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_delete(remove_announcement_image_handler)
         .typed_delete(delete_announcement_handler)
         .typed_post(build_dataplane_handler)
+        .typed_put(reshape_dataplane_handler)
         .typed_get(shape_options_handler)
         .typed_post(upgrade_dataplanes_handler)
         .typed_get(list_dataplane_upgrades_handler)

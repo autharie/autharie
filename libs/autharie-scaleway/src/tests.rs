@@ -1756,7 +1756,7 @@ async fn the_platform_catalog_lists_node_types_with_resources_and_a_monthly_pric
     assert_eq!(offers[0].name, "DEV1-M");
     assert_eq!(offers[0].cpu_millis, 3_000);
     assert_eq!(offers[0].memory_mib, 4_096);
-    assert_eq!(offers[0].monthly_price.minor_units(), 1_460);
+    assert_eq!(offers[0].monthly_price.minor_units(), 1_440);
 }
 
 #[tokio::test]
@@ -2128,4 +2128,283 @@ async fn a_customer_pool_never_sends_public_ip_disabled() {
         .expect("provision");
 
     pool.assert_hits_async(1).await;
+}
+
+fn mock_reshape_cluster(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/instance/v1/zones/fr-par-1/products/servers")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200).json_body(serde_json::json!({
+            "servers": {
+                "DEV1-M": {"hourly_price": 0.02, "ncpus": 3, "ram": 4 * GIB},
+                "DEV1-L": {"hourly_price": 0.04, "ncpus": 4, "ram": 8 * GIB}
+            }
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "cl-1", "status": "ready", "type": "kapsule"}));
+    });
+}
+
+fn reshape_harness(server: &MockServer) -> (Harness, DataPlaneId) {
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(server, Some(launch_data_plane(id)), None);
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::Cluster, "cl-1"));
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::NodePool, "pool-1"));
+    (harness, id)
+}
+
+fn mock_old_pool(server: &MockServer, node_type: &str, size: u32) {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/pools/pool-1")
+            .matches(not_deleted_yet);
+        then.status(200).json_body(serde_json::json!({
+            "id": "pool-1", "status": "ready", "node_type": node_type, "size": size
+        }));
+    });
+}
+
+fn a_replacement_pool(request: &HttpMockRequest) -> bool {
+    let Some(body) = request.body.as_deref() else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    let name = body["name"].as_str().unwrap_or_default();
+    let token = name.strip_prefix("autharie-pool-").unwrap_or_default();
+    token.len() == 8
+        && token.chars().all(|c| c.is_ascii_hexdigit())
+        && body["node_type"] == "DEV1-L"
+        && body["size"] == 1
+        && body["min_size"] == 1
+        && body["max_size"] == 3
+        && body["autoscaling"] == true
+        && body["autohealing"] == true
+        && body["public_ip_disabled"] == true
+        && body["zone"] == "fr-par-1"
+        && body["tags"][0] == "autharie"
+}
+
+fn mock_replacement_pool<'a>(server: &'a MockServer, status: &str) -> httpmock::Mock<'a> {
+    let creation = server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools")
+            .header("x-auth-token", PLATFORM_KEY)
+            .matches(a_replacement_pool);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-2", "status": "scaling"}));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/pools/pool-2")
+            .matches(not_deleted_yet);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-2", "status": status}));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/pools/pool-2")
+            .matches(already_deleted);
+        then.status(404).json_body(not_found());
+    });
+    creation
+}
+
+fn mock_pool_deletion<'a>(server: &'a MockServer, pool: &str) -> httpmock::Mock<'a> {
+    server.mock(|when, then| {
+        when.method(DELETE)
+            .path(format!("/k8s/v1/regions/fr-par/pools/{pool}"))
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200)
+            .json_body(serde_json::json!({"id": pool, "status": "deleting"}));
+    })
+}
+
+fn mock_old_pool_gone_after_delete(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(DELETE).matches(record_deletion);
+        then.status(500);
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/pools/pool-1")
+            .matches(already_deleted);
+        then.status(404).json_body(not_found());
+    });
+}
+
+fn bigger_shape(node_type: &str) -> ClusterShape {
+    ClusterShape::new(node_type, 1, 3, 100).expect("a shape")
+}
+
+/// @spec-shape-8
+#[tokio::test]
+async fn a_reshape_keeping_the_node_type_patches_the_pool_and_sizes_the_capacity_for_the_new_maximum()
+ {
+    let server = MockServer::start_async().await;
+    mock_reshape_cluster(&server);
+    mock_old_pool(&server, "DEV1-M", 5);
+    let patch = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/k8s/v1/regions/fr-par/pools/pool-1")
+            .header("x-auth-token", PLATFORM_KEY)
+            .json_body_partial(r#"{"autoscaling":true,"min_size":1,"max_size":3,"size":3}"#);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1"}));
+    });
+    let creation = server.mock(|when, then| {
+        when.method(POST).path_contains("/pools");
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-9"}));
+    });
+    let (harness, id) = reshape_harness(&server);
+
+    let capacity = harness
+        .provisioner
+        .reshape(&id, &bigger_shape("DEV1-M"))
+        .await
+        .expect("reshaped");
+
+    patch.assert_hits_async(1).await;
+    creation.assert_hits_async(0).await;
+    assert_eq!(capacity.cpu_millis(), 9_000);
+    assert_eq!(capacity.memory_mib(), 12_288);
+    assert_eq!(capacity.storage_gib(), 100);
+    assert!(harness.inventory.released_in_order().is_empty());
+}
+
+#[tokio::test]
+async fn a_reshape_to_a_fixed_size_patches_the_pool_without_bounds() {
+    let server = MockServer::start_async().await;
+    mock_reshape_cluster(&server);
+    mock_old_pool(&server, "DEV1-M", 3);
+    let patch = server.mock(|when, then| {
+        when.method(PATCH)
+            .path("/k8s/v1/regions/fr-par/pools/pool-1")
+            .json_body_partial(r#"{"autoscaling":false,"size":2}"#);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1"}));
+    });
+    let (harness, id) = reshape_harness(&server);
+
+    harness
+        .provisioner
+        .reshape(
+            &id,
+            &ClusterShape::new("DEV1-M", 2, 2, 40).expect("a shape"),
+        )
+        .await
+        .expect("reshaped");
+
+    patch.assert_hits_async(1).await;
+}
+
+/// @spec-shape-9
+#[tokio::test]
+async fn a_reshape_to_another_node_type_builds_the_new_pool_then_removes_the_old_one() {
+    let server = MockServer::start_async().await;
+    mock_reshape_cluster(&server);
+    mock_old_pool(&server, "DEV1-M", 3);
+    mock_old_pool_gone_after_delete(&server);
+    let creation = mock_replacement_pool(&server, "ready");
+    let delete_old = mock_pool_deletion(&server, "pool-1");
+    let delete_new = mock_pool_deletion(&server, "pool-2");
+    let (harness, id) = reshape_harness(&server);
+
+    let capacity = harness
+        .provisioner
+        .reshape(&id, &bigger_shape("DEV1-L"))
+        .await
+        .expect("reshaped");
+
+    creation.assert_hits_async(1).await;
+    delete_old.assert_hits_async(1).await;
+    delete_new.assert_hits_async(0).await;
+    assert_eq!(capacity.cpu_millis(), 12_000);
+    assert_eq!(capacity.memory_mib(), 24_576);
+    assert_eq!(
+        harness.inventory.all(),
+        vec![
+            (resource(ResourceKind::Cluster, "cl-1"), false),
+            (resource(ResourceKind::NodePool, "pool-1"), true),
+            (resource(ResourceKind::NodePool, "pool-2"), false),
+        ]
+    );
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        vec![resource(ResourceKind::NodePool, "pool-1")]
+    );
+}
+
+/// @spec-shape-10
+#[tokio::test]
+async fn a_replacement_pool_that_never_becomes_ready_is_removed_and_the_old_one_stays() {
+    let server = MockServer::start_async().await;
+    mock_reshape_cluster(&server);
+    mock_old_pool(&server, "DEV1-M", 3);
+    mock_old_pool_gone_after_delete(&server);
+    let creation = mock_replacement_pool(&server, "scaling");
+    let delete_old = mock_pool_deletion(&server, "pool-1");
+    let delete_new = mock_pool_deletion(&server, "pool-2");
+    let (harness, id) = reshape_harness(&server);
+
+    let error = harness
+        .provisioner
+        .reshape(&id, &bigger_shape("DEV1-L"))
+        .await
+        .expect_err("never ready");
+
+    assert!(
+        matches!(
+            error,
+            CoreError::Provision(ProvisionError::NodePoolNeverConverged)
+        ),
+        "{error}"
+    );
+    creation.assert_hits_async(1).await;
+    delete_new.assert_hits_async(1).await;
+    delete_old.assert_hits_async(0).await;
+    assert_eq!(
+        harness.inventory.all(),
+        vec![
+            (resource(ResourceKind::Cluster, "cl-1"), false),
+            (resource(ResourceKind::NodePool, "pool-1"), false),
+            (resource(ResourceKind::NodePool, "pool-2"), true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_customer_cluster_is_never_reshaped() {
+    let server = MockServer::start_async().await;
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(
+        &server,
+        Some(customer_data_plane(id, CloudCredentialId(Uuid::new_v4()))),
+        None,
+    );
+    let touched = server.mock(|when, then| {
+        when.any_request();
+        then.status(200).json_body(serde_json::json!({}));
+    });
+
+    let error = harness
+        .provisioner
+        .reshape(&id, &bigger_shape("DEV1-M"))
+        .await
+        .expect_err("refused");
+
+    assert!(error.to_string().contains("platform"), "{error}");
+    touched.assert_hits_async(0).await;
 }

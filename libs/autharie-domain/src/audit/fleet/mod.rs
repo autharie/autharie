@@ -89,6 +89,8 @@ pub enum FleetAuditAction {
     DataPlaneRegistered,
     #[serde(rename = "dataplane.build_requested")]
     DataPlaneBuildRequested,
+    #[serde(rename = "dataplane.reshape_requested")]
+    DataPlaneReshapeRequested,
     /// No new work placed here; what runs stays.
     #[serde(rename = "dataplane.drained")]
     DataPlaneDrained,
@@ -138,9 +140,10 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneBuildRequested,
+        Self::DataPlaneReshapeRequested,
         Self::DataPlaneDrained,
         Self::DataPlaneDisabled,
         Self::DataPlaneReturnedToService,
@@ -165,6 +168,7 @@ impl fmt::Display for FleetAuditAction {
         let name = match self {
             Self::DataPlaneRegistered => "dataplane.registered",
             Self::DataPlaneBuildRequested => "dataplane.build_requested",
+            Self::DataPlaneReshapeRequested => "dataplane.reshape_requested",
             Self::DataPlaneDrained => "dataplane.drained",
             Self::DataPlaneDisabled => "dataplane.disabled",
             Self::DataPlaneReturnedToService => "dataplane.returned_to_service",
@@ -194,6 +198,7 @@ impl FromStr for FleetAuditAction {
         match value {
             "dataplane.registered" => Ok(Self::DataPlaneRegistered),
             "dataplane.build_requested" => Ok(Self::DataPlaneBuildRequested),
+            "dataplane.reshape_requested" => Ok(Self::DataPlaneReshapeRequested),
             "dataplane.drained" => Ok(Self::DataPlaneDrained),
             "dataplane.disabled" => Ok(Self::DataPlaneDisabled),
             "dataplane.returned_to_service" => Ok(Self::DataPlaneReturnedToService),

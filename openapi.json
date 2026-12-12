@@ -16026,6 +16026,113 @@
         ]
       }
     },
+    "/platform/dataplanes/{dataplane_id}/shape": {
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "ask the platform to change the shape of a data plane it built",
+        "description": "Records the intent only: the data plane keeps its shape and carries the new one as its pending shape until the cluster worker has applied it. A change of node type builds a new node pool and removes the old one. When the worker fails, the pending shape is cleared and the reason is kept in reshape_failure. Requires operate_fleet.",
+        "operationId": "reshape_dataplane_handler",
+        "parameters": [
+          {
+            "name": "dataplane_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DataPlaneId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClusterShape"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The data plane, with its pending shape",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDataPlaneResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The shape is not valid or is outside the limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data plane cannot be reshaped now, the new shape cannot hold what is placed on it, or the fleet cap would be passed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/deployments": {
       "get": {
         "tags": [
@@ -24276,6 +24383,7 @@
         "enum": [
           "dataplane.registered",
           "dataplane.build_requested",
+          "dataplane.reshape_requested",
           "dataplane.drained",
           "dataplane.disabled",
           "dataplane.returned_to_service",

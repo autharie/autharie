@@ -7,7 +7,8 @@ use autharie_domain::{
         entities::DataPlane,
         ports::DataPlaneRepository,
         provisioner::ProvisionTarget,
-        value_objects::{DataPlaneAllocation, DataPlaneId, DeploymentResources},
+        shape::ClusterShape,
+        value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, DeploymentResources},
     },
     deployments::{distribution::Distribution, ports::DeploymentRepository},
 };
@@ -261,6 +262,51 @@ impl ClusterQueue for PostgresClusterQueue {
             }
             deployments.update(deployment).await?;
             Ok(true)
+        })
+        .await
+    }
+
+    async fn claim_reshapes(
+        &self,
+        lease: Duration,
+        limit: u32,
+    ) -> Result<Vec<DataPlane>, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            let ids = PostgresClusterClaims::new(&tx)
+                .claim_reshapes(lease.as_secs_f64(), i64::from(limit))
+                .await?;
+
+            let data_planes = PostgresDataPlaneRepository::new(&tx);
+            let mut found = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(data_plane) = data_planes.find_by_id(&id).await? {
+                    found.push(data_plane);
+                }
+            }
+            Ok(found)
+        })
+        .await
+    }
+
+    async fn complete_reshape(
+        &self,
+        id: &DataPlaneId,
+        shape: &ClusterShape,
+        capacity: &Capacity,
+    ) -> Result<bool, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .complete_reshape(id, shape, capacity)
+                .await
+        })
+        .await
+    }
+
+    async fn fail_reshape(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .fail_reshape(id, reason)
+                .await
         })
         .await
     }

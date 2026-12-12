@@ -26,6 +26,8 @@ use autharie_domain::{
 use autharie_macros::repository;
 use autharie_persistence::SharedTx;
 
+const FLEET_CAP_LOCK: &str = "platform-fleet-cap";
+
 #[derive(FromRow)]
 struct DataPlaneRow {
     id: Uuid,
@@ -723,6 +725,14 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
 
     async fn nodes_in_use(&self) -> Result<u32, CoreError> {
         let mut tx = self.tx.lock().await;
+
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(FLEET_CAP_LOCK)
+            .execute(&mut ***tx)
+            .await
+            .map_err(|e| CoreError::DatabaseError {
+                message: format!("Failed to serialise the fleet cap check: {}", e),
+            })?;
 
         let nodes = sqlx::query_scalar!(
             r#"

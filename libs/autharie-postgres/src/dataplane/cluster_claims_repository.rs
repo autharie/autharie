@@ -1,6 +1,10 @@
 use autharie_domain::{
     CoreError,
-    dataplane::{entities::DataPlane, value_objects::DataPlaneId},
+    dataplane::{
+        entities::DataPlane,
+        shape::ClusterShape,
+        value_objects::{Capacity, DataPlaneId},
+    },
 };
 use autharie_macros::repository;
 use autharie_persistence::SharedTx;
@@ -65,6 +69,108 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .map_err(database_error("claim data planes to provision"))?;
 
         Ok(claimed.into_iter().map(DataPlaneId).collect())
+    }
+
+    pub async fn claim_reshapes(
+        &self,
+        lease_seconds: f64,
+        limit: i64,
+    ) -> Result<Vec<DataPlaneId>, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let claimed = sqlx::query_scalar!(
+            r#"
+            UPDATE data_planes
+            SET reshape_claimed_until = now() + make_interval(secs => $1),
+                updated_at = now()
+            WHERE id IN (
+                SELECT dp.id
+                FROM data_planes dp
+                WHERE dp.pending_shape IS NOT NULL
+                  AND dp.status IN ('active', 'draining')
+                  AND (dp.reshape_claimed_until IS NULL
+                       OR dp.reshape_claimed_until < now())
+                ORDER BY dp.created_at
+                LIMIT $2
+                FOR UPDATE OF dp SKIP LOCKED
+            )
+            RETURNING id
+            "#,
+            lease_seconds,
+            limit
+        )
+        .fetch_all(&mut ***tx)
+        .await
+        .map_err(database_error("claim data planes to reshape"))?;
+
+        Ok(claimed.into_iter().map(DataPlaneId).collect())
+    }
+
+    pub async fn complete_reshape(
+        &self,
+        id: &DataPlaneId,
+        shape: &ClusterShape,
+        capacity: &Capacity,
+    ) -> Result<bool, CoreError> {
+        let pending = serde_json::to_value(shape).map_err(|error| {
+            CoreError::InternalError(format!("Failed to encode the shape: {error}"))
+        })?;
+        let mut tx = self.tx.lock().await;
+        let affected = sqlx::query!(
+            r#"
+            UPDATE data_planes
+            SET node_type = $2,
+                min_nodes = $3,
+                max_nodes = $4,
+                volume_gib = $5,
+                capacity_cpu_millis = $6,
+                capacity_memory_mib = $7,
+                capacity_storage_gib = $8,
+                pending_shape = NULL,
+                reshape_failure = NULL,
+                reshape_claimed_until = NULL,
+                updated_at = now()
+            WHERE id = $1
+              AND pending_shape = $9
+            "#,
+            id.0,
+            shape.node_type,
+            shape.min_nodes as i32,
+            shape.max_nodes as i32,
+            shape.volume_gib as i32,
+            capacity.cpu_millis() as i32,
+            capacity.memory_mib() as i32,
+            capacity.storage_gib() as i32,
+            pending,
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("record a reshaped cluster"))?
+        .rows_affected();
+
+        Ok(affected > 0)
+    }
+
+    pub async fn fail_reshape(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let affected = sqlx::query!(
+            r#"
+            UPDATE data_planes
+            SET pending_shape = NULL,
+                reshape_failure = $2,
+                reshape_claimed_until = NULL,
+                updated_at = now()
+            WHERE id = $1
+              AND pending_shape IS NOT NULL
+            "#,
+            id.0,
+            reason
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("record a failed reshape"))?
+        .rows_affected();
+
+        Ok(affected > 0)
     }
 
     pub async fn release_claim(&self, id: &DataPlaneId) -> Result<(), CoreError> {

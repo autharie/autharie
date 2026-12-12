@@ -35,6 +35,12 @@ pub trait ClusterProvisioner: Send + Sync {
         id: &DataPlaneId,
         profile: &ClusterProfile,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn reshape(
+        &self,
+        id: &DataPlaneId,
+        shape: &ClusterShape,
+    ) -> impl Future<Output = Result<Capacity, CoreError>> + Send;
 }
 
 pub struct ProvisionRequest {

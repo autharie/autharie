@@ -16,6 +16,7 @@ use autharie_domain::{
         shape::ClusterShape,
         value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, Region},
     },
+    generate_uuid_v7,
     organisation::OrganisationId,
 };
 use serde_json::json;
@@ -626,6 +627,83 @@ where
         )))
     }
 
+    async fn patch_platform_pool(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        cluster_id: &str,
+        pool: &Pool,
+        shape: &ClusterShape,
+    ) -> Result<(), CoreError> {
+        let mut body = json!({
+            "autoscaling": shape.autoscaling(),
+            "size": pool.size.max(shape.min_nodes).min(shape.max_nodes),
+        });
+        if shape.autoscaling() {
+            body["min_size"] = json!(shape.min_nodes);
+            body["max_size"] = json!(shape.max_nodes);
+        }
+        let _: Pool = session
+            .patch(&layout.pool(&pool.id), &body)
+            .await
+            .map_err(|error| failure("resize the node pool", error))?;
+        self.wait_ready(session, layout, cluster_id, &pool.id).await
+    }
+
+    async fn replace_platform_pool(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        id: &DataPlaneId,
+        cluster_id: &str,
+        old: &ProvisionedResource,
+        shape: &ClusterShape,
+    ) -> Result<(), CoreError> {
+        let token = generate_uuid_v7().simple().to_string();
+        let tags = Build::new(id, &Region::new(&layout.region), None).tags;
+        let mut body = json!({
+            "name": format!("{POOL_NAME}-{}", &token[token.len() - 8..]),
+            "node_type": shape.node_type,
+            "size": shape.min_nodes,
+            "autoscaling": shape.autoscaling(),
+            "autohealing": true,
+            "zone": layout.zone,
+            "tags": tags,
+            "public_ip_disabled": true,
+        });
+        if shape.autoscaling() {
+            body["min_size"] = json!(shape.min_nodes);
+            body["max_size"] = json!(shape.max_nodes);
+        }
+        let created: Pool = session
+            .post(&layout.pools(cluster_id), &body)
+            .await
+            .map_err(|error| failure("create the node pool", error))?;
+        let new = ProvisionedResource {
+            kind: ResourceKind::NodePool,
+            provider_id: created.id.clone(),
+        };
+        self.record_created(session, layout, id, new.clone())
+            .await?;
+        info!(data_plane_id = %id, "replacement node pool created");
+
+        if let Err(error) = self
+            .wait_ready(session, layout, cluster_id, &created.id)
+            .await
+        {
+            warn!(data_plane_id = %id, %error, "the replacement node pool is not ready, removing it");
+            if let Err(cleanup) = self.teardown(session, layout, id, vec![new]).await {
+                warn!(data_plane_id = %id, error = %cleanup, "the replacement node pool could not be removed");
+            }
+            return Err(error);
+        }
+
+        self.teardown(session, layout, id, vec![old.clone()])
+            .await?;
+        info!(data_plane_id = %id, "old node pool released");
+        Ok(())
+    }
+
     async fn teardown(
         &self,
         session: &Session<'_>,
@@ -902,6 +980,50 @@ where
                 .map_err(|error| failure("change the control plane", error))?;
         }
         Ok(())
+    }
+
+    async fn reshape(&self, id: &DataPlaneId, shape: &ClusterShape) -> Result<Capacity, CoreError> {
+        let (account, region) = self.locate(id).await?;
+        if !matches!(account, Account::Platform) {
+            return Err(CoreError::InternalError(format!(
+                "data plane {id} was not built in the platform account: only a platform cluster is reshaped"
+            )));
+        }
+
+        let resources = self.inventory.unreleased(id).await?;
+        let find = |kind: ResourceKind| resources.iter().find(|resource| resource.kind == kind);
+        let (Some(cluster), Some(old)) =
+            (find(ResourceKind::Cluster), find(ResourceKind::NodePool))
+        else {
+            return Err(CoreError::InternalError(format!(
+                "data plane {id} has no recorded cluster to reshape"
+            )));
+        };
+
+        let session = Session::platform(&self.http, &self.platform()?.account)?;
+        let layout = Layout::new(&self.config, region.as_str());
+        let capacity = self
+            .capacity(
+                &session,
+                &layout,
+                &shape.node_type,
+                shape.max_nodes,
+                shape.volume_gib,
+            )
+            .await?;
+
+        let pool: Pool = session
+            .get(&layout.pool(&old.provider_id), &[])
+            .await
+            .map_err(|error| failure("read the node pool", error))?;
+        if pool.node_type == shape.node_type {
+            self.patch_platform_pool(&session, &layout, &cluster.provider_id, &pool, shape)
+                .await?;
+        } else {
+            self.replace_platform_pool(&session, &layout, id, &cluster.provider_id, old, shape)
+                .await?;
+        }
+        Ok(capacity)
     }
 }
 

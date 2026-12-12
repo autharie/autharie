@@ -10,7 +10,9 @@ use autharie_domain::{
         entities::DataPlane,
         herald_identity::RegisteredDataPlane,
         ports::DataPlaneService,
+        reshape::{ReshapeService, ReshapeServiceImpl},
         service::DataPlaneServiceImpl,
+        shape::ClusterShape,
         shape::ShapeOptions,
         shape_options::{ShapeOptionsService, ShapeOptionsServiceImpl},
         value_objects::{
@@ -51,6 +53,26 @@ impl ShapeOptionsService for AutharieService {
             self.platform_builds(),
         )
         .shape_options(identity, region)
+        .await
+    }
+}
+
+impl ReshapeService for AutharieService {
+    #[transactional(data_plane, fleet_audit)]
+    async fn reshape_dataplane(
+        &self,
+        identity: Identity,
+        id: DataPlaneId,
+        shape: ClusterShape,
+    ) -> Result<DataPlane, CoreError> {
+        ReshapeServiceImpl::new(
+            data_plane_repository,
+            PlatformRightsPolicy::new(),
+            self.platform_catalog(),
+            fleet_audit_repository,
+            self.platform_builds(),
+        )
+        .reshape_dataplane(identity, id, shape)
         .await
     }
 }

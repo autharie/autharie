@@ -34,7 +34,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 use super::{
-    ClaimedCluster, ClusterQueue, ClusterWorker, ProvisionReport, TeardownReport, WorkerSettings,
+    ClaimedCluster, ClusterQueue, ClusterWorker, ProvisionReport, ReshapeReport, TeardownReport,
+    WorkerSettings,
 };
 
 const SECRET: &str = "SCW-SECRET-KEY-0123456789";
@@ -150,6 +151,9 @@ struct QueueState {
     silent: Vec<DataPlaneId>,
     silent_refused: bool,
     deadlines: Vec<Duration>,
+    reshape_claims: Vec<DataPlane>,
+    reshaped: Vec<(DataPlaneId, ClusterShape, Capacity)>,
+    reshape_failed: Vec<(DataPlaneId, String)>,
 }
 
 #[derive(Clone)]
@@ -225,6 +229,19 @@ impl FakeQueue {
     fn leases(&self) -> Vec<Duration> {
         self.state.lock().expect("lock").leases.clone()
     }
+
+    fn with_reshape_claim(self, plane: DataPlane) -> Self {
+        self.state.lock().expect("lock").reshape_claims.push(plane);
+        self
+    }
+
+    fn reshaped(&self) -> Vec<(DataPlaneId, ClusterShape, Capacity)> {
+        self.state.lock().expect("lock").reshaped.clone()
+    }
+
+    fn reshape_failed(&self) -> Vec<(DataPlaneId, String)> {
+        self.state.lock().expect("lock").reshape_failed.clone()
+    }
 }
 
 impl ClusterQueue for FakeQueue {
@@ -285,6 +302,39 @@ impl ClusterQueue for FakeQueue {
         Ok(self.deletion_pending())
     }
 
+    async fn claim_reshapes(
+        &self,
+        lease: Duration,
+        _limit: u32,
+    ) -> Result<Vec<DataPlane>, CoreError> {
+        let mut state = self.state.lock().expect("lock");
+        state.leases.push(lease);
+        Ok(std::mem::take(&mut state.reshape_claims))
+    }
+
+    async fn complete_reshape(
+        &self,
+        id: &DataPlaneId,
+        shape: &ClusterShape,
+        capacity: &Capacity,
+    ) -> Result<bool, CoreError> {
+        self.state
+            .lock()
+            .expect("lock")
+            .reshaped
+            .push((*id, shape.clone(), *capacity));
+        Ok(true)
+    }
+
+    async fn fail_reshape(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
+        self.state
+            .lock()
+            .expect("lock")
+            .reshape_failed
+            .push((*id, reason.to_string()));
+        Ok(true)
+    }
+
     async fn confirm_deleted(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
         let mut state = self.state.lock().expect("lock");
         if state.confirmations_refused > 0 {
@@ -323,6 +373,8 @@ struct FakeProvisioner {
     deprovision: Mutex<Vec<Result<(), CoreError>>>,
     requests: Mutex<Vec<RecordedRequest>>,
     targets: Mutex<Vec<ProvisionTarget>>,
+    reshape: Mutex<Vec<Result<Capacity, CoreError>>>,
+    reshapes: Mutex<Vec<(DataPlaneId, ClusterShape)>>,
 }
 
 impl FakeProvisioner {
@@ -333,7 +385,14 @@ impl FakeProvisioner {
             deprovision: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
             targets: Mutex::new(Vec::new()),
+            reshape: Mutex::new(Vec::new()),
+            reshapes: Mutex::new(Vec::new()),
         }
+    }
+
+    fn reshaping(self, outcome: Result<Capacity, CoreError>) -> Self {
+        self.reshape.lock().expect("lock").push(outcome);
+        self
     }
 
     fn provisioning(self, outcome: Result<ProvisionedCluster, CoreError>) -> Self {
@@ -378,6 +437,19 @@ impl ClusterProvisioner for &FakeProvisioner {
 
     async fn resize(&self, _id: &DataPlaneId, _profile: &ClusterProfile) -> Result<(), CoreError> {
         Ok(())
+    }
+
+    async fn reshape(&self, id: &DataPlaneId, shape: &ClusterShape) -> Result<Capacity, CoreError> {
+        self.journal.lock().expect("lock").push("reshape".into());
+        self.reshapes
+            .lock()
+            .expect("lock")
+            .push((*id, shape.clone()));
+        let mut outcomes = self.reshape.lock().expect("lock");
+        if outcomes.is_empty() {
+            return Ok(built().capacity);
+        }
+        outcomes.remove(0)
     }
 }
 
@@ -948,4 +1020,120 @@ async fn a_failing_silent_sweep_does_not_stop_the_claim() {
         }
     );
     assert_eq!(queue.completed().len(), 1);
+}
+
+fn reshaped_plane(blueprint: ClusterBlueprint, pending: ClusterShape) -> DataPlane {
+    let mut plane = DataPlane::to_build(
+        match blueprint {
+            ClusterBlueprint::Launch => DataPlaneAllocation::Shared,
+            ClusterBlueprint::Starter => DataPlaneAllocation::Exclusive {
+                organisation_id: OrganisationId(Uuid::new_v4()),
+                deployment_id: DeploymentId(Uuid::new_v4()),
+            },
+        },
+        Region::new("fr-par"),
+        Capacity::new(1, 1, 1).expect("capacity"),
+        blueprint,
+        ClusterShape::new("DEV1-M", 1, 2, 100).expect("a shape"),
+    );
+    plane.status = DataPlaneStatus::Active;
+    plane.request_reshape(pending).expect("an active plane");
+    plane
+}
+
+/// @spec-shape-8
+#[tokio::test]
+async fn a_claimed_pending_shape_is_applied_by_the_provisioner_and_recorded_with_its_capacity() {
+    let journal = journal();
+    let pending = ClusterShape::new("DEV1-M", 1, 3, 100).expect("a shape");
+    let plane = reshaped_plane(ClusterBlueprint::Launch, pending.clone());
+    let id = plane.id;
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.reshape_pending().await.expect("a pass");
+
+    assert_eq!(
+        report,
+        ReshapeReport {
+            reshaped: 1,
+            failed: 0,
+            deferred: 0
+        }
+    );
+    assert_eq!(
+        *provisioner.reshapes.lock().expect("lock"),
+        vec![(id, pending.clone())]
+    );
+    assert_eq!(queue.reshaped(), vec![(id, pending, built().capacity)]);
+    assert!(queue.reshape_failed().is_empty());
+    assert_eq!(queue.leases(), vec![Duration::from_secs(900)]);
+}
+
+/// @spec-shape-10
+#[tokio::test]
+async fn a_reshape_that_fails_clears_the_pending_shape_with_a_readable_reason() {
+    let journal = journal();
+    let pending = ClusterShape::new("DEV1-L", 1, 3, 100).expect("a shape");
+    let plane = reshaped_plane(ClusterBlueprint::Launch, pending);
+    let id = plane.id;
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let provisioner = FakeProvisioner::new(&journal)
+        .reshaping(Err(ProvisionError::NodePoolNeverConverged.into()));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.reshape_pending().await.expect("a pass");
+
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.reshaped, 0);
+    assert!(queue.reshaped().is_empty());
+    assert_eq!(
+        queue.reshape_failed(),
+        vec![(id, "the node pool never became ready".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_reshape_failure_is_stored_as_a_generic_reason() {
+    let journal = journal();
+    let plane = reshaped_plane(
+        ClusterBlueprint::Launch,
+        ClusterShape::new("DEV1-M", 1, 3, 100).expect("a shape"),
+    );
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let provisioner = FakeProvisioner::new(&journal).reshaping(Err(CoreError::InternalError(
+        "token SCW-SECRET-KEY-0123456789 rejected".to_string(),
+    )));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    worker.reshape_pending().await.expect("a pass");
+
+    let failed = queue.reshape_failed();
+    assert_eq!(
+        failed[0].1,
+        "the cluster could not be reshaped because of an internal error"
+    );
+    assert!(!failed[0].1.contains(SECRET));
+}
+
+/// @spec-shape-13
+#[tokio::test]
+async fn an_active_starter_plane_is_reshaped_like_a_launch_plane() {
+    let journal = journal();
+    let pending = ClusterShape::new("DEV1-M", 2, 3, 40).expect("a shape");
+    let plane = reshaped_plane(ClusterBlueprint::Starter, pending.clone());
+    let id = plane.id;
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.reshape_pending().await.expect("a pass");
+
+    assert_eq!(report.reshaped, 1);
+    assert_eq!(queue.reshaped(), vec![(id, pending, built().capacity)]);
 }
