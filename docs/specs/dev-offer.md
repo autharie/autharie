@@ -1,0 +1,109 @@
+# Dev offer
+
+Spec id: `devoff`. Acceptance tags are `@spec-devoff-<n>`.
+
+## Goal
+
+A low-cost offer for development: one Kapsule cluster per deployment with a single `DEV1-M` node, no Scaleway load balancer and no Public Gateway. No SLA.
+
+## Context
+
+- Starter builds one Kapsule cluster per deployment (ADR 0018) with a mutualized control plane, a private network, a Public Gateway with a reserved IP, nodes without public IPs, and an Envoy Gateway behind a `LoadBalancer` Service (`autharie-scaleway/src/provisioner.rs`, `build_platform`). The load balancer and the Public Gateway cost money per deployment.
+- A Kapsule pool in controlled isolation gives each node a public IP and blocks inbound traffic with a security group. The default Kapsule security group is shared by every pool of the zone and project, so it is not changed.
+- Scaleway publishes `<cluster-id>.nodes.k8s.<region>.scw.cloud`, which resolves to the public IPs of the cluster's nodes. A node replaced by autohealing or an upgrade gets another IP; that name follows it.
+- The DNS adapter writes a `CNAME` when the target is a hostname (`autharie-ovh`, `field_type_for`). The DNS sweep reads `data_planes.gateway_address`. Herald overwrites that column with the first `status.addresses` of the Gateway when it reports one.
+
+Decisions taken on 2026-12-13:
+
+- One Kapsule cluster per Dev deployment, mutualized control plane, one `DEV1-M` node.
+- Envoy Gateway is kept. It takes ports 80 and 443 of the node through `hostPort`; its Service is `ClusterIP`.
+- The deployment's hostname is a `CNAME` to the Scaleway nodes name. The provisioner records it as `gateway_address`; Herald on a Dev cluster does not report an address.
+- Open questions are not blocking: they are listed under Risks and checked on the first build.
+
+## Glossary
+
+| Term | Definition | Rejected synonym |
+| --- | --- | --- |
+| Dev | The offer and the blueprint of a one-node cluster with a public node and no load balancer. | sandbox (a retired offer) |
+| nodes name | `<cluster-id>.nodes.k8s.<region>.scw.cloud`, the DNS name Scaleway keeps pointed at the cluster's node IPs. | wildcard |
+
+## Invariants
+
+- `Offer::Dev` is dedicated, has `ClusterBlueprint::Dev`, one replica, a managed database, and is opened by `Feature::OfferDev` only. [unit tests on `Offer`]
+- A Dev build creates no Public Gateway, no gateway IP and no gateway network. [unit test on the recorded resources]
+- A Dev build's pool has public IPs and the cluster's own security group; inbound is dropped except TCP 80 and 443. [unit test on the request bodies]
+- Every created security group is in the inventory before the next call, and is deleted after the pool and the cluster. [unit test on teardown order]
+- A Dev plane's `gateway_address` is the nodes name from the end of the build. [unit test, SQL integration test]
+- A reshape of a Dev cluster keeps public nodes and its security group. [unit test]
+- Starter and Launch builds are unchanged. [existing tests]
+
+## Changes
+
+`offers`, `features`, `dataplane` (domain):
+
+- `Offer::Dev`, between `Launch` and `Sandbox` in `ALL`. `mode` dedicated, `blueprint` `Some(Dev)`, `topology` single, `database` managed, `access` `Flag(Feature::OfferDev)`, `resources` 500 millicores, 1024 MiB, 5 GiB.
+- `Feature::OfferDev` (`offer_dev`).
+- `ClusterBlueprint::Dev` (`dev`). `PlatformShapes` gains `dev`.
+- `ResourceKind::SecurityGroup` (`security_group`).
+- `ProvisionedCluster.gateway_address: Option<String>`, stored by `DataPlane::provisioned` and `complete_provisioning`.
+- `BootstrapTarget::Platform` carries the blueprint.
+
+Migration `20261231000005_dev_offer`: `dev` in `data_planes_blueprint_known`, `billing_tiers_offer_known`, and the blueprint clauses of `data_planes_owner_by_mode` (as `starter`); `security_group` in `cluster_inventory_kind_known`.
+
+Control plane configuration and chart: `platformClusters.dev` (`AUTHARIE_PLATFORM_DEV_{NODE_TYPE,MIN_NODES,MAX_NODES,VOLUME_GIB}`), default `DEV1-M`, 1, 1, 20.
+
+Scaleway provisioner, Dev blueprint:
+
+1. Private network, as Starter (Kapsule requires one).
+2. Security group in the cluster's zone: inbound default drop, outbound default accept, stateful; rules accept TCP 80 and 443 from anywhere. Recorded as `SecurityGroup`.
+3. Cluster, then pool with `security_group_id` and public IPs.
+4. `gateway_address` = `<kapsule cluster id>.nodes.k8s.<region>.scw.cloud`; `egress_address` none.
+
+Teardown order: pool, cluster, security group, then the existing kinds.
+
+Bootstrap values for a Dev build: `gateway.service.type: ClusterIP`, `gateway.hostPorts: true`, `herald.reportGatewayAddress: false`.
+
+Data plane chart:
+
+- `gateway.hostPorts` (default false): the `EnvoyProxy` patches the Envoy deployment so container ports 10080 and 10443 take host ports 80 and 443, with a rolling update of `maxSurge: 0`, `maxUnavailable: 1` (two pods cannot hold the same host port on one node).
+- `herald.reportGatewayAddress` (default true): when false, Herald gets no `AUTHARIE_GATEWAY_NAME`/`NAMESPACE`.
+
+Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBlueprint` and `Feature`.
+
+## Out of scope
+
+- The price of the tier (set in the backoffice).
+- An SLA, backups beyond the existing archives, multi-node Dev clusters.
+- Moving a deployment between Dev and another offer.
+
+## Acceptance
+
+- `@spec-devoff-1` Scenario: the Dev offer. Then it is dedicated, has blueprint Dev, one replica, a managed database, and is opened by `offer_dev`.
+- `@spec-devoff-2` Scenario: a Dev build. Then the recorded resources are a private network, a security group, a cluster and a pool, and none of them is a gateway kind.
+- `@spec-devoff-3` Scenario: a Dev build. Then the security group request drops inbound by default with rules for TCP 80 and 443, and the pool request has `security_group_id` and no `public_ip_disabled`.
+- `@spec-devoff-4` Scenario: a Dev build completes. Then the plane's `gateway_address` is `<cluster id>.nodes.k8s.fr-par.scw.cloud` and `egress_address` is null.
+- `@spec-devoff-5` Scenario: a Dev plane torn down. Then the security group is deleted after the pool and the cluster.
+- `@spec-devoff-6` Scenario: a reshape of a Dev cluster. Then the new pool has the security group and public IPs.
+- `@spec-devoff-7` Scenario: bootstrap values of a Dev build. Then `gateway.service.type` is `ClusterIP`, `gateway.hostPorts` is true, `herald.reportGatewayAddress` is false; a Starter build has none of these.
+- `@spec-devoff-8` Scenario: `helm template` with `gateway.hostPorts=true`. Then the `EnvoyProxy` carries the host port patch; with `herald.reportGatewayAddress=false`, Herald has no gateway variables.
+
+## Risks
+
+| Item | Owner |
+| --- | --- |
+| The nodes name may cover only the cluster's "default pool". A reshape replaces the pool. Check `dig` after the first build and after a reshape. | Nathael |
+| The rules Kapsule needs in a custom security group are not documented. If nodes never become ready, compare with the default Kapsule group. | Nathael |
+| `hostPort` depends on the Kapsule CNI supporting it. Check that port 80 answers on the node IP after the first build. | Nathael |
+| One node: a node replacement or an upgrade is downtime. | accepted (no SLA) |
+| Egress has no fixed IP: allow lists on the customer side cannot name it. | accepted |
+
+## Verify (exit)
+
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo nextest run --workspace
+make openapi
+helm lint charts/autharie-dataplane charts/autharie-control-plane
+helm template charts/autharie-dataplane --set gateway.hostPorts=true --set herald.reportGatewayAddress=false (plus required values)
+```
