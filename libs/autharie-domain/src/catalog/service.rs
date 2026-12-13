@@ -868,6 +868,7 @@ mod tests {
             shape: None,
             pending_shape: None,
             reshape_failure: None,
+            provider: crate::dataplane::cloud_provider::Provider::Scaleway,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,

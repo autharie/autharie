@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address,\n                   node_type,\n                   min_nodes,\n                   max_nodes,\n                   volume_gib,\n                   pending_shape,\n                   reshape_failure\n            FROM data_planes\n            WHERE region = $1\n              AND mode = 'dedicated'\n              AND organisation_id = $2\n            ",
+  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address,\n                   node_type,\n                   min_nodes,\n                   max_nodes,\n                   volume_gib,\n                   pending_shape,\n                   reshape_failure,\n                   provider\n            FROM data_planes\n            WHERE region = $1\n              AND mode = 'dedicated'\n              AND organisation_id = $2\n            ",
   "describe": {
     "columns": [
       {
@@ -132,6 +132,11 @@
         "ordinal": 25,
         "name": "reshape_failure",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 26,
+        "name": "provider",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -166,8 +171,9 @@
       true,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "ebe09d6932ff495a1701323d60c58d2c8915f67051d2d653e028a6c054349794"
+  "hash": "31dd10c7c020b84dd908e53343a0f16657e5c596efbb679d5d781adbf37460a1"
 }

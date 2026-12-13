@@ -175,6 +175,7 @@ pub struct PlatformShapes {
     pub limits: ShapeLimits,
     pub launch: ClusterShape,
     pub starter: ClusterShape,
+    pub regions: Vec<Region>,
 }
 
 impl PlatformShapes {
@@ -199,7 +200,17 @@ impl PlatformShapes {
             limits,
             launch,
             starter,
+            regions: Vec::new(),
         })
+    }
+
+    pub fn with_regions(mut self, regions: Vec<Region>) -> Self {
+        self.regions = regions;
+        self
+    }
+
+    pub fn builds_in(&self, region: &Region) -> bool {
+        self.regions.contains(region)
     }
 
     pub fn default_for(&self, blueprint: ClusterBlueprint) -> &ClusterShape {

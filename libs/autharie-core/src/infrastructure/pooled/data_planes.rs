@@ -63,6 +63,17 @@ impl DataPlaneRepository for PooledDataPlanes {
         )
     }
 
+    async fn shared_locations(
+        &self,
+        request: autharie_domain::dataplane::value_objects::PlacementRequest,
+    ) -> Result<Vec<autharie_domain::dataplane::value_objects::PlaneLocation>, CoreError> {
+        in_tx!(
+            &self.pool,
+            PostgresDataPlaneRepository,
+            shared_locations(request)
+        )
+    }
+
     async fn region_is_served(&self, region: &Region) -> Result<bool, CoreError> {
         in_tx!(
             &self.pool,

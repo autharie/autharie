@@ -89,6 +89,7 @@ fn request(organisation: OrganisationId) -> PlacementRequest {
         mode: DataPlaneMode::Shared,
         resources: DeploymentResources::DEFAULT,
         blueprint: None,
+        provider: None,
         policy: PlacementPolicy::default(),
         seen_since: Utc::now() - Duration::seconds(90),
     }
@@ -97,11 +98,13 @@ fn request(organisation: OrganisationId) -> PlacementRequest {
 async fn only(tx: &SharedTx<'_>, kept: &[DataPlaneId]) -> Result<(), CoreError> {
     let kept: Vec<Uuid> = kept.iter().map(|id| id.0).collect();
     let mut guard = tx.lock().await;
-    sqlx::query("UPDATE data_planes SET status = 'draining' WHERE id <> ALL($1)")
-        .bind(&kept)
-        .execute(&mut ***guard)
-        .await
-        .map_err(failed)?;
+    sqlx::query(
+        "UPDATE data_planes SET status = CASE WHEN id = ANY($1) THEN 'active' ELSE 'draining' END",
+    )
+    .bind(&kept)
+    .execute(&mut ***guard)
+    .await
+    .map_err(failed)?;
 
     Ok(())
 }
@@ -186,12 +189,13 @@ async fn a_restricted_plane_is_never_chosen_for_an_organisation_it_does_not_list
         let open = plane(&dataplanes).await?;
         access.replace(&restricted.id, &allowed(&[a, b])).await?;
 
-        only(&tx, &[restricted.id, open.id]).await?;
+        only(&tx, &[restricted.id]).await?;
         let a_on_restricted = dataplanes
             .find_available(request(a))
             .await?
             .is_some_and(|plane| plane.id == restricted.id);
 
+        only(&tx, &[restricted.id, open.id]).await?;
         let mut c_always_on_open = true;
         for _ in 0..4 {
             c_always_on_open &= dataplanes

@@ -184,6 +184,13 @@ impl DataPlaneRepository for InMemoryDataPlanes {
         Ok(None)
     }
 
+    async fn shared_locations(
+        &self,
+        _: autharie_domain::dataplane::value_objects::PlacementRequest,
+    ) -> Result<Vec<autharie_domain::dataplane::value_objects::PlaneLocation>, CoreError> {
+        Ok(Vec::new())
+    }
+
     async fn region_is_served(&self, _: &Region) -> Result<bool, CoreError> {
         Ok(false)
     }

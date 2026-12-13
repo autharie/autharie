@@ -1120,6 +1120,7 @@ fn placement(
         mode,
         resources: DeploymentResources::DEFAULT,
         blueprint,
+        provider: None,
         policy: PlacementPolicy::default(),
         seen_since: Utc::now() - Duration::seconds(90),
     }

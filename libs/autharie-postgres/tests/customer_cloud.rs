@@ -456,6 +456,7 @@ async fn placement_never_returns_a_customer_data_plane() {
                             mode,
                             resources: DeploymentResources::DEFAULT,
                             blueprint: None,
+                            provider: None,
                             policy: PlacementPolicy::Spread,
                             seen_since: Utc::now() - Duration::minutes(5),
                         })
@@ -516,6 +517,7 @@ async fn a_shared_data_plane_in_the_same_region_is_still_placed() {
                 mode: DataPlaneMode::Shared,
                 resources: DeploymentResources::DEFAULT,
                 blueprint: None,
+                provider: None,
                 policy: PlacementPolicy::Spread,
                 seen_since: Utc::now() - Duration::minutes(5),
             })

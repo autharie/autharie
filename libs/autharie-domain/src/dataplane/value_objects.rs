@@ -10,6 +10,7 @@ use crate::{
     CoreError,
     dataplane::{
         blueprint::ClusterBlueprint,
+        cloud_provider::Provider,
         credential::CloudCredentialId,
         shape::{ClusterShape, PlatformShapes},
     },
@@ -300,6 +301,14 @@ pub struct CreateDataplaneCommand {
     /// for a dedicated data plane without saying whose it is.
     pub allocation: DataPlaneAllocation,
     pub capacity: Capacity,
+    pub provider: Option<Provider>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaneLocation {
+    pub provider: Provider,
+    pub region: Region,
+    pub has_room: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,6 +644,7 @@ pub struct PlacementRequest {
     pub mode: DataPlaneMode,
     pub resources: DeploymentResources,
     pub blueprint: Option<ClusterBlueprint>,
+    pub provider: Option<Provider>,
     pub policy: PlacementPolicy,
     /// A data plane that has not reported since this instant is treated as
     /// gone.

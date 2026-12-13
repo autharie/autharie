@@ -11,7 +11,7 @@ use crate::{
         value_objects::{
             BuildDataplaneCommand, CreateDataplaneCommand, DataPlaneAllocation, DataPlaneId,
             DataPlaneMode, DeploymentResources, ListDataPlaneDeploymentsCommand, PlacementRequest,
-            PlaneLoad, Region, ServiceIntent,
+            PlaneLoad, PlaneLocation, Region, ServiceIntent,
         },
     },
     deployments::{Deployment, DeploymentId, commands::ReportDeploymentOutcomeCommand},
@@ -234,6 +234,11 @@ pub trait DataPlaneRepository: Send + Sync {
     /// Asked only once placement has already failed, to tell "come back later"
     /// apart from "this installation does not serve that region" -- two answers
     /// a caller acts on differently.
+    fn shared_locations(
+        &self,
+        request: PlacementRequest,
+    ) -> impl Future<Output = Result<Vec<PlaneLocation>, CoreError>> + Send;
+
     fn region_is_served(
         &self,
         region: &Region,

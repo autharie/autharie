@@ -9,6 +9,7 @@ use autharie_domain::{
     CoreError,
     dataplane::{
         blueprint::ClusterBlueprint,
+        cloud_provider::Provider,
         credential::CloudCredentialId,
         credential_repository::DataPlaneFailures,
         entities::DataPlane,
@@ -16,7 +17,8 @@ use autharie_domain::{
         shape::ClusterShape,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
-            DeploymentResources, PlacementPolicy, PlacementRequest, PlaneLoad, Region,
+            DeploymentResources, PlacementPolicy, PlacementRequest, PlaneLoad, PlaneLocation,
+            Region,
         },
     },
     deployments::DeploymentId,
@@ -56,6 +58,7 @@ struct DataPlaneRow {
     volume_gib: Option<i32>,
     pending_shape: Option<serde_json::Value>,
     reshape_failure: Option<String>,
+    provider: String,
 }
 
 impl DataPlaneRow {
@@ -140,6 +143,12 @@ impl DataPlaneRow {
             shape,
             pending_shape,
             reshape_failure: self.reshape_failure,
+            provider: Provider::parse(&self.provider).ok_or_else(|| {
+                CoreError::InternalError(format!(
+                    "data plane {} has an unknown provider '{}'",
+                    self.id, self.provider
+                ))
+            })?,
             id: DataPlaneId(self.id),
             allocation,
             region: Region::new(self.region),
@@ -207,7 +216,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    max_nodes,
                    volume_gib,
                    pending_shape,
-                   reshape_failure
+                   reshape_failure,
+                   provider
             FROM data_planes
             WHERE id = $1
             "#,
@@ -254,7 +264,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    max_nodes,
                    volume_gib,
                    pending_shape,
-                   reshape_failure
+                   reshape_failure,
+                   provider
             FROM data_planes
             WHERE herald_subject = $1
             "#,
@@ -304,7 +315,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    max_nodes,
                    volume_gib,
                    pending_shape,
-                   reshape_failure
+                   reshape_failure,
+                   provider
             FROM data_planes
             WHERE region = $1
               AND mode = 'shared'
@@ -332,6 +344,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         let storage = i64::from(request.resources.storage_gib);
         let organisation_id = request.organisation_id.0;
         let blueprint = request.blueprint.map(ClusterBlueprint::as_str);
+        let provider = request.provider.as_ref().map(Provider::as_str);
 
         // The ordering is the policy, expressed as a sign rather than as two
         // near-identical queries: least-used first spreads, most-used first
@@ -377,7 +390,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            dp.max_nodes,
                            dp.volume_gib,
                            dp.pending_shape,
-                           dp.reshape_failure
+                           dp.reshape_failure,
+                           dp.provider
                     FROM data_planes dp
                     LEFT JOIN deployments d
                       ON d.dataplane_id = dp.id
@@ -394,6 +408,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                                       WHERE a.data_plane_id = dp.id
                                         AND a.organisation_id = $8))
                       AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $9::text)
+                      AND ($10::text IS NULL OR dp.provider = $10)
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,
                              dp.capacity_storage_gib, dp.capacity_max_deployments,
@@ -414,7 +429,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                     mode,
                     ordering,
                     organisation_id,
-                    blueprint
+                    blueprint,
+                    provider
                 )
                 .fetch_optional(&mut ***tx)
                 .await
@@ -448,7 +464,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            dp.max_nodes,
                            dp.volume_gib,
                            dp.pending_shape,
-                           dp.reshape_failure
+                           dp.reshape_failure,
+                           dp.provider
                     FROM data_planes dp
                     LEFT JOIN deployments d
                       ON d.dataplane_id = dp.id
@@ -464,6 +481,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                                       WHERE a.data_plane_id = dp.id
                                         AND a.organisation_id = $7))
                       AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $8::text)
+                      AND ($9::text IS NULL OR dp.provider = $9)
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,
                              dp.capacity_storage_gib, dp.capacity_max_deployments,
@@ -483,7 +501,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                     mode,
                     ordering,
                     organisation_id,
-                    blueprint
+                    blueprint,
+                    provider
                 )
                 .fetch_optional(&mut ***tx)
                 .await
@@ -527,7 +546,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    max_nodes,
                    volume_gib,
                    pending_shape,
-                   reshape_failure
+                   reshape_failure,
+                   provider
             FROM data_planes
             ORDER BY region ASC, id ASC
             "#
@@ -676,9 +696,10 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 max_nodes,
                 volume_gib,
                 pending_shape,
-                reshape_failure
+                reshape_failure,
+                provider
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
             ON CONFLICT (id)
             DO UPDATE SET
                 mode = $2,
@@ -724,6 +745,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 dataplane.shape.as_ref().map(|shape| shape.volume_gib as i32),
                 pending_shape,
                 dataplane.reshape_failure.as_deref(),
+                dataplane.provider.as_str(),
             )
             .execute(&mut ***tx)
             .await
@@ -864,6 +886,78 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         Ok(affected > 0)
     }
 
+    async fn shared_locations(
+        &self,
+        request: PlacementRequest,
+    ) -> Result<Vec<PlaneLocation>, CoreError> {
+        let cpu = i64::from(request.resources.cpu_millis);
+        let memory = i64::from(request.resources.memory_mib);
+        let storage = i64::from(request.resources.storage_gib);
+        let blueprint = request.blueprint.map(ClusterBlueprint::as_str);
+
+        let rows = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query!(
+                r#"
+                SELECT planes.provider AS "provider!",
+                       planes.region AS "region!",
+                       bool_or(planes.has_room) AS "has_room!"
+                FROM (
+                    SELECT dp.provider,
+                           dp.region,
+                           (dp.capacity_cpu_millis - COALESCE(SUM(d.cpu_millis), 0) >= $1
+                            AND dp.capacity_memory_mib - COALESCE(SUM(d.memory_mib), 0) >= $2
+                            AND dp.capacity_storage_gib - COALESCE(SUM(d.storage_gib), 0) >= $3
+                            AND (dp.capacity_max_deployments IS NULL
+                                 OR dp.capacity_max_deployments - COUNT(d.id) >= 1)) AS has_room
+                    FROM data_planes dp
+                    LEFT JOIN deployments d
+                      ON d.dataplane_id = dp.id
+                     AND d.deleted_at IS NULL
+                    WHERE dp.mode = 'shared'
+                      AND dp.status = 'active'
+                      AND dp.last_seen_at >= $4
+                      AND dp.blueprint IS NOT DISTINCT FROM $5::text
+                      AND (NOT EXISTS (SELECT 1 FROM data_plane_organisations a
+                                       WHERE a.data_plane_id = dp.id)
+                           OR EXISTS (SELECT 1 FROM data_plane_organisations a
+                                      WHERE a.data_plane_id = dp.id
+                                        AND a.organisation_id = $6))
+                    GROUP BY dp.id
+                ) planes
+                GROUP BY planes.provider, planes.region
+                ORDER BY planes.provider, planes.region
+                "#,
+                cpu,
+                memory,
+                storage,
+                request.seen_since,
+                blueprint,
+                request.organisation_id.0
+            )
+            .fetch_all(&mut ***tx)
+            .await
+        }
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to list the shared data plane locations: {}", e),
+        })?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(PlaneLocation {
+                    provider: Provider::parse(&row.provider).ok_or_else(|| {
+                        CoreError::InternalError(format!(
+                            "a data plane has an unknown provider '{}'",
+                            row.provider
+                        ))
+                    })?,
+                    region: Region::new(row.region),
+                    has_room: row.has_room,
+                })
+            })
+            .collect()
+    }
+
     async fn region_is_served(&self, region: &Region) -> Result<bool, CoreError> {
         let mut tx = self.tx.lock().await;
 
@@ -978,7 +1072,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                    max_nodes,
                    volume_gib,
                    pending_shape,
-                   reshape_failure
+                   reshape_failure,
+                   provider
             FROM data_planes
             WHERE region = $1
               AND mode = 'dedicated'
