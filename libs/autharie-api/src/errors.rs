@@ -99,6 +99,9 @@ pub enum ApiError {
 
     #[error("{reason}")]
     OfferOutOfStock { reason: String },
+
+    #[error("{reason}")]
+    RegionNotBuildable { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -311,6 +314,15 @@ impl IntoResponse for ApiError {
                 Json(ApiErrorResponse::new(
                     "E_NO_DATAPLANE_FOR_ORGANISATION",
                     StatusCode::CONFLICT,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::RegionNotBuildable { reason } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ApiErrorResponse::new(
+                    "E_REGION_NOT_BUILDABLE",
+                    StatusCode::UNPROCESSABLE_ENTITY,
                     reason,
                 )),
             )
@@ -568,6 +580,9 @@ impl From<CoreError> for ApiError {
                 reason: value.to_string(),
             },
             CoreError::OfferOutOfStock { .. } => ApiError::OfferOutOfStock {
+                reason: value.to_string(),
+            },
+            CoreError::RegionNotBuildable { .. } => ApiError::RegionNotBuildable {
                 reason: value.to_string(),
             },
             CoreError::Reshape(ReshapeError::TooSmall { .. }) => ApiError::ShapeTooSmall {
@@ -965,6 +980,13 @@ mod tests {
                 CoreError::NoDataPlaneOpenToOrganisation,
                 StatusCode::CONFLICT,
                 "E_NO_DATAPLANE_FOR_ORGANISATION",
+            ),
+            (
+                CoreError::RegionNotBuildable {
+                    region: "pl-waw".to_string(),
+                },
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "E_REGION_NOT_BUILDABLE",
             ),
             (
                 CoreError::OfferOutOfStock {

@@ -3,6 +3,7 @@ use crate::{
     backups::ArchivePrefix,
     dataplane::{
         blueprint::ClusterBlueprint,
+        cloud_provider::Provider,
         credential::CloudCredentialId,
         entities::DataPlane,
         ports::DataPlaneRepository,
@@ -192,6 +193,7 @@ where
         &self,
         organisation_id: OrganisationId,
         pinned: Option<&Region>,
+        provider: Option<Provider>,
         mode: DataPlaneMode,
         resources: DeploymentResources,
         offer: Offer,
@@ -204,6 +206,7 @@ where
                 mode,
                 resources,
                 blueprint: offer.shared_blueprint(),
+                provider,
                 policy: PlacementPolicy::default(),
                 seen_since: Utc::now() - self.windows.heartbeat_window,
             })
@@ -404,19 +407,25 @@ where
         region: &Region,
         resources: DeploymentResources,
         blueprint: ClusterBlueprint,
+        chosen: Option<Provider>,
     ) -> Result<DataPlane, CoreError> {
         let PlatformBuilds::Available(shapes) = &self.platform_builds else {
             return Err(CoreError::ProvisioningUnavailable {
                 reason: "platform clusters are not configured on this installation".to_string(),
             });
         };
+        if chosen.is_some() && !shapes.builds_in(region) {
+            return Err(CoreError::RegionNotBuildable {
+                region: region.as_str().to_string(),
+            });
+        }
         let shape = shapes.default_for(blueprint).clone();
         shapes.limits.admit_in_fleet(
             self.dataplane_repository.nodes_in_use().await?,
             shape.max_nodes,
         )?;
 
-        let dataplane = DataPlane::to_build(
+        let mut dataplane = DataPlane::to_build(
             DataPlaneAllocation::Exclusive {
                 organisation_id,
                 deployment_id,
@@ -426,6 +435,8 @@ where
             blueprint,
             shape,
         );
+
+        dataplane.provider = chosen.unwrap_or(Provider::Scaleway);
 
         self.dataplane_repository.save(&dataplane).await?;
 
@@ -548,6 +559,10 @@ where
                     &command.region,
                     resources,
                     blueprint,
+                    command
+                        .pinned_region()
+                        .then(|| command.provider())
+                        .flatten(),
                 )
                 .await?
             }
@@ -555,6 +570,7 @@ where
                 self.place_on_shared(
                     command.organisation_id,
                     command.pinned_region().then_some(&command.region),
+                    command.provider(),
                     mode,
                     resources,
                     command.offer,
@@ -1074,6 +1090,7 @@ mod tests {
             shape: None,
             pending_shape: None,
             reshape_failure: None,
+            provider: crate::dataplane::cloud_provider::Provider::Scaleway,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
@@ -1102,6 +1119,7 @@ mod tests {
             shape: None,
             pending_shape: None,
             reshape_failure: None,
+            provider: crate::dataplane::cloud_provider::Provider::Scaleway,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Dedicated { organisation_id },
@@ -1701,6 +1719,7 @@ mod tests {
     }
 
     /// @spec-oplace-3
+    /// @spec-oplace-16
     #[tokio::test]
     async fn the_region_of_the_command_does_not_reach_shared_placement() {
         let mut planes = MockDataPlaneRepository::new();
@@ -1746,6 +1765,34 @@ mod tests {
         let result = service.create_deployment(caller(), command).await;
 
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// @spec-oplace-13
+    #[tokio::test]
+    async fn a_chosen_provider_and_region_reach_shared_placement() {
+        let mut planes = MockDataPlaneRepository::new();
+        planes
+            .expect_find_available()
+            .times(1)
+            .withf(|request| {
+                request.region.as_ref().map(|r| r.as_str()) == Some("nl-ams")
+                    && request.provider == Some(Provider::Scaleway)
+            })
+            .returning(|_| {
+                let dataplane = sample_dataplane();
+                Box::pin(async move { Ok(Some(dataplane)) })
+            });
+
+        let result = service_over(planes)
+            .create_deployment(
+                caller(),
+                command_for("nl-ams", DataPlaneMode::Shared)
+                    .pin_region()
+                    .with_provider(Provider::Scaleway),
+            )
+            .await;
+
+        assert!(result.is_ok());
     }
 
     /// @spec-oplace-10
@@ -1819,6 +1866,7 @@ mod tests {
     }
 
     /// @spec-oplace-10
+    /// @spec-oplace-14
     #[tokio::test]
     async fn a_pinned_region_that_is_served_without_room_is_out_of_stock() {
         let mut planes = serving(1, None);
@@ -2171,6 +2219,82 @@ mod tests {
         assert_eq!(plane.shape, Some(starter_shapes().starter));
         assert_eq!(deployment.dataplane_id, plane.id);
         assert_eq!(deployment.status, DeploymentStatus::Pending);
+    }
+
+    fn starter_in(region: &str) -> CreateDeploymentCommand {
+        let mut command = starter_command()
+            .pin_region()
+            .with_provider(Provider::Scaleway);
+        command.region = Region::new(region);
+        command
+    }
+
+    fn regional_starter_service(
+        deployments: MockDeploymentRepository,
+        planes: MockDataPlaneRepository,
+    ) -> impl DeploymentService {
+        DeploymentServiceImpl::new(
+            deployments,
+            StubUserRepository,
+            planes,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        )
+        .with_platform_builds(PlatformBuilds::Available(
+            starter_shapes().with_regions(vec![Region::new("fr-par"), Region::new("pl-waw")]),
+        ))
+    }
+
+    /// @spec-oplace-19
+    #[tokio::test]
+    async fn a_starter_deployment_is_built_in_the_region_it_asked_for() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo
+            .expect_insert()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut planes = MockDataPlaneRepository::new();
+        with_nodes_in_use(&mut planes, 0);
+        let sink = std::sync::Arc::clone(&saved);
+        planes.expect_save().times(1).returning(move |plane| {
+            sink.lock().expect("lock").push(plane.clone());
+            Box::pin(async { Ok(()) })
+        });
+
+        regional_starter_service(mock_repo, planes)
+            .create_deployment(caller(), starter_in("pl-waw"))
+            .await
+            .expect("placed");
+
+        let saved = saved.lock().expect("lock");
+        let [plane] = saved.as_slice() else {
+            panic!("one plane, got {}", saved.len());
+        };
+        assert_eq!(plane.region.as_str(), "pl-waw");
+        assert_eq!(plane.provider, Provider::Scaleway);
+    }
+
+    /// @spec-oplace-19
+    #[tokio::test]
+    async fn a_starter_deployment_in_a_region_the_platform_does_not_build_in_is_refused() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().never();
+        let mut planes = MockDataPlaneRepository::new();
+        planes.expect_save().never();
+
+        let refused = regional_starter_service(mock_repo, planes)
+            .create_deployment(caller(), starter_in("us-east-1"))
+            .await
+            .expect_err("nothing is built there");
+
+        assert!(
+            matches!(refused, CoreError::RegionNotBuildable { ref region } if region == "us-east-1"),
+            "{refused}"
+        );
     }
 
     /// @spec-shape-5

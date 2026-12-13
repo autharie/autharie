@@ -1,7 +1,10 @@
 use crate::{
     CoreError,
     billing::{Tier, TierCode, TierLimits},
-    dataplane::value_objects::{DataPlaneId, DeploymentResources, Region},
+    dataplane::{
+        cloud_provider::Provider,
+        value_objects::{DataPlaneId, DeploymentResources, Region},
+    },
     deployments::{environment::Environment, topology::Topology},
     offers::{DatabasePlacement, Offer},
     organisation::OrganisationId,
@@ -59,6 +62,8 @@ pub struct CreateDeploymentCommand {
     editor_limits: Option<TierLimits>,
 
     pinned_region: bool,
+
+    provider: Option<Provider>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +118,7 @@ impl CreateDeploymentCommand {
             offer_from_tier: false,
             editor_limits: None,
             pinned_region: false,
+            provider: None,
         })
     }
 
@@ -148,6 +154,15 @@ impl CreateDeploymentCommand {
 
     pub fn offer_from_tier(&self) -> bool {
         self.offer_from_tier
+    }
+
+    pub fn with_provider(mut self, provider: Provider) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    pub fn provider(&self) -> Option<Provider> {
+        self.provider
     }
 
     pub fn pinned_region(&self) -> bool {
