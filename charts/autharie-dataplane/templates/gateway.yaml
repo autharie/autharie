@@ -35,8 +35,6 @@ spec:
           resources:
             {{- toYaml $gateway.resources | nindent 14 }}
         {{- if $gateway.hostPorts }}
-        # One node holds one pod per host port, so the old pod has to go
-        # before the new one starts: a surge pod would stay Pending.
         patch:
           type: StrategicMerge
           value:
