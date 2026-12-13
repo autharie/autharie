@@ -15,7 +15,7 @@ A deployment on a cluster the platform built (Launch, Starter) starts and archiv
 
 Decisions taken on 2026-12-13:
 
-- One object store for the whole installation: a Scaleway Object Storage bucket in `fr-par`. The control plane, the free data plane and every cluster the platform builds use it.
+- One object store for the whole installation: the existing Scaleway Object Storage bucket `autharie-backups`, in the Scaleway project `beta`. The control plane, the free data plane and every cluster the platform builds use it.
 - One shared archive key. The control plane already holds it (`OBJECT_STORE_*`); the bootstrap copies it into each cluster the platform builds. Customers have no Kubernetes access to those clusters. A key per cluster is a later issue.
 - Customer cloud clusters, which run in the customer's account, do not receive the key. Their archives are a separate issue.
 
@@ -48,10 +48,10 @@ Decisions taken on 2026-12-13:
 
 ## Operations (production, by Nathael)
 
-1. Scaleway console, project of the platform clusters: create a bucket in `fr-par`. Bucket names are global, so `autharie-backups` may be taken: pick a free name.
-2. IAM: an application `autharie-archives` with `ObjectStorageFullAccess` on that project, and an API key for it.
-3. Copy the existing archives from RustFS to the bucket, once, with `rclone copy` (source: the RustFS bucket `autharie-backups`, destination: the new bucket). Check that the object count matches.
-4. infra PR: control plane `objectStore.endpoint: https://s3.fr-par.scw.cloud`, `region: fr-par`, `bucket: <name>`, `existingSecret` pointing at a secret with the new key. Free data plane values: `objectStore.enabled: true` with the same endpoint, region and a secret with the same key.
+1. Scaleway console, project `beta`: read the region of the bucket `autharie-backups`. The endpoint is `https://s3.<region>.scw.cloud`. Note what the bucket already holds, so the copy in step 3 can be told apart.
+2. IAM: an application `autharie-archives` with `ObjectStorageFullAccess` scoped to the project `beta`, and an API key for it with `beta` as its default Object Storage project.
+3. Copy the existing archives from RustFS to the Scaleway bucket, once, with `rclone copy` (source: the RustFS bucket `autharie-backups`, destination: the Scaleway bucket `autharie-backups`). Check that the copied object count matches the source.
+4. infra PR: control plane `objectStore.endpoint: https://s3.<region>.scw.cloud`, `region: <region>`, `bucket: autharie-backups`, `existingSecret` pointing at a secret with the new key. Free data plane values: `objectStore.enabled: true` with the same endpoint, region and a secret with the same key.
 5. Tag a data plane release `v0.0.6` once this is merged, so the published chart has the secret template, and set `dataplane.chartVersion: "0.0.6"` in the infra values. Production installs the published chart `0.0.5`, which has no secret template: with `objectStore.enabled` and no secret, the operator pod cannot start, `helm --wait` times out and the build is rolled back.
 6. Deploy the control plane with this change, then rebuild or retry the stuck deployments.
 7. For a cluster already built, `helm upgrade --reuse-values` the data plane release with the `objectStore` values. This writes to the cluster.
