@@ -1,7 +1,7 @@
 use autharie_domain::{
     CoreError,
     dataplane::{
-        bootstrap::{BootstrapRequest, ClusterBootstrapper},
+        bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         ports::{HeraldBindingStore, HeraldIdentityProvisioner},
         value_objects::DataPlaneId,
@@ -15,7 +15,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{
-    config::HelmConfig,
+    config::{ArchiveStore, HelmConfig},
     runner::{HelmOutcome, HelmRunner, TokioHelmRunner},
     workdir::Workdir,
 };
@@ -65,11 +65,14 @@ impl<I: HeraldIdentityProvisioner, B: HeraldBindingStore, R: HelmRunner> HelmBoo
         let workdir = Workdir::create()?;
         let kubeconfig =
             workdir.write_private(KUBECONFIG_FILE, request.kubeconfig.expose().as_bytes())?;
-        let secrets = [
+        let mut secrets = vec![
             minted.secret.as_str(),
             request.kubeconfig.expose(),
             password.as_str(),
         ];
+        if let Some(archives) = archives_for(&self.config, request.target) {
+            secrets.push(archives.secret_access_key.expose());
+        }
 
         for (index, prerequisite) in self.config.prerequisites.iter().enumerate() {
             let values = workdir.write_private(
@@ -95,9 +98,15 @@ impl<I: HeraldIdentityProvisioner, B: HeraldBindingStore, R: HelmRunner> HelmBoo
 
         let values = workdir.write_private(
             VALUES_FILE,
-            values(&self.config, request.data_plane_id, minted, &password)
-                .to_string()
-                .as_bytes(),
+            values(
+                &self.config,
+                request.data_plane_id,
+                request.target,
+                minted,
+                &password,
+            )
+            .to_string()
+            .as_bytes(),
         )?;
         let args = helm_args(&self.config, &kubeconfig, &values);
         self.run_step(&args, &workdir, &secrets, "the data plane chart")
@@ -144,9 +153,17 @@ fn generate_password() -> Zeroizing<String> {
     password
 }
 
+fn archives_for(config: &HelmConfig, target: BootstrapTarget) -> Option<&ArchiveStore> {
+    match target {
+        BootstrapTarget::Platform => config.archives.as_ref(),
+        BootstrapTarget::Customer => None,
+    }
+}
+
 pub(crate) fn values(
     config: &HelmConfig,
     id: DataPlaneId,
+    target: BootstrapTarget,
     minted: &MintedHeraldIdentity,
     broker_password: &str,
 ) -> Value {
@@ -162,6 +179,18 @@ pub(crate) fn values(
         },
         "iggy": { "auth": { "password": broker_password } },
     });
+
+    if let Some(archives) = archives_for(config, target) {
+        values["objectStore"] = json!({
+            "enabled": true,
+            "endpoint": archives.endpoint.as_deref().unwrap_or_default(),
+            "region": archives.region,
+            "credentials": {
+                "accessKeyId": archives.access_key_id,
+                "secretAccessKey": archives.secret_access_key.expose(),
+            },
+        });
+    }
 
     if let Some(registry) = &config.image_registry {
         values["image"]["registry"] = json!(registry);

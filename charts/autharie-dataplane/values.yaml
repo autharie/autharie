@@ -361,10 +361,11 @@ fullnameOverride: ""
 # a different state from a store being unreachable, and the two are reported
 # differently.
 #
-# The credentials live in a secret this chart does not create. It holds
-# ACCESS_KEY_ID and ACCESS_SECRET_KEY, and the operator copies it into each
-# tenant namespace because CloudNativePG resolves secret references inside the
-# cluster's own namespace.
+# The credentials live in a secret holding ACCESS_KEY_ID and ACCESS_SECRET_KEY,
+# which the operator copies into each tenant namespace because CloudNativePG
+# resolves secret references inside the cluster's own namespace. This chart
+# creates that secret only when both objectStore.credentials values are set;
+# otherwise the secret has to exist already.
 objectStore:
   enabled: false
   # Where the store answers. Empty means AWS, which is the only one that needs
@@ -374,4 +375,9 @@ objectStore:
   # is and mind very much that there is one.
   region: us-east-1
   credentialsSecret: autharie-object-store
+  # When both are set, the chart creates credentialsSecret from them. Leave
+  # them empty to bring your own secret.
+  credentials:
+    accessKeyId: ""
+    secretAccessKey: ""
 

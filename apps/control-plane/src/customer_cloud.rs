@@ -2,8 +2,8 @@ use std::{sync::Arc, time::Duration};
 
 use autharie_api::{args::Args, state::AppState};
 use autharie_core::{
-    FerrisKeyHeraldIdentities, HelmBootstrapper, PooledCredentialStore, PooledDataPlanes,
-    PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
+    FerrisKeyHeraldIdentities, HelmBootstrapper, HelmConfig, PooledCredentialStore,
+    PooledDataPlanes, PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
     clusters::{ClusterWorker, ProvisionReport, ReshapeReport, TeardownReport, WorkerSettings},
     dataplane::{
         cloud_provider::Provider,
@@ -149,7 +149,10 @@ fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
     let bootstrapper = HelmBootstrapper::new(
         FerrisKeyHeraldIdentities::new(realm.clone()),
         PooledDataPlanes::new(pool.clone()),
-        args.customer_cloud.helm_config(&args.auth),
+        HelmConfig {
+            archives: args.object_store.archive_store(),
+            ..args.customer_cloud.helm_config(&args.auth)
+        },
     );
     let provisioner = match ScalewayProvisioner::new(
         args.scaleway_config(),

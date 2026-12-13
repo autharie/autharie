@@ -10,8 +10,9 @@
 use std::{future::Future, sync::Arc, time::Duration};
 
 use autharie_core::{
-    AnnouncementImages, ArchiveConfig,
+    AnnouncementImages, ArchiveConfig, ArchiveStore,
     backups::{BucketName, ObjectStoreError, ports::BackupStoreAdmin},
+    dataplane::credential::SecretString,
 };
 use autharie_s3::{
     ObjectStoreConfig, S3AnnouncementImageStore, S3ObjectStore, STARTUP_GRACE, StoreEncryption,
@@ -24,6 +25,20 @@ use crate::args::{Args, ObjectStoreArgs};
 const RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
 impl ObjectStoreArgs {
+    pub fn archive_store(&self) -> Option<ArchiveStore> {
+        match self.config() {
+            Some(Ok(config)) => Some(ArchiveStore {
+                endpoint: config
+                    .endpoint
+                    .filter(|endpoint| !endpoint.trim().is_empty()),
+                region: config.region,
+                access_key_id: config.access_key_id,
+                secret_access_key: SecretString::new(config.secret_access_key),
+            }),
+            _ => None,
+        }
+    }
+
     /// `None` when archiving is switched off, which is what an empty bucket
     /// name means. An empty endpoint means AWS, and those two are different
     /// questions that a single "is it configured" flag would conflate.
@@ -219,6 +234,37 @@ pub async fn ensure_announcement_image_bucket_within(args: Arc<Args>, grace: Dur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// @spec-dparch-3
+    #[test]
+    fn an_empty_bucket_gives_the_clusters_no_archive_store() {
+        let args = ObjectStoreArgs {
+            bucket: " ".to_string(),
+            ..ObjectStoreArgs::default()
+        };
+
+        assert!(args.archive_store().is_none());
+    }
+
+    /// @spec-dparch-1
+    #[test]
+    fn the_clusters_get_the_control_plane_store_and_key() {
+        let args = ObjectStoreArgs {
+            endpoint: Some("https://s3.fr-par.scw.cloud".to_string()),
+            region: "fr-par".to_string(),
+            secret_access_key: "the-secret".to_string(),
+            ..ObjectStoreArgs::default()
+        };
+
+        let store = args.archive_store().expect("archiving is on");
+        assert_eq!(
+            store.endpoint.as_deref(),
+            Some("https://s3.fr-par.scw.cloud")
+        );
+        assert_eq!(store.region, "fr-par");
+        assert_eq!(store.access_key_id, "autharie");
+        assert_eq!(store.secret_access_key.expose(), "the-secret");
+    }
 
     #[test]
     fn an_empty_bucket_name_switches_archiving_off() {

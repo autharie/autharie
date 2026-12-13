@@ -11,6 +11,7 @@ use autharie_domain::{
     CoreError,
     dataplane::{
         blueprint::ClusterBlueprint,
+        bootstrap::BootstrapTarget,
         cloud_provider::{
             CatalogError, ControlPlaneKind, ControlPlaneOffer, ControlPlaneOfferId,
             CredentialVerifier, Money, NodeOffer, NodeType, Provider, ProviderCatalog,
@@ -321,6 +322,10 @@ async fn provision_records_every_resource_then_bootstraps() {
     assert_eq!(calls[0].0, harness.data_plane_id);
     assert_eq!(calls[0].1, KUBECONFIG);
     assert_eq!(calls[0].2, 3);
+    assert_eq!(
+        harness.bootstrapper.targets(),
+        vec![BootstrapTarget::Customer]
+    );
 }
 
 #[tokio::test]
@@ -1723,6 +1728,10 @@ async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
     assert_eq!(cluster.capacity.memory_mib(), 40_960);
     assert_eq!(cluster.capacity.storage_gib(), 500);
     assert_eq!(harness.bootstrapper.owners(), vec![None]);
+    assert_eq!(
+        harness.bootstrapper.targets(),
+        vec![BootstrapTarget::Platform]
+    );
 }
 
 #[tokio::test]

@@ -8,11 +8,18 @@ use crate::{
     organisation::OrganisationId,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootstrapTarget {
+    Platform,
+    Customer,
+}
+
 pub struct BootstrapRequest {
     pub data_plane_id: DataPlaneId,
     pub owner: Option<OrganisationId>,
     pub region: Region,
     pub kubeconfig: SecretString,
+    pub target: BootstrapTarget,
 }
 
 #[cfg_attr(test, mockall::automock)]

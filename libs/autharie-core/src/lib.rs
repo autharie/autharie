@@ -20,7 +20,8 @@ pub use infrastructure::credentials::{
 
 pub use infrastructure::{
     bootstrap::{
-        HelmBootstrapper, HelmConfig, HelmOutcome, HelmRelease, HelmRunner, TokioHelmRunner,
+        ArchiveStore, HelmBootstrapper, HelmConfig, HelmOutcome, HelmRelease, HelmRunner,
+        TokioHelmRunner,
     },
     platform_catalog::PlatformCatalog,
     pooled::{PooledCredentialStore, PooledDataPlanes, PooledInventory, PostgresClusterQueue},

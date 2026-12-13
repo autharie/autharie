@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use autharie_domain::{
     CoreError,
     dataplane::{
-        bootstrap::{BootstrapRequest, ClusterBootstrapper},
+        bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         cloud_provider::Provider,
         credential::{CloudCredentialId, CloudCredentialStore, CredentialError, SecretString},
         entities::DataPlane,
@@ -238,6 +238,7 @@ pub(crate) struct Bootstrapped {
     pub kubeconfig: String,
     pub owner: Option<OrganisationId>,
     pub recorded_when_called: usize,
+    pub target: BootstrapTarget,
 }
 
 #[derive(Clone)]
@@ -252,6 +253,15 @@ impl FakeBootstrapper {
             inventory,
             calls: Arc::default(),
         }
+    }
+
+    pub(crate) fn targets(&self) -> Vec<BootstrapTarget> {
+        self.calls
+            .lock()
+            .expect("bootstrapper lock")
+            .iter()
+            .map(|call| call.target)
+            .collect()
     }
 
     pub(crate) fn owners(&self) -> Vec<Option<OrganisationId>> {
@@ -289,6 +299,7 @@ impl ClusterBootstrapper for FakeBootstrapper {
                 data_plane_id: request.data_plane_id,
                 kubeconfig: request.kubeconfig.expose().to_string(),
                 owner: request.owner,
+                target: request.target,
                 recorded_when_called: self.inventory.recorded(),
             });
         Ok(HeraldBinding {
