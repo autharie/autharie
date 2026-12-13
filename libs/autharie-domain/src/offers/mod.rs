@@ -16,7 +16,7 @@ pub mod service;
 pub mod stock;
 
 pub use availability::{OfferAvailability, offers_for};
-pub use stock::in_stock;
+pub use stock::{OfferLocation, in_stock, locations};
 
 use std::fmt;
 

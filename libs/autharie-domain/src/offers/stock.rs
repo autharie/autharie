@@ -1,38 +1,76 @@
 use chrono::{DateTime, Utc};
+use serde::Serialize;
+use utoipa::ToSchema;
 
 use crate::{
     CoreError,
     dataplane::{
+        cloud_provider::Provider,
         ports::DataPlaneRepository,
-        value_objects::{DataPlaneMode, PlacementPolicy, PlacementRequest},
+        value_objects::{DataPlaneMode, PlacementPolicy, PlacementRequest, Region},
     },
     offers::Offer,
     organisation::OrganisationId,
 };
 
-pub async fn in_stock<D: DataPlaneRepository>(
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct OfferLocation {
+    pub provider: Provider,
+    #[schema(value_type = String, example = "nl-ams")]
+    pub region: Region,
+    pub in_stock: bool,
+}
+
+pub async fn locations<D: DataPlaneRepository>(
     planes: &D,
     organisation_id: OrganisationId,
     offer: Offer,
     seen_since: DateTime<Utc>,
-) -> Result<bool, CoreError> {
-    if offer.mode() != DataPlaneMode::Shared || offer.blueprint().is_some() {
-        return Ok(true);
+    platform_regions: &[Region],
+) -> Result<Vec<OfferLocation>, CoreError> {
+    if offer.blueprint().is_some() {
+        return Ok(Provider::ALL
+            .into_iter()
+            .flat_map(|provider| {
+                platform_regions.iter().map(move |region| OfferLocation {
+                    provider,
+                    region: region.clone(),
+                    in_stock: true,
+                })
+            })
+            .collect());
+    }
+    if offer.mode() != DataPlaneMode::Shared {
+        return Ok(Vec::new());
     }
 
-    let plane = planes
-        .find_available(PlacementRequest {
+    let found = planes
+        .shared_locations(PlacementRequest {
             region: None,
             organisation_id,
             mode: DataPlaneMode::Shared,
             resources: offer.resources(),
             blueprint: offer.shared_blueprint(),
+            provider: None,
             policy: PlacementPolicy::default(),
             seen_since,
         })
         .await?;
 
-    Ok(plane.is_some())
+    Ok(found
+        .into_iter()
+        .map(|location| OfferLocation {
+            provider: location.provider,
+            region: location.region,
+            in_stock: location.has_room,
+        })
+        .collect())
+}
+
+pub fn in_stock(offer: Offer, locations: &[OfferLocation]) -> bool {
+    offer.mode() != DataPlaneMode::Shared
+        || offer.blueprint().is_some()
+        || locations.iter().any(|location| location.in_stock)
 }
 
 #[cfg(test)]
@@ -41,93 +79,112 @@ mod tests {
 
     use super::*;
     use crate::dataplane::{
-        blueprint::ClusterBlueprint,
-        entities::DataPlane,
-        ports::MockDataPlaneRepository,
-        value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneStatus, Region},
+        blueprint::ClusterBlueprint, ports::MockDataPlaneRepository, value_objects::PlaneLocation,
     };
 
     fn organisation() -> OrganisationId {
         OrganisationId(Uuid::from_u128(7))
     }
 
-    fn plane() -> DataPlane {
-        DataPlane {
-            blueprint: None,
-            egress_address: None,
-            shape: None,
-            pending_shape: None,
-            reshape_failure: None,
-            herald: None,
-            id: DataPlaneId(Uuid::new_v4()),
-            allocation: DataPlaneAllocation::Shared,
-            region: Region::new("local"),
-            status: DataPlaneStatus::Active,
-            capacity: Capacity::new(5000, 10240, 10).unwrap(),
-            last_seen_at: Some(Utc::now()),
-            created_at: Utc::now(),
-            operator_version: None,
-            gateway_address: None,
-            failure_reason: None,
+    fn location(region: &str, has_room: bool) -> PlaneLocation {
+        PlaneLocation {
+            provider: Provider::Scaleway,
+            region: Region::new(region),
+            has_room,
         }
     }
 
-    fn planes_answering(found: bool) -> MockDataPlaneRepository {
+    fn answering(found: Vec<PlaneLocation>) -> MockDataPlaneRepository {
         let mut planes = MockDataPlaneRepository::new();
         planes
-            .expect_find_available()
+            .expect_shared_locations()
             .times(1)
-            .returning(move |_| Box::pin(async move { Ok(found.then(plane)) }));
+            .returning(move |_| {
+                let found = found.clone();
+                Box::pin(async move { Ok(found) })
+            });
         planes
     }
 
     /// @spec-oplace-9
     #[tokio::test]
-    async fn a_dedicated_offer_is_in_stock_without_asking_for_a_plane() {
+    async fn starter_is_offered_in_every_region_the_platform_builds_in_and_always_in_stock() {
         let mut planes = MockDataPlaneRepository::new();
-        planes.expect_find_available().never();
+        planes.expect_shared_locations().never();
+        let regions = [Region::new("fr-par"), Region::new("pl-waw")];
 
-        for offer in [Offer::Starter, Offer::Private] {
-            assert!(
-                in_stock(&planes, organisation(), offer, Utc::now())
-                    .await
-                    .unwrap()
-            );
-        }
+        let found = locations(
+            &planes,
+            organisation(),
+            Offer::Starter,
+            Utc::now(),
+            &regions,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            found
+                .iter()
+                .map(|location| (location.region.as_str(), location.in_stock))
+                .collect::<Vec<_>>(),
+            vec![("fr-par", true), ("pl-waw", true)]
+        );
+        assert!(in_stock(Offer::Starter, &[]));
+    }
+
+    #[tokio::test]
+    async fn a_retired_dedicated_offer_has_no_location() {
+        let planes = MockDataPlaneRepository::new();
+
+        let found = locations(&planes, organisation(), Offer::Private, Utc::now(), &[])
+            .await
+            .unwrap();
+
+        assert!(found.is_empty());
+        assert!(in_stock(Offer::Private, &found));
+    }
+
+    /// @spec-oplace-17
+    #[tokio::test]
+    async fn a_shared_offer_lists_each_region_with_its_own_stock() {
+        let planes = answering(vec![location("fr-par", false), location("nl-ams", true)]);
+
+        let found = locations(&planes, organisation(), Offer::Free, Utc::now(), &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            found
+                .iter()
+                .map(|location| (location.region.as_str(), location.in_stock))
+                .collect::<Vec<_>>(),
+            vec![("fr-par", false), ("nl-ams", true)]
+        );
+        assert!(in_stock(Offer::Free, &found));
     }
 
     /// @spec-oplace-8
     #[tokio::test]
-    async fn a_shared_offer_asks_once_for_a_plane_of_its_blueprint_in_any_region() {
+    async fn a_shared_offer_asks_once_for_the_planes_of_its_blueprint_in_any_region() {
         let mut planes = MockDataPlaneRepository::new();
         planes
-            .expect_find_available()
+            .expect_shared_locations()
             .times(1)
             .withf(|request| {
                 request.region.is_none()
+                    && request.provider.is_none()
                     && request.mode == DataPlaneMode::Shared
                     && request.blueprint == Some(ClusterBlueprint::Launch)
                     && request.resources == Offer::Launch.resources()
                     && request.organisation_id == OrganisationId(Uuid::from_u128(7))
             })
-            .returning(|_| Box::pin(async { Ok(None) }));
+            .returning(|_| Box::pin(async { Ok(vec![location("nl-ams", false)]) }));
 
-        assert!(
-            !in_stock(&planes, organisation(), Offer::Launch, Utc::now())
-                .await
-                .unwrap()
-        );
-    }
+        let found = locations(&planes, organisation(), Offer::Launch, Utc::now(), &[])
+            .await
+            .unwrap();
 
-    /// @spec-oplace-8
-    #[tokio::test]
-    async fn a_shared_offer_is_in_stock_when_a_plane_has_room() {
-        let planes = planes_answering(true);
-
-        assert!(
-            in_stock(&planes, organisation(), Offer::Free, Utc::now())
-                .await
-                .unwrap()
-        );
+        assert!(!in_stock(Offer::Launch, &found));
     }
 }

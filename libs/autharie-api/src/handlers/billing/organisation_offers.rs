@@ -1,5 +1,7 @@
 use autharie_auth::Identity;
-use autharie_core::{billing::ports::SubscriptionService, organisation::OrganisationId};
+use autharie_core::{
+    billing::ports::SubscriptionService, offers::OfferLocation, organisation::OrganisationId,
+};
 use axum::{Extension, extract::State};
 use axum_extra::routing::TypedPath;
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,8 @@ pub struct StockedOfferView {
     pub offer: OfferView,
     /// False while no data plane that serves the offer has room for it.
     pub in_stock: bool,
+    /// Where the offer can be placed, and whether there is room there.
+    pub locations: Vec<OfferLocation>,
 }
 
 #[derive(Serialize, ToSchema, PartialEq)]
@@ -64,6 +68,7 @@ pub async fn list_organisation_offers_handler(
             .map(|stocked| StockedOfferView {
                 offer: OfferView::of(&stocked.tier, None),
                 in_stock: stocked.in_stock,
+                locations: stocked.locations.clone(),
             })
             .collect(),
     }))

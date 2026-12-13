@@ -6,6 +6,7 @@ use autharie_domain::{
     dataplane::{
         access::{AllowedOrganisations, DataPlaneAccessRepository},
         blueprint::ClusterBlueprint,
+        cloud_provider::Provider,
         entities::DataPlane,
         ports::DataPlaneRepository,
         shape::ClusterShape,
@@ -77,11 +78,13 @@ async fn shared_plane(
 async fn only(tx: &SharedTx<'_>, kept: &[DataPlaneId]) -> Result<(), CoreError> {
     let kept: Vec<Uuid> = kept.iter().map(|id| id.0).collect();
     let mut guard = tx.lock().await;
-    sqlx::query("UPDATE data_planes SET status = 'draining' WHERE id <> ALL($1)")
-        .bind(&kept)
-        .execute(&mut ***guard)
-        .await
-        .map_err(failed)?;
+    sqlx::query(
+        "UPDATE data_planes SET status = CASE WHEN id = ANY($1) THEN 'active' ELSE 'draining' END",
+    )
+    .bind(&kept)
+    .execute(&mut ***guard)
+    .await
+    .map_err(failed)?;
 
     Ok(())
 }
@@ -125,6 +128,7 @@ fn request(
         mode: DataPlaneMode::Shared,
         resources: DeploymentResources::DEFAULT,
         blueprint,
+        provider: None,
         policy: PlacementPolicy::default(),
         seen_since: Utc::now() - Duration::seconds(90),
     }
@@ -457,4 +461,204 @@ async fn the_migration_drops_the_table_and_leaves_the_tier_as_it_was() {
     .await;
 
     assert_eq!(result.expect("the transaction"), (true, true, 1));
+}
+
+fn scaleway(request: PlacementRequest) -> PlacementRequest {
+    PlacementRequest {
+        provider: Some(Provider::Scaleway),
+        ..request
+    }
+}
+
+async fn full_plane(
+    tx: &SharedTx<'_>,
+    region: &str,
+    blueprint: Option<ClusterBlueprint>,
+    organisation: OrganisationId,
+    user: UserId,
+) -> Result<DataPlane, CoreError> {
+    let plane = shared_plane(tx, region, blueprint, Some(1)).await?;
+    PostgresDeploymentRepository::new(tx)
+        .insert(hosted(plane.id, organisation, user))
+        .await?;
+
+    Ok(plane)
+}
+
+/// @spec-oplace-13
+#[tokio::test]
+async fn a_chosen_provider_and_region_find_the_plane_that_has_room_there() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let result: Result<(Option<DataPlaneId>, DataPlaneId), CoreError> =
+        in_scratch_tx(&pool, failed, async |tx| {
+            let planes = PostgresDataPlaneRepository::new(&tx);
+            let (_, organisation) = organisation(&tx).await?;
+            let amsterdam = shared_plane(&tx, AMSTERDAM, None, None).await?;
+            let paris = shared_plane(&tx, PARIS, None, None).await?;
+            only(&tx, &[amsterdam.id, paris.id]).await?;
+
+            Ok((
+                planes
+                    .find_available(scaleway(request(organisation, Some(AMSTERDAM), None)))
+                    .await?
+                    .map(|plane| plane.id),
+                amsterdam.id,
+            ))
+        })
+        .await;
+
+    let (found, amsterdam) = result.expect("the transaction");
+    assert_eq!(found, Some(amsterdam));
+}
+
+/// @spec-oplace-14
+#[tokio::test]
+async fn a_full_region_is_out_of_stock_even_when_another_region_has_room() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let result: Result<(bool, bool), CoreError> = in_scratch_tx(&pool, failed, async |tx| {
+        let planes = PostgresDataPlaneRepository::new(&tx);
+        let (user, organisation) = organisation(&tx).await?;
+        let paris = full_plane(&tx, PARIS, None, organisation, user).await?;
+        let amsterdam = shared_plane(&tx, AMSTERDAM, None, None).await?;
+        only(&tx, &[paris.id, amsterdam.id]).await?;
+
+        Ok((
+            planes
+                .find_available(scaleway(request(organisation, Some(PARIS), None)))
+                .await?
+                .is_none(),
+            planes
+                .find_available(request(organisation, None, None))
+                .await?
+                .is_some_and(|plane| plane.id == amsterdam.id),
+        ))
+    })
+    .await;
+
+    assert_eq!(result.expect("the transaction"), (true, true));
+}
+
+/// @spec-oplace-17
+#[tokio::test]
+async fn the_locations_of_an_offer_say_which_regions_have_room() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let result: Result<Vec<(String, bool)>, CoreError> = in_scratch_tx(&pool, failed, async |tx| {
+        let planes = PostgresDataPlaneRepository::new(&tx);
+        let (user, organisation) = organisation(&tx).await?;
+        let paris = full_plane(&tx, PARIS, None, organisation, user).await?;
+        let amsterdam = shared_plane(&tx, AMSTERDAM, None, None).await?;
+        let launch = shared_plane(&tx, "pl-waw", Some(ClusterBlueprint::Launch), None).await?;
+        only(&tx, &[paris.id, amsterdam.id, launch.id]).await?;
+
+        Ok(planes
+            .shared_locations(request(organisation, None, None))
+            .await?
+            .into_iter()
+            .map(|location| (location.region.as_str().to_string(), location.has_room))
+            .collect())
+    })
+    .await;
+
+    assert_eq!(
+        result.expect("the transaction"),
+        vec![(PARIS.to_string(), false), (AMSTERDAM.to_string(), true)]
+    );
+}
+
+/// @spec-oplace-18
+#[tokio::test]
+async fn a_launch_plane_limited_to_another_organisation_is_not_a_location() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let result: Result<(usize, usize), CoreError> = in_scratch_tx(&pool, failed, async |tx| {
+        let planes = PostgresDataPlaneRepository::new(&tx);
+        let access = PostgresDataPlaneAccessRepository::new(&tx);
+        let (_, listed) = organisation(&tx).await?;
+        let (_, other) = organisation(&tx).await?;
+        let launch = shared_plane(&tx, AMSTERDAM, Some(ClusterBlueprint::Launch), None).await?;
+        only(&tx, &[launch.id]).await?;
+        access
+            .replace(
+                &launch.id,
+                &AllowedOrganisations::new(vec![listed]).expect("a list"),
+            )
+            .await?;
+
+        let for_other = planes
+            .shared_locations(request(other, None, Some(ClusterBlueprint::Launch)))
+            .await?;
+        let for_listed = planes
+            .shared_locations(request(listed, None, Some(ClusterBlueprint::Launch)))
+            .await?;
+
+        Ok((for_other.len(), for_listed.len()))
+    })
+    .await;
+
+    assert_eq!(result.expect("the transaction"), (0, 1));
+}
+
+/// @spec-oplace-20
+#[tokio::test]
+async fn the_provider_migration_gives_every_existing_plane_scaleway() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let result: Result<(String, bool), CoreError> = in_scratch_tx(&pool, failed, async |tx| {
+        let mut guard = tx.lock().await;
+        sqlx::raw_sql(include_str!(
+            "../../autharie-core/migrations/20261231000004_dataplane_provider.down.sql"
+        ))
+        .execute(&mut ***guard)
+        .await
+        .map_err(failed)?;
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO data_planes \
+             (id, mode, region, status, capacity_cpu_millis, capacity_memory_mib, \
+              capacity_storage_gib, created_at, updated_at) \
+             VALUES ($1, 'shared', 'migrated-region', 'active', 1, 1, 1, now(), now())",
+        )
+        .bind(id)
+        .execute(&mut ***guard)
+        .await
+        .map_err(failed)?;
+        sqlx::raw_sql(include_str!(
+            "../../autharie-core/migrations/20261231000004_dataplane_provider.up.sql"
+        ))
+        .execute(&mut ***guard)
+        .await
+        .map_err(failed)?;
+
+        let provider: String = sqlx::query_scalar("SELECT provider FROM data_planes WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut ***guard)
+            .await
+            .map_err(failed)?;
+        let refused = sqlx::query("UPDATE data_planes SET provider = 'aws' WHERE id = $1")
+            .bind(id)
+            .execute(&mut ***guard)
+            .await
+            .is_err();
+
+        Ok((provider, refused))
+    })
+    .await;
+
+    assert_eq!(
+        result.expect("the transaction"),
+        ("scaleway".to_string(), true)
+    );
 }

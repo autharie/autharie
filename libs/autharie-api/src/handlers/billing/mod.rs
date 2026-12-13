@@ -15,6 +15,7 @@ use crate::{
             __path_payment_method_session_handler, payment_method_session_handler,
         },
         provider_events::{__path_provider_events_handler, provider_events_handler},
+        providers::{__path_list_providers_handler, list_providers_handler},
         selectable_offers::{
             __path_list_selectable_offers_handler, list_selectable_offers_handler,
         },
@@ -32,6 +33,7 @@ pub mod account;
 pub mod organisation_offers;
 pub mod payment_method_session;
 pub mod provider_events;
+pub mod providers;
 pub mod selectable_offers;
 pub mod statements;
 pub mod tiers;
@@ -48,6 +50,10 @@ pub struct BillingApiDoc;
 #[derive(OpenApi)]
 #[openapi(paths(list_selectable_offers_handler))]
 pub struct SelectableOffersApiDoc;
+
+#[derive(OpenApi)]
+#[openapi(paths(list_providers_handler))]
+pub struct ProvidersApiDoc;
 
 #[derive(OpenApi)]
 #[openapi(paths(
@@ -68,6 +74,7 @@ fn routes() -> Router<AppState> {
 fn organisation_routes() -> Router<AppState> {
     Router::new()
         .typed_get(list_selectable_offers_handler)
+        .typed_get(list_providers_handler)
         .typed_get(list_tiers_handler)
         .typed_get(list_organisation_offers_handler)
         .typed_get(get_billing_account_handler)

@@ -195,6 +195,7 @@ pub struct Tier {
 pub struct StockedTier {
     pub tier: Tier,
     pub in_stock: bool,
+    pub locations: Vec<crate::offers::OfferLocation>,
 }
 
 impl Tier {

@@ -3816,7 +3816,7 @@
           "deployments"
         ],
         "summary": "create deployment",
-        "description": "Create a deployment within the specified organisation. Where it runs is the installation's decision, not the caller's: a request that names a region is refused rather than having it quietly substituted.",
+        "description": "Create a deployment within the specified organisation. `region` and `provider` go together: named, the deployment is placed there or refused with `E_OFFER_OUT_OF_STOCK`; left out, the platform chooses.",
         "operationId": "create_deployment_handler",
         "parameters": [
           {
@@ -3870,8 +3870,18 @@
               }
             }
           },
+          "409": {
+            "description": "The offer is out of stock where it was asked for",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "The distribution or the cluster profile is refused",
+            "description": "The distribution, the cluster profile, the provider or the region is refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -18435,6 +18445,53 @@
         ]
       }
     },
+    "/providers": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "list the providers this installation serves",
+        "description": "The cloud providers a deployment can be placed on. Any signed-in member may read them.",
+        "operationId": "list_providers_handler",
+        "responses": {
+          "200": {
+            "description": "The providers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvidersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/regions": {
       "get": {
         "tags": [
@@ -21122,6 +21179,25 @@
                 }
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "RegionNotBuildable"
+            ],
+            "properties": {
+              "RegionNotBuildable": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         ]
       },
@@ -22588,6 +22664,16 @@
               }
             ]
           },
+          "provider": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Provider"
+              }
+            ]
+          },
           "region": {
             "$ref": "#/components/schemas/Region"
           }
@@ -22627,12 +22713,19 @@
             "type": "string",
             "description": "What they are buying: `free`, `sandbox`, `standard`, `scale` or `private`.\n\nThe size and whether the deployment gets a cluster of its own are read\nfrom it. There is no field for either, deliberately: a request that\ncould send both could contradict the offer it named, and nothing would\nbe able to say which half was meant."
           },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "scaleway"
+          },
           "region": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Refused, and present only so that it is.\n\nWhere a deployment runs is the installation's to decide: a region is\nthe fleet seen from outside, and choosing one is choosing which\ncluster serves you. Dropping the field would let a caller that still\nsends one believe it was honoured, and a request that asked for one\ncountry and was quietly given another is the worst way to find out.\n\nIt comes back the day regions are a product surface rather than a view\nof the fleet, and it comes back as a promise about where data lives."
+            "description": "Where it runs, with `provider`: both or neither.\n\nNamed, it is the region of that provider the deployment is placed in, and the\nanswer is `409` when the offer has no room there. Left out, the platform places\nit in any region."
           },
           "tier": {
             "type": [
@@ -23162,7 +23255,8 @@
           "region",
           "status",
           "capacity",
-          "created_at"
+          "created_at",
+          "provider"
         ],
         "properties": {
           "allocation": {
@@ -23247,6 +23341,9 @@
                 "$ref": "#/components/schemas/ClusterShape"
               }
             ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
           },
           "region": {
             "$ref": "#/components/schemas/Region"
@@ -27607,6 +27704,26 @@
           }
         }
       },
+      "OfferLocation": {
+        "type": "object",
+        "required": [
+          "provider",
+          "region",
+          "in_stock"
+        ],
+        "properties": {
+          "in_stock": {
+            "type": "boolean"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "region": {
+            "type": "string",
+            "example": "nl-ams"
+          }
+        }
+      },
       "OfferResponse": {
         "type": "object",
         "required": [
@@ -28163,6 +28280,36 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/NodeOffer"
+            }
+          }
+        }
+      },
+      "ProviderView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "name": {
+            "type": "string",
+            "example": "Scaleway"
+          }
+        }
+      },
+      "ProvidersResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderView"
             }
           }
         }
@@ -30524,12 +30671,20 @@
           {
             "type": "object",
             "required": [
-              "in_stock"
+              "in_stock",
+              "locations"
             ],
             "properties": {
               "in_stock": {
                 "type": "boolean",
                 "description": "False while no data plane that serves the offer has room for it."
+              },
+              "locations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/OfferLocation"
+                },
+                "description": "Where the offer can be placed, and whether there is room there."
               }
             }
           }
