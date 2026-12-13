@@ -217,7 +217,6 @@ async fn a_selectable_paid_tier_is_read_back_whole() {
             availability: OfferVisibility::Available,
             description: None,
             unit: autharie_domain::billing::BillingUnit::PerDeploymentMonth,
-            data_planes: Vec::new(),
             limits: TierLimits::default(),
             legacy: true,
             catalogue: None,

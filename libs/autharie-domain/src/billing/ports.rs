@@ -9,9 +9,8 @@ use crate::{
         BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
         BillingSuspensionId, CardSummary, ProviderCustomerId, ProviderEvent, ProviderEventId,
         ProviderInvoice, ProviderInvoiceId, ProviderPaymentMethodId, Statement, StatementId,
-        Subscription, Tier, TierCode,
+        StockedTier, Subscription, Tier, TierCode,
     },
-    dataplane::value_objects::DataPlaneId,
     deployments::DeploymentId,
     organisation::OrganisationId,
 };
@@ -33,12 +32,6 @@ pub trait TierRepository: Send + Sync {
         &self,
         code: &TierCode,
     ) -> impl Future<Output = Result<usize, CoreError>> + Send;
-
-    /// Whether every one of `ids` is an existing shared data plane.
-    fn all_shared_data_planes(
-        &self,
-        ids: &[DataPlaneId],
-    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]
@@ -294,6 +287,12 @@ pub trait SubscriptionService: Send + Sync {
         identity: Identity,
         organisation_id: OrganisationId,
     ) -> impl Future<Output = Result<Vec<Tier>, CoreError>> + Send;
+
+    fn list_stocked_tiers(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+    ) -> impl Future<Output = Result<Vec<StockedTier>, CoreError>> + Send;
 
     fn subscription(
         &self,
