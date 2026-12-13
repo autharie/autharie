@@ -61,14 +61,14 @@ Decisions taken on 2026-12-13:
 
 ### API
 
-- `CreateOfferRequest`, `UpdateOfferRequest` and the platform offer view lose `data_plane_ids`. A request that still sends it is refused by `deny_unknown_fields` (`422`).
+- `CreateOfferRequest`, `UpdateOfferRequest` and the platform offer view lose `data_plane_ids`. The view also loses `valid`, which only reported the data plane rule. A request that still sends `data_plane_ids` is refused by `deny_unknown_fields` with `400`, as every malformed offer body already is.
 - `GET /organisations/{id}/billing/offers`: each offer gains `in_stock: bool`.
 - `POST /organisations/{id}/deployments` and the subscription change: `409 E_OFFER_OUT_OF_STOCK` naming the offer, from `CoreError::OfferOutOfStock`.
 - `openapi.json` regenerated.
 
 ### Console (separate PR)
 
-- The offer form loses its "Data planes" section, and the offer list loses its data plane column.
+- The offer form loses its "Data planes" section, and the offer list loses its data plane column and anything that read `valid`.
 - The deployment creation sheet shows an out of stock offer greyed out with "Out of stock", and cannot select it.
 - `E_OFFER_OUT_OF_STOCK` is shown as "This offer is out of stock. Try again later or choose another offer."
 
@@ -80,7 +80,7 @@ Decisions taken on 2026-12-13:
 ## Acceptance (Gherkin)
 
 - `@spec-oplace-1` Scenario: an operator creates an offer with no data plane. Then the answer is `201`, the offer is `available`, and the stored tier has no data plane.
-- `@spec-oplace-2` Scenario: a request to create or update an offer sends `data_plane_ids`. Then the answer is `422`.
+- `@spec-oplace-2` Scenario: a request to create or update an offer sends `data_plane_ids`. Then the answer is `400` naming the field.
 - `@spec-oplace-3` Scenario: an active free plane without blueprint has room in `nl-ams`, the default region is `fr-par`, and a member creates a free deployment. Then it is placed on that plane.
 - `@spec-oplace-4` Scenario: the only active plane with room has blueprint `launch`, and a member creates a free deployment. Then the answer is `409 E_OFFER_OUT_OF_STOCK`.
 - `@spec-oplace-5` Scenario: a flagged organisation creates a Launch deployment, a free plane and a Launch plane both have room. Then it is placed on the Launch plane.
