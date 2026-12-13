@@ -214,7 +214,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 provisioning_claimed_until = NULL,
                 updated_at = now()
             WHERE id = $1
-              AND status = 'provisioning'
+              AND status IN ('provisioning', 'active')
             "#,
             plane.id.0,
             herald.client_id,
