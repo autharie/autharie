@@ -317,6 +317,21 @@ jobs:
             > /tmp/rendered.yaml
           test -s /tmp/rendered.yaml
 
+      - name: render the one-node gateway on host ports
+        run: |
+          helm template autharie charts/autharie-dataplane \
+            --set dataplane.id=11111111-1111-1111-1111-111111111111 \
+            --set controlPlane.url=http://control-plane:3333 \
+            --set controlPlane.token=ci \
+            --set iggy.auth.password=ci-broker-password \
+            --set gateway.hostPorts=true \
+            --set gateway.service.type=ClusterIP \
+            --set herald.reportGatewayAddress=false \
+            > /tmp/devgateway.yaml
+          grep -q "hostPort: 80" /tmp/devgateway.yaml
+          grep -q "hostPort: 443" /tmp/devgateway.yaml
+          test "$(grep -c AUTHARIE_GATEWAY_NAME /tmp/devgateway.yaml)" = 2
+
       - name: reject the broker password the chart used to ship
         run: |
           for password in "" autharie; do

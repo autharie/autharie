@@ -7,6 +7,7 @@ use std::{
 use autharie_domain::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         credential::SecretString,
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
@@ -156,7 +157,7 @@ fn request(id: u128) -> BootstrapRequest {
         owner: Some(OrganisationId(Uuid::from_u128(9))),
         region: Region::new("fr-par"),
         kubeconfig: SecretString::new(KUBECONFIG),
-        target: BootstrapTarget::Platform,
+        target: BootstrapTarget::Platform(ClusterBlueprint::Starter),
     }
 }
 
@@ -407,7 +408,7 @@ async fn the_chart_renders_with_exactly_the_values_the_adapter_builds() {
             super::bootstrapper::values(
                 &config,
                 id,
-                BootstrapTarget::Platform,
+                BootstrapTarget::Platform(ClusterBlueprint::Starter),
                 &minted,
                 "0123456789abcdef0123456789abcdef",
             )
@@ -557,7 +558,11 @@ async fn chart_values(config: HelmConfig, target: BootstrapTarget) -> serde_json
 /// @spec-dparch-1
 #[tokio::test]
 async fn a_platform_build_gets_the_object_store_and_its_credentials() {
-    let values = chart_values(config_with_archives(), BootstrapTarget::Platform).await;
+    let values = chart_values(
+        config_with_archives(),
+        BootstrapTarget::Platform(ClusterBlueprint::Starter),
+    )
+    .await;
 
     let store = &values["objectStore"];
     assert_eq!(store["enabled"], true);
@@ -565,6 +570,31 @@ async fn a_platform_build_gets_the_object_store_and_its_credentials() {
     assert_eq!(store["region"], "fr-par");
     assert_eq!(store["credentials"]["accessKeyId"], "SCWARCHIVEKEY");
     assert_eq!(store["credentials"]["secretAccessKey"], ARCHIVE_SECRET);
+}
+
+/// @spec-devoff-7
+#[tokio::test]
+async fn a_dev_build_gets_a_cluster_ip_gateway_on_host_ports_and_no_reported_address() {
+    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+
+    assert_eq!(values["gateway"]["service"]["type"], "ClusterIP");
+    assert_eq!(values["gateway"]["hostPorts"], true);
+    assert_eq!(values["herald"]["reportGatewayAddress"], false);
+}
+
+/// @spec-devoff-7
+#[tokio::test]
+async fn no_other_build_gets_the_dev_gateway_values() {
+    for target in [
+        BootstrapTarget::Platform(ClusterBlueprint::Starter),
+        BootstrapTarget::Platform(ClusterBlueprint::Launch),
+        BootstrapTarget::Customer,
+    ] {
+        let values = chart_values(config(), target).await;
+
+        assert!(values.get("gateway").is_none(), "{values}");
+        assert!(values.get("herald").is_none(), "{values}");
+    }
 }
 
 /// @spec-dparch-2
@@ -579,7 +609,10 @@ async fn a_customer_cloud_build_never_gets_the_object_store() {
 /// @spec-dparch-3
 #[tokio::test]
 async fn no_build_gets_an_object_store_when_archiving_is_disabled() {
-    for target in [BootstrapTarget::Platform, BootstrapTarget::Customer] {
+    for target in [
+        BootstrapTarget::Platform(ClusterBlueprint::Starter),
+        BootstrapTarget::Customer,
+    ] {
         let values = chart_values(config(), target).await;
 
         assert!(values.get("objectStore").is_none(), "{values}");
@@ -604,7 +637,9 @@ async fn an_error_never_echoes_the_archive_secret() {
                 &runner,
                 config_with_archives(),
             )
-            .bootstrap(request_for(BootstrapTarget::Platform))
+            .bootstrap(request_for(BootstrapTarget::Platform(
+                ClusterBlueprint::Starter,
+            )))
             .await
             .unwrap_err()
             .to_string();
@@ -649,7 +684,7 @@ fn the_object_store_values_render_the_secret_in_the_chart() {
             super::bootstrapper::values(
                 &config_with_archives(),
                 id,
-                BootstrapTarget::Platform,
+                BootstrapTarget::Platform(ClusterBlueprint::Starter),
                 &minted,
                 "0123456789abcdef0123456789abcdef",
             )
@@ -671,4 +706,64 @@ fn the_object_store_values_render_the_secret_in_the_chart() {
     let rendered = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{output:?}");
     assert!(rendered.contains("ACCESS_SECRET_KEY: \"archive-secret-key-0123456789\""));
+}
+
+/// @spec-devoff-8
+#[test]
+fn the_dev_values_render_host_ports_and_a_herald_without_gateway_variables() {
+    if std::process::Command::new("helm")
+        .arg("version")
+        .output()
+        .is_err()
+    {
+        println!("skipped: helm is not on PATH");
+        return;
+    }
+    let id = DataPlaneId(Uuid::from_u128(1));
+    let minted = MintedHeraldIdentity {
+        binding: HeraldBinding {
+            client_id: MintedHeraldIdentity::client_id_for(id),
+            subject: "subject-1".to_string(),
+        },
+        secret: SECRET.to_string(),
+    };
+    let render = |target| {
+        let workdir = super::workdir::Workdir::create().unwrap();
+        let values_file = workdir
+            .write_private(
+                "values.json",
+                super::bootstrapper::values(
+                    &config(),
+                    id,
+                    target,
+                    &minted,
+                    "0123456789abcdef0123456789abcdef",
+                )
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+        let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../charts/autharie-dataplane");
+        let output = std::process::Command::new("helm")
+            .arg("template")
+            .arg("autharie-dataplane")
+            .arg(chart)
+            .arg("--values")
+            .arg(&values_file)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let dev = render(BootstrapTarget::Platform(ClusterBlueprint::Dev));
+    assert!(dev.contains("hostPort: 80"), "{dev}");
+    assert!(dev.contains("hostPort: 443"), "{dev}");
+    assert!(dev.contains("maxSurge: 0"), "{dev}");
+    assert!(dev.contains("type: ClusterIP"), "{dev}");
+    assert_eq!(dev.matches("AUTHARIE_GATEWAY_NAME\n").count(), 1);
+
+    let starter = render(BootstrapTarget::Platform(ClusterBlueprint::Starter));
+    assert!(!starter.contains("hostPort"), "{starter}");
+    assert_eq!(starter.matches("AUTHARIE_GATEWAY_NAME\n").count(), 2);
 }

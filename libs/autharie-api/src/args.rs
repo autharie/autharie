@@ -361,7 +361,7 @@ pub struct PlatformClustersArgs {
         id = "platform_clusters_enabled",
         long = "platform-clusters-enabled",
         env = "AUTHARIE_PLATFORM_CLUSTERS_ENABLED",
-        long_help = "Whether this installation builds clusters in its own Scaleway account for the Launch and Starter offers"
+        long_help = "Whether this installation builds clusters in its own Scaleway account for the Launch, Starter and Dev offers"
     )]
     pub enabled: bool,
 
@@ -452,6 +452,38 @@ pub struct PlatformClustersArgs {
     pub starter_volume_gib: u32,
 
     #[arg(
+        long = "platform-dev-node-type",
+        env = "AUTHARIE_PLATFORM_DEV_NODE_TYPE",
+        default_value = "DEV1-M",
+        long_help = "The node type of a Dev cluster"
+    )]
+    pub dev_node_type: String,
+
+    #[arg(
+        long = "platform-dev-min-nodes",
+        env = "AUTHARIE_PLATFORM_DEV_MIN_NODES",
+        default_value_t = 1,
+        long_help = "The number of nodes of a Dev cluster"
+    )]
+    pub dev_min_nodes: u32,
+
+    #[arg(
+        long = "platform-dev-max-nodes",
+        env = "AUTHARIE_PLATFORM_DEV_MAX_NODES",
+        default_value_t = 1,
+        long_help = "The most nodes a Dev cluster may have, used to size its capacity"
+    )]
+    pub dev_max_nodes: u32,
+
+    #[arg(
+        long = "platform-dev-volume-gib",
+        env = "AUTHARIE_PLATFORM_DEV_VOLUME_GIB",
+        default_value_t = 20,
+        long_help = "The volume budget, in GiB, of a Dev cluster"
+    )]
+    pub dev_volume_gib: u32,
+
+    #[arg(
         long = "platform-regions",
         env = "AUTHARIE_PLATFORM_REGIONS",
         value_delimiter = ',',
@@ -517,6 +549,10 @@ impl Default for PlatformClustersArgs {
             starter_min_nodes: 2,
             starter_max_nodes: 2,
             starter_volume_gib: 40,
+            dev_node_type: "DEV1-M".to_string(),
+            dev_min_nodes: 1,
+            dev_max_nodes: 1,
+            dev_volume_gib: 20,
             regions: Vec::new(),
             node_types: vec!["DEV1-M".to_string(), "DEV1-L".to_string()],
             limit_min_nodes: 1,
@@ -542,6 +578,10 @@ impl fmt::Debug for PlatformClustersArgs {
             .field("starter_min_nodes", &self.starter_min_nodes)
             .field("starter_max_nodes", &self.starter_max_nodes)
             .field("starter_volume_gib", &self.starter_volume_gib)
+            .field("dev_node_type", &self.dev_node_type)
+            .field("dev_min_nodes", &self.dev_min_nodes)
+            .field("dev_max_nodes", &self.dev_max_nodes)
+            .field("dev_volume_gib", &self.dev_volume_gib)
             .field("regions", &self.regions)
             .field("node_types", &self.node_types)
             .field("limit_min_nodes", &self.limit_min_nodes)
@@ -604,6 +644,16 @@ impl PlatformClustersArgs {
             )
             .map_err(|error| ShapeError::DefaultOutsideLimits {
                 blueprint: "starter",
+                reason: error.to_string(),
+            })?,
+            ClusterShape::new(
+                self.dev_node_type.trim(),
+                self.dev_min_nodes,
+                self.dev_max_nodes,
+                self.dev_volume_gib,
+            )
+            .map_err(|error| ShapeError::DefaultOutsideLimits {
+                blueprint: "dev",
                 reason: error.to_string(),
             })?,
         )
@@ -1590,6 +1640,10 @@ mod tests {
         assert_eq!(parsed.platform_clusters.starter_min_nodes, 2);
         assert_eq!(parsed.platform_clusters.starter_max_nodes, 2);
         assert_eq!(parsed.platform_clusters.starter_volume_gib, 40);
+        assert_eq!(parsed.platform_clusters.dev_node_type, "DEV1-M");
+        assert_eq!(parsed.platform_clusters.dev_min_nodes, 1);
+        assert_eq!(parsed.platform_clusters.dev_max_nodes, 1);
+        assert_eq!(parsed.platform_clusters.dev_volume_gib, 20);
         assert_eq!(
             parsed.platform_clusters.launch_min_nodes,
             defaults.launch_min_nodes

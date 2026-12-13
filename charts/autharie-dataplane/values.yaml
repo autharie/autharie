@@ -50,6 +50,11 @@ controlPlane:
 
 herald:
   enabled: true
+  # Whether Herald reads the Gateway's address back and reports it with every
+  # heartbeat, which overwrites the data plane's gateway address. False on a
+  # cluster whose address is recorded when it is built, because the Gateway
+  # has none to report there (a ClusterIP service on host ports).
+  reportGatewayAddress: true
   # Only the replica count when KEDA is off. With KEDA on (see `herald.keda`
   # below) the Deployment carries no `replicas` at all: KEDA
   # owns it, and a value pinned here would be re-applied by every helm
@@ -287,6 +292,11 @@ gateway:
     # controller on 80 has to lose it, or this service stays Pending: two
     # LoadBalancers cannot both hold the port, and the loser says nothing.
     type: LoadBalancer
+  # Binds Envoy's listeners to ports 80 and 443 of the node it runs on, for a
+  # one-node cluster with no load balancer in front: set `service.type` to
+  # ClusterIP alongside it. The Envoy deployment then rolls one pod at a time,
+  # since two pods cannot hold the same host port on one node.
+  hostPorts: false
   tls:
     # A Secret holding the certificate for the HTTPS listener. Empty means no
     # HTTPS listener at all, rather than one that terminates with nothing:
