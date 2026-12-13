@@ -330,6 +330,20 @@ jobs:
             fi
           done
 
+      - name: create the object store secret only from both credentials
+        run: |
+          base="--set dataplane.id=11111111-1111-1111-1111-111111111111 --set controlPlane.url=http://control-plane:3333 --set controlPlane.token=ci --set iggy.auth.password=ci-broker-password --set objectStore.enabled=true"
+          helm template autharie charts/autharie-dataplane $base \
+            --set objectStore.credentials.accessKeyId=a \
+            --set objectStore.credentials.secretAccessKey=b > /tmp/with.yaml
+          grep -q "ACCESS_SECRET_KEY: \"b\"" /tmp/with.yaml
+          helm template autharie charts/autharie-dataplane $base \
+            --set objectStore.credentials.accessKeyId=a > /tmp/without.yaml
+          if grep -q "^  ACCESS_SECRET_KEY: " /tmp/without.yaml; then
+            echo "::error::the object store secret rendered without both credentials"
+            exit 1
+          fi
+
       - name: reject an install that cannot work
         run: |
           if helm template autharie charts/autharie-dataplane >/dev/null 2>&1; then
