@@ -16,6 +16,7 @@ use crate::platform::{PlatformRight, ports::PlatformPolicy};
 use crate::{
     CoreError,
     dataplane::{
+        cloud_provider::Provider,
         entities::DataPlane,
         ports::{DataPlaneRepository, DataPlaneService},
         value_objects::{
@@ -166,6 +167,7 @@ where
             .await?;
 
         let mut dataplane = DataPlane::new(command.allocation, command.region, command.capacity);
+        dataplane.provider = command.provider.unwrap_or(Provider::Scaleway);
         self.dataplane_repository.save(&dataplane).await?;
 
         let herald_secret = self.mint_identity(&mut dataplane).await?;
@@ -626,6 +628,7 @@ mod tests {
             .create_dataplane(
                 identity("somebody"),
                 CreateDataplaneCommand {
+                    provider: None,
                     allocation: DataPlaneAllocation::Shared,
                     region: Region::new("fr-par"),
                     capacity: Capacity::new(1000, 1024, 10).unwrap(),
@@ -662,6 +665,7 @@ mod tests {
         .create_dataplane(
             identity("somebody"),
             CreateDataplaneCommand {
+                provider: None,
                 allocation: DataPlaneAllocation::Shared,
                 region: Region::new("fr-par"),
                 capacity: Capacity::new(1000, 1024, 10).unwrap(),
@@ -679,6 +683,7 @@ mod tests {
             shape: None,
             pending_shape: None,
             reshape_failure: None,
+            provider: crate::dataplane::cloud_provider::Provider::Scaleway,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,
             region: Region::new("fr-par"),
@@ -1152,6 +1157,7 @@ mod tests {
             .create_dataplane(
                 identity("somebody"),
                 CreateDataplaneCommand {
+                    provider: None,
                     allocation: DataPlaneAllocation::Shared,
                     region: Region::new("fr-par"),
                     capacity: Capacity::new(1000, 1024, 10).unwrap(),
@@ -1565,6 +1571,7 @@ mod tests {
             shape: None,
             pending_shape: None,
             reshape_failure: None,
+            provider: crate::dataplane::cloud_provider::Provider::Scaleway,
             herald: None,
             id: DataPlaneId(Uuid::new_v4()),
             allocation: DataPlaneAllocation::Shared,

@@ -4,7 +4,7 @@ use crate::handlers::{
     actions::ActionApiDoc,
     announcements::{AnnouncementApiDoc, AnnouncementImageApiDoc},
     audit::AuditApiDoc,
-    billing::{BillingApiDoc, OrganisationBillingApiDoc, SelectableOffersApiDoc},
+    billing::{BillingApiDoc, OrganisationBillingApiDoc, ProvidersApiDoc, SelectableOffersApiDoc},
     cloud_credentials::CloudCredentialApiDoc,
     cloud_providers::CloudProviderApiDoc,
     dataplanes::DataPlaneApiDoc,
@@ -62,6 +62,7 @@ use crate::handlers::{
         (path = "/platform", api = PlatformApiDoc),
         (path = "/billing", api = BillingApiDoc),
         (path = "/offers", api = SelectableOffersApiDoc),
+        (path = "/providers", api = ProvidersApiDoc),
     )
 )]
 pub struct ApiDoc;

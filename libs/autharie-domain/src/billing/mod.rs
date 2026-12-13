@@ -39,7 +39,7 @@ pub use subscription::{
     Segment, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
 };
 pub use suspension::{BillingSuspension, BillingSuspensionId};
-pub use tier::{Hosting, OfferVisibility, Tier, TierCode, TierLimits};
+pub use tier::{Hosting, OfferVisibility, StockedTier, Tier, TierCode, TierLimits};
 
 use thiserror::Error;
 use uuid::Uuid;
@@ -122,11 +122,6 @@ pub enum BillingError {
 
     #[error("the {offer} offer is retired: a new tier cannot use it")]
     RetiredOffer { offer: String },
-
-    #[error(
-        "tier '{code}' is on an offer that gets a cluster of its own: it cannot name data planes"
-    )]
-    DedicatedOfferNamesDataPlanes { code: String },
 
     #[error(
         "a paid tier needs a complete billing account: a name, an e-mail, an address and a valid payment method"

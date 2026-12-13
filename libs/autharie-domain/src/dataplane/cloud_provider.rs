@@ -15,6 +15,20 @@ pub enum Provider {
 }
 
 impl Provider {
+    pub const ALL: [Self; 1] = [Self::Scaleway];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.as_str() == raw)
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Scaleway => "Scaleway",
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Scaleway => "scaleway",

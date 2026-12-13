@@ -143,6 +143,7 @@ impl Installation {
             .create_dataplane(
                 operator(self.operator),
                 CreateDataplaneCommand {
+                    provider: None,
                     region: Region::new(self.region.clone()),
                     allocation: DataPlaneAllocation::Shared,
                     capacity: Capacity::new(64_000, 131_072, 2_000).expect("a capacity"),

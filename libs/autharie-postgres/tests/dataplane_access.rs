@@ -82,16 +82,31 @@ async fn organisation(tx: &SharedTx<'_>) -> Result<(UserId, OrganisationId), Cor
     Ok((user, organisation))
 }
 
-fn request(organisation: OrganisationId, candidates: Vec<DataPlaneId>) -> PlacementRequest {
+fn request(organisation: OrganisationId) -> PlacementRequest {
     PlacementRequest {
         region: None,
         organisation_id: organisation,
         mode: DataPlaneMode::Shared,
         resources: DeploymentResources::DEFAULT,
-        candidates,
+        blueprint: None,
+        provider: None,
         policy: PlacementPolicy::default(),
         seen_since: Utc::now() - Duration::seconds(90),
     }
+}
+
+async fn only(tx: &SharedTx<'_>, kept: &[DataPlaneId]) -> Result<(), CoreError> {
+    let kept: Vec<Uuid> = kept.iter().map(|id| id.0).collect();
+    let mut guard = tx.lock().await;
+    sqlx::query(
+        "UPDATE data_planes SET status = CASE WHEN id = ANY($1) THEN 'active' ELSE 'draining' END",
+    )
+    .bind(&kept)
+    .execute(&mut ***guard)
+    .await
+    .map_err(failed)?;
+
+    Ok(())
 }
 
 fn allowed(ids: &[OrganisationId]) -> AllowedOrganisations {
@@ -144,9 +159,10 @@ async fn an_open_plane_accepts_any_organisation() {
         let dataplanes = PostgresDataPlaneRepository::new(&tx);
         let (_, organisation) = organisation(&tx).await?;
         let open = plane(&dataplanes).await?;
+        only(&tx, &[open.id]).await?;
 
         Ok(dataplanes
-            .find_available(request(organisation, vec![open.id]))
+            .find_available(request(organisation))
             .await?
             .map(|plane| plane.id)
             .filter(|id| *id == open.id))
@@ -173,23 +189,23 @@ async fn a_restricted_plane_is_never_chosen_for_an_organisation_it_does_not_list
         let open = plane(&dataplanes).await?;
         access.replace(&restricted.id, &allowed(&[a, b])).await?;
 
+        only(&tx, &[restricted.id]).await?;
         let a_on_restricted = dataplanes
-            .find_available(request(a, vec![restricted.id]))
+            .find_available(request(a))
             .await?
             .is_some_and(|plane| plane.id == restricted.id);
 
+        only(&tx, &[restricted.id, open.id]).await?;
         let mut c_always_on_open = true;
         for _ in 0..4 {
             c_always_on_open &= dataplanes
-                .find_available(request(c, vec![restricted.id, open.id]))
+                .find_available(request(c))
                 .await?
                 .is_some_and(|plane| plane.id == open.id);
         }
 
-        let c_alone_on_restricted = dataplanes
-            .find_available(request(c, vec![restricted.id]))
-            .await?
-            .is_none();
+        only(&tx, &[restricted.id]).await?;
+        let c_alone_on_restricted = dataplanes.find_available(request(c)).await?.is_none();
 
         Ok((a_on_restricted, c_always_on_open, c_alone_on_restricted))
     })
@@ -225,7 +241,7 @@ async fn the_region_statement_honours_the_list_too() {
 
         let regional = |organisation| PlacementRequest {
             region: Some(region.clone()),
-            ..request(organisation, vec![])
+            ..request(organisation)
         };
 
         Ok((
@@ -262,14 +278,9 @@ async fn an_organisation_taken_off_the_list_stays_hosted_and_is_not_placed_again
 
             let outside = access.hosted_outside(&restricted.id).await?;
             let still_there = dataplanes.current_load(&restricted.id).await?;
-            let c_refused = dataplanes
-                .find_available(request(c, vec![restricted.id]))
-                .await?
-                .is_none();
-            let a_accepted = dataplanes
-                .find_available(request(a, vec![restricted.id]))
-                .await?
-                .is_some();
+            only(&tx, &[restricted.id]).await?;
+            let c_refused = dataplanes.find_available(request(c)).await?.is_none();
+            let a_accepted = dataplanes.find_available(request(a)).await?.is_some();
 
             Ok((outside, i64::from(still_there), c_refused, a_accepted))
         })

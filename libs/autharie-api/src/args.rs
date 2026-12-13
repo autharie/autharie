@@ -6,7 +6,10 @@ use autharie_core::{
     AuthConfig, AutharieConfig, DataPlaneConfig, DatabaseConfig, HelmConfig, PlatformAccount,
     PlatformClusters, ScalewayConfig,
     clusters::WorkerSettings,
-    dataplane::shape::{ClusterShape, PlatformShapes, ShapeError, ShapeLimits},
+    dataplane::{
+        shape::{ClusterShape, PlatformShapes, ShapeError, ShapeLimits},
+        value_objects::Region,
+    },
     version::Version,
 };
 use url::Url;
@@ -449,6 +452,15 @@ pub struct PlatformClustersArgs {
     pub starter_volume_gib: u32,
 
     #[arg(
+        long = "platform-regions",
+        env = "AUTHARIE_PLATFORM_REGIONS",
+        value_delimiter = ',',
+        long_help = "The regions the platform builds Starter clusters in, comma separated. \
+                     The default region is always one of them"
+    )]
+    pub regions: Vec<String>,
+
+    #[arg(
         long = "platform-node-types",
         env = "AUTHARIE_PLATFORM_NODE_TYPES",
         value_delimiter = ',',
@@ -505,6 +517,7 @@ impl Default for PlatformClustersArgs {
             starter_min_nodes: 2,
             starter_max_nodes: 2,
             starter_volume_gib: 40,
+            regions: Vec::new(),
             node_types: vec!["DEV1-M".to_string(), "DEV1-L".to_string()],
             limit_min_nodes: 1,
             limit_max_nodes: 3,
@@ -529,6 +542,7 @@ impl fmt::Debug for PlatformClustersArgs {
             .field("starter_min_nodes", &self.starter_min_nodes)
             .field("starter_max_nodes", &self.starter_max_nodes)
             .field("starter_volume_gib", &self.starter_volume_gib)
+            .field("regions", &self.regions)
             .field("node_types", &self.node_types)
             .field("limit_min_nodes", &self.limit_min_nodes)
             .field("limit_max_nodes", &self.limit_max_nodes)
@@ -545,6 +559,17 @@ impl PlatformClustersArgs {
         let mut clusters = PlatformClusters::new(PlatformAccount::new(secret_key, project_id));
         clusters.gateway_type = non_blank(self.gateway_type.as_deref());
         Some(clusters)
+    }
+
+    pub fn regions_with(&self, default_region: &str) -> Vec<Region> {
+        let mut regions = vec![Region::new(default_region.to_string())];
+        for region in self.regions.iter().map(|region| region.trim()) {
+            let region = Region::new(region.to_string());
+            if !region.as_str().is_empty() && !regions.contains(&region) {
+                regions.push(region);
+            }
+        }
+        regions
     }
 
     pub fn shapes(&self) -> Result<PlatformShapes, ShapeError> {

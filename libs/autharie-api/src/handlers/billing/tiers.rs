@@ -136,7 +136,6 @@ mod tests {
             offer: Offer::Standard,
             description: None,
             unit: autharie_core::billing::BillingUnit::PerDeploymentMonth,
-            data_planes: Vec::new(),
             limits: TierLimits::default(),
             legacy: false,
             catalogue: None,

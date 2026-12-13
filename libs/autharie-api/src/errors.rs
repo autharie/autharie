@@ -96,6 +96,12 @@ pub enum ApiError {
 
     #[error("{reason}")]
     NoDataPlaneForOrganisation { reason: String },
+
+    #[error("{reason}")]
+    OfferOutOfStock { reason: String },
+
+    #[error("{reason}")]
+    RegionNotBuildable { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -307,6 +313,24 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 Json(ApiErrorResponse::new(
                     "E_NO_DATAPLANE_FOR_ORGANISATION",
+                    StatusCode::CONFLICT,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::RegionNotBuildable { reason } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ApiErrorResponse::new(
+                    "E_REGION_NOT_BUILDABLE",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    reason,
+                )),
+            )
+                .into_response(),
+            ApiError::OfferOutOfStock { reason } => (
+                StatusCode::CONFLICT,
+                Json(ApiErrorResponse::new(
+                    "E_OFFER_OUT_OF_STOCK",
                     StatusCode::CONFLICT,
                     reason,
                 )),
@@ -555,6 +579,12 @@ impl From<CoreError> for ApiError {
             CoreError::NoDataPlaneOpenToOrganisation => ApiError::NoDataPlaneForOrganisation {
                 reason: value.to_string(),
             },
+            CoreError::OfferOutOfStock { .. } => ApiError::OfferOutOfStock {
+                reason: value.to_string(),
+            },
+            CoreError::RegionNotBuildable { .. } => ApiError::RegionNotBuildable {
+                reason: value.to_string(),
+            },
             CoreError::Reshape(ReshapeError::TooSmall { .. }) => ApiError::ShapeTooSmall {
                 reason: value.to_string(),
             },
@@ -581,7 +611,6 @@ impl From<CoreError> for ApiError {
                 | BillingError::TierDisallowsEngine { .. }
                 | BillingError::TierDisallowsHosting { .. }
                 | BillingError::RetiredOffer { .. }
-                | BillingError::DedicatedOfferNamesDataPlanes { .. }
                 | BillingError::InvalidTierCode { .. }
                 | BillingError::InvalidPeriod { .. }
                 | BillingError::InvalidHosting { .. }
@@ -951,6 +980,20 @@ mod tests {
                 CoreError::NoDataPlaneOpenToOrganisation,
                 StatusCode::CONFLICT,
                 "E_NO_DATAPLANE_FOR_ORGANISATION",
+            ),
+            (
+                CoreError::RegionNotBuildable {
+                    region: "pl-waw".to_string(),
+                },
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "E_REGION_NOT_BUILDABLE",
+            ),
+            (
+                CoreError::OfferOutOfStock {
+                    offer: autharie_core::offers::Offer::Launch,
+                },
+                StatusCode::CONFLICT,
+                "E_OFFER_OUT_OF_STOCK",
             ),
             (
                 CoreError::DataPlaneNotFound {

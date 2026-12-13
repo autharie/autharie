@@ -1112,14 +1112,15 @@ async fn make_active(pool: &PgPool, id: DataPlaneId) {
 fn placement(
     account: &Seeded,
     mode: DataPlaneMode,
-    candidates: Vec<DataPlaneId>,
+    blueprint: Option<ClusterBlueprint>,
 ) -> PlacementRequest {
     PlacementRequest {
         region: Some(Region::new(REGION)),
         organisation_id: account.organisation,
         mode,
         resources: DeploymentResources::DEFAULT,
-        candidates,
+        blueprint,
+        provider: None,
         policy: PlacementPolicy::default(),
         seen_since: Utc::now() - Duration::seconds(90),
     }
@@ -1137,16 +1138,16 @@ async fn placement_never_selects_an_exclusive_plane() {
     let found = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
         let planes = PostgresDataPlaneRepository::new(&tx);
         let shared = planes
-            .find_available(placement(&account, DataPlaneMode::Shared, Vec::new()))
+            .find_available(placement(&account, DataPlaneMode::Shared, None))
             .await?;
         let dedicated = planes
-            .find_available(placement(&account, DataPlaneMode::Dedicated, Vec::new()))
+            .find_available(placement(&account, DataPlaneMode::Dedicated, None))
             .await?;
         let named = planes
             .find_available(placement(
                 &account,
                 DataPlaneMode::Dedicated,
-                vec![exclusive],
+                Some(ClusterBlueprint::Starter),
             ))
             .await?;
         Ok((shared, dedicated, named))

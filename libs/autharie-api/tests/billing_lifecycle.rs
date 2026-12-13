@@ -61,6 +61,10 @@ fn a_shape(node_type: &str, min_nodes: u32, max_nodes: u32, volume_gib: u32) -> 
 }
 
 fn available() -> PlatformBuilds {
+    available_in(Vec::new())
+}
+
+fn available_in(regions: Vec<Region>) -> PlatformBuilds {
     PlatformBuilds::Available(
         PlatformShapes::new(
             ShapeLimits {
@@ -73,7 +77,8 @@ fn available() -> PlatformBuilds {
             a_shape("DEV1-M", 1, 3, 100),
             a_shape("DEV1-M", 2, 2, 40),
         )
-        .expect("defaults within the limits"),
+        .expect("defaults within the limits")
+        .with_regions(regions),
     )
 }
 
@@ -216,7 +221,60 @@ impl Installation {
     fn service(&self) -> AutharieService {
         AutharieService::new(self.pool.clone())
             .with_domain(Some(DOMAIN.to_string()))
-            .with_platform_builds(available())
+            .with_platform_builds(available_in(vec![
+                Region::new(self.region.clone()),
+                Region::new(self.buildable_region()),
+            ]))
+    }
+
+    fn buildable_region(&self) -> String {
+        format!("{}-pl-waw", self.region)
+    }
+
+    fn full_region(&self) -> String {
+        format!("{}-full", self.region)
+    }
+
+    async fn full_plane(&self) {
+        sqlx::query(
+            "INSERT INTO data_planes \
+             (id, mode, region, status, capacity_cpu_millis, capacity_memory_mib, \
+              capacity_storage_gib, last_seen_at, created_at, updated_at) \
+             VALUES ($1, 'shared', $2, 'active', 1, 1, 1, now(), now(), now())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.full_region())
+        .execute(&self.pool)
+        .await
+        .expect("a plane with no room");
+    }
+
+    async fn ask_in(
+        &self,
+        organisation: Uuid,
+        offer: &str,
+        tier: Option<&str>,
+        region: Option<&str>,
+        provider: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut command = self.command("located", offer);
+        if let Some(tier) = tier {
+            command["tier"] = json!(tier);
+        }
+        if let Some(region) = region {
+            command["region"] = json!(region);
+        }
+        if let Some(provider) = provider {
+            command["provider"] = json!(provider);
+        }
+
+        call(
+            &self.app(),
+            Method::POST,
+            &self.deployments(organisation),
+            Some(command),
+        )
+        .await
     }
 
     async fn serve_region(&self) {
@@ -230,6 +288,7 @@ impl Installation {
             .create_dataplane(
                 operator(self.operator),
                 CreateDataplaneCommand {
+                    provider: None,
                     region: Region::new(self.region.clone()),
                     allocation: DataPlaneAllocation::Shared,
                     capacity,
@@ -685,20 +744,7 @@ impl Installation {
     }
 
     async fn flag_tier(&self, offer: &str, price: i64) -> String {
-        let code = self.tier(offer, price).await;
-        if offer != "starter" {
-            sqlx::query(
-                "INSERT INTO billing_tier_data_planes (tier_code, data_plane_id) \
-                 SELECT $1, id FROM data_planes WHERE region = $2 AND mode = 'shared'",
-            )
-            .bind(&code)
-            .bind(&self.region)
-            .execute(&self.pool)
-            .await
-            .expect("a tier on the shared data plane");
-        }
-
-        code
+        self.tier(offer, price).await
     }
 
     async fn flag(&self, organisation: Uuid, key: &str, enabled: bool) {
@@ -1810,7 +1856,7 @@ async fn a_deployment_on_a_flag_offer_is_refused_without_the_flag_and_writes_not
 #[tokio::test]
 async fn a_flag_offer_is_accepted_once_its_flag_is_on_for_the_organisation() {
     scenario(async |installation| {
-        installation.serve_region().await;
+        installation.built_plane(50).await;
         let organisation = installation.paid_organisation;
         installation.account(organisation).await;
         let launch = installation.flag_tier("launch", 2_900).await;
@@ -1849,6 +1895,213 @@ async fn the_tier_list_of_an_organisation_hides_a_flag_offer_until_its_flag_is_o
         let shown = installation.listed_tiers(organisation).await;
         assert!(shown.contains(&launch), "{shown:?}");
         assert!(shown.contains(&standard), "{shown:?}");
+    })
+    .await;
+}
+
+/// @spec-oplace-13
+/// @spec-oplace-14
+/// @spec-oplace-15
+#[tokio::test]
+async fn a_deployment_is_placed_where_it_was_asked_for_or_the_offer_is_out_of_stock() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        installation.full_plane().await;
+        let organisation = installation.paid_organisation;
+        let served = installation.region.clone();
+        let full = installation.full_region();
+
+        let (status, created) = installation
+            .ask_in(
+                organisation,
+                "standard",
+                None,
+                Some(&served),
+                Some("scaleway"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let deployment: Uuid = created["data"]["id"]
+            .as_str()
+            .expect("an id")
+            .parse()
+            .expect("a uuid");
+        let region: String = sqlx::query_scalar(
+            "SELECT p.region FROM deployments d JOIN data_planes p ON p.id = d.dataplane_id \
+             WHERE d.id = $1",
+        )
+        .bind(deployment)
+        .fetch_one(&installation.pool)
+        .await
+        .expect("the region");
+        assert_eq!(region, served);
+
+        let before = installation.rows_of(organisation).await;
+        let (status, refused) = installation
+            .ask_in(
+                organisation,
+                "standard",
+                None,
+                Some(&full),
+                Some("scaleway"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_OFFER_OUT_OF_STOCK", "{refused}");
+        assert_eq!(installation.rows_of(organisation).await, before);
+
+        let (status, refused) = installation
+            .ask_in(organisation, "standard", None, Some(&served), None)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        let (status, refused) = installation
+            .ask_in(organisation, "standard", None, None, Some("scaleway"))
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    })
+    .await;
+}
+
+/// @spec-oplace-16
+#[tokio::test]
+async fn a_deployment_that_names_neither_provider_nor_region_is_placed_in_any_region() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+
+        let (status, created) = installation
+            .ask_in(organisation, "standard", None, None, None)
+            .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+    })
+    .await;
+}
+
+/// @spec-oplace-17
+#[tokio::test]
+async fn the_locations_of_an_offer_list_each_region_with_its_stock() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        installation.full_plane().await;
+        let organisation = installation.paid_organisation;
+        let free = installation.tier("free", 0).await;
+
+        let offers = installation.listed_offers(organisation).await;
+        let offer = offers
+            .iter()
+            .find(|offer| offer["code"] == free.as_str())
+            .expect("the free offer");
+        let ours: Vec<(String, String, bool)> = offer["locations"]
+            .as_array()
+            .expect("locations")
+            .iter()
+            .filter(|location| {
+                location["region"]
+                    .as_str()
+                    .is_some_and(|region| region.starts_with(&installation.region))
+            })
+            .map(|location| {
+                (
+                    location["provider"]
+                        .as_str()
+                        .expect("a provider")
+                        .to_string(),
+                    location["region"].as_str().expect("a region").to_string(),
+                    location["in_stock"].as_bool().expect("a flag"),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            ours,
+            vec![
+                ("scaleway".to_string(), installation.region.clone(), true),
+                ("scaleway".to_string(), installation.full_region(), false),
+            ]
+        );
+        assert_eq!(offer["in_stock"], json!(true));
+    })
+    .await;
+}
+
+/// @spec-oplace-19
+#[tokio::test]
+async fn a_starter_cluster_is_built_in_the_region_asked_for_when_the_platform_builds_there() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let buildable = installation.buildable_region();
+
+        let (status, created) = installation
+            .ask_in(
+                organisation,
+                "starter",
+                Some(&tier),
+                Some(&buildable),
+                Some("scaleway"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let built: String = sqlx::query_scalar(
+            "SELECT region FROM data_planes WHERE organisation_id = $1 AND mode = 'exclusive'",
+        )
+        .bind(organisation)
+        .fetch_one(&installation.pool)
+        .await
+        .expect("the plane");
+        assert_eq!(built, buildable);
+
+        let before = installation.rows_of(organisation).await;
+        let (status, refused) = installation
+            .ask_in(
+                organisation,
+                "starter",
+                Some(&tier),
+                Some(&format!("{}-nowhere", installation.region)),
+                Some("scaleway"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["code"], "E_REGION_NOT_BUILDABLE", "{refused}");
+        assert_eq!(installation.rows_of(organisation).await, before);
+    })
+    .await;
+}
+
+/// @spec-oplace-8
+/// @spec-oplace-9
+#[tokio::test]
+async fn the_catalogue_says_which_offers_are_in_stock() {
+    scenario(async |installation| {
+        installation.serve_region().await;
+        let organisation = installation.paid_organisation;
+        let launch = installation.flag_tier("launch", 2_900).await;
+        let free = installation.tier("free", 0).await;
+        let starter = installation.flag_tier("starter", 4_900).await;
+        installation.flag(organisation, "offer_launch", true).await;
+        installation.flag(organisation, "offer_starter", true).await;
+
+        let offers = installation.listed_offers(organisation).await;
+        let stock_of = |code: &str| {
+            offers
+                .iter()
+                .find(|offer| offer["code"] == code)
+                .map(|offer| offer["in_stock"].clone())
+        };
+
+        assert_eq!(stock_of(&launch), Some(json!(false)), "{offers:?}");
+        assert_eq!(stock_of(&free), Some(json!(true)), "{offers:?}");
+        assert_eq!(stock_of(&starter), Some(json!(true)), "{offers:?}");
+
+        installation.built_plane(50).await;
+
+        let offers = installation.listed_offers(organisation).await;
+        let launch_stock = offers
+            .iter()
+            .find(|offer| offer["code"] == launch.as_str())
+            .map(|offer| offer["in_stock"].clone());
+        assert_eq!(launch_stock, Some(json!(true)), "{offers:?}");
     })
     .await;
 }
@@ -1913,7 +2166,7 @@ async fn changing_to_a_flag_offer_without_its_flag_is_refused_and_the_subscripti
 #[tokio::test]
 async fn turning_a_flag_off_leaves_the_deployments_already_on_it_untouched() {
     scenario(async |installation| {
-        installation.serve_region().await;
+        installation.built_plane(50).await;
         let organisation = installation.paid_organisation;
         installation.account(organisation).await;
         let launch = installation.flag_tier("launch", 2_900).await;
@@ -2062,6 +2315,7 @@ async fn a_launch_deployment_lands_on_the_built_plane() {
 }
 
 /// @spec-offers-16
+/// @spec-oplace-7
 #[tokio::test]
 async fn a_built_plane_at_its_deployment_bound_refuses_the_next_launch_deployment() {
     scenario(async |installation| {
@@ -2078,6 +2332,7 @@ async fn a_built_plane_at_its_deployment_bound_refuses_the_next_launch_deploymen
         let (status, refused) = installation.ask_for(organisation, "launch", &launch).await;
 
         assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_OFFER_OUT_OF_STOCK", "{refused}");
         assert_eq!(installation.rows_of(organisation).await, before);
         let hosted: i64 =
             sqlx::query_scalar("SELECT count(*) FROM deployments WHERE dataplane_id = $1")
@@ -2258,7 +2513,7 @@ async fn a_starter_request_without_a_valid_payment_method_builds_no_plane() {
 #[tokio::test]
 async fn a_launch_deployment_cannot_move_to_the_starter_tier() {
     scenario(async |installation| {
-        installation.serve_region().await;
+        installation.built_plane(50).await;
         let organisation = installation.paid_organisation;
         installation.account(organisation).await;
         installation.flag(organisation, "offer_launch", true).await;
@@ -2782,6 +3037,7 @@ async fn a_plane_that_cannot_be_reshaped_now_is_refused_with_its_reason() {
             .create_dataplane(
                 operator(installation.operator),
                 CreateDataplaneCommand {
+                    provider: None,
                     region: Region::new(installation.region.clone()),
                     allocation: DataPlaneAllocation::Shared,
                     capacity: Capacity::new(8_000, 16_384, 100).expect("a capacity"),
@@ -2844,7 +3100,7 @@ async fn a_reshape_past_the_fleet_cap_is_refused_and_one_that_does_not_grow_neve
     .await;
 }
 
-/// @spec-access-3
+/// @spec-oplace-6
 #[tokio::test]
 async fn an_organisation_the_only_plane_does_not_list_is_refused_and_nothing_is_written() {
     scenario(async |installation| {
@@ -2866,14 +3122,8 @@ async fn an_organisation_the_only_plane_does_not_list_is_refused_and_nothing_is_
         let (status, refused) = installation.ask_for(organisation, "launch", &launch).await;
 
         assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-        assert_eq!(
-            refused["code"], "E_NO_DATAPLANE_FOR_ORGANISATION",
-            "{refused}"
-        );
-        assert_eq!(
-            refused["message"],
-            "no data plane of this offer accepts deployments from this organisation"
-        );
+        assert_eq!(refused["code"], "E_OFFER_OUT_OF_STOCK", "{refused}");
+        assert_eq!(refused["message"], "the launch offer is out of stock");
         assert_eq!(installation.rows_of(organisation).await, before);
     })
     .await;

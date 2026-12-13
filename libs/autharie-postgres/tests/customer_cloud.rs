@@ -455,7 +455,8 @@ async fn placement_never_returns_a_customer_data_plane() {
                             organisation_id: organisation,
                             mode,
                             resources: DeploymentResources::DEFAULT,
-                            candidates: Vec::new(),
+                            blueprint: None,
+                            provider: None,
                             policy: PlacementPolicy::Spread,
                             seen_since: Utc::now() - Duration::minutes(5),
                         })
@@ -515,7 +516,8 @@ async fn a_shared_data_plane_in_the_same_region_is_still_placed() {
                 organisation_id: organisation,
                 mode: DataPlaneMode::Shared,
                 resources: DeploymentResources::DEFAULT,
-                candidates: Vec::new(),
+                blueprint: None,
+                provider: None,
                 policy: PlacementPolicy::Spread,
                 seen_since: Utc::now() - Duration::minutes(5),
             })

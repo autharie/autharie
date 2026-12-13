@@ -3,7 +3,7 @@ use autharie_core::{
     CoreError,
     billing::TierCode,
     cloud_credentials::{CloudProviderService, ProfileSpec},
-    dataplane::{credential::CloudCredentialId, value_objects::Region},
+    dataplane::{cloud_provider::Provider, credential::CloudCredentialId, value_objects::Region},
     deployments::{
         Deployment, DeploymentKind, DeploymentName,
         commands::CreateDeploymentCommand,
@@ -34,18 +34,17 @@ pub struct CreateDeploymentRequest {
     /// `production`, `staging` or `development`.
     pub environment: String,
 
-    /// Refused, and present only so that it is.
+    /// Where it runs, with `provider`: both or neither.
     ///
-    /// Where a deployment runs is the installation's to decide: a region is
-    /// the fleet seen from outside, and choosing one is choosing which
-    /// cluster serves you. Dropping the field would let a caller that still
-    /// sends one believe it was honoured, and a request that asked for one
-    /// country and was quietly given another is the worst way to find out.
-    ///
-    /// It comes back the day regions are a product surface rather than a view
-    /// of the fleet, and it comes back as a promise about where data lives.
+    /// Named, it is the region of that provider the deployment is placed in, and the
+    /// answer is `409` when the offer has no room there. Left out, the platform places
+    /// it in any region.
     #[serde(default)]
     pub region: Option<String>,
+
+    #[serde(default)]
+    #[schema(example = "scaleway")]
+    pub provider: Option<String>,
 
     /// What they are buying: `free`, `sandbox`, `standard`, `scale` or `private`.
     ///
@@ -97,17 +96,16 @@ struct ParsedCreateDeploymentRequest {
     version: Version,
     environment: Environment,
     region: Region,
+    provider: Option<Provider>,
     offer: Offer,
     tier: Option<TierCode>,
     distribution: RequestedDistribution,
 }
 
-/// What a request naming a region is told.
-const REGION_IS_NOT_YOURS: &str = "where a deployment runs is decided by the platform;                                    remove `region` from the request";
-
 impl ParsedCreateDeploymentRequest {
     fn parse(request: CreateDeploymentRequest, default_region: &str) -> Result<Self, ApiError> {
         let refused = |reason: String| ApiError::BadRequest { reason };
+        let unprocessable = |reason: String| ApiError::Unprocessable { reason };
 
         let kind =
             DeploymentKind::try_from(request.kind.as_str()).map_err(|e| refused(e.to_string()))?;
@@ -131,21 +129,35 @@ impl ParsedCreateDeploymentRequest {
             .transpose()
             .map_err(|e| ApiError::from(CoreError::from(e)))?;
 
-        // Refused rather than ignored. A caller that named a region and was
-        // silently given another would find out from where their data is.
-        if request.region.is_some() {
-            return Err(refused(REGION_IS_NOT_YOURS.to_string()));
-        }
+        let chosen = match (request.region, request.provider) {
+            (None, None) => None,
+            (Some(region), Some(provider)) => {
+                if region.trim().is_empty() {
+                    return Err(unprocessable("`region` must not be empty".to_string()));
+                }
+                let provider = Provider::parse(provider.trim()).ok_or_else(|| {
+                    unprocessable(format!("`provider` '{provider}' is not served here"))
+                })?;
+                Some((Region::new(region.trim().to_string()), provider))
+            }
+            _ => {
+                return Err(unprocessable(
+                    "`region` and `provider` go together: name both or neither".to_string(),
+                ));
+            }
+        };
 
+        let platform_region = chosen
+            .as_ref()
+            .map(|(region, _)| region.clone())
+            .unwrap_or_else(|| Region::new(default_region.to_string()));
         let (distribution, region) = match request.distribution {
-            None | Some(DistributionRequest::Shared) => (
-                RequestedDistribution::Shared,
-                Region::new(default_region.to_string()),
-            ),
-            Some(DistributionRequest::SelfHosted) => (
-                RequestedDistribution::SelfHosted,
-                Region::new(default_region.to_string()),
-            ),
+            None | Some(DistributionRequest::Shared) => {
+                (RequestedDistribution::Shared, platform_region)
+            }
+            Some(DistributionRequest::SelfHosted) => {
+                (RequestedDistribution::SelfHosted, platform_region)
+            }
             Some(DistributionRequest::CustomerCloud {
                 credential_id,
                 region,
@@ -155,6 +167,13 @@ impl ParsedCreateDeploymentRequest {
                     return Err(ApiError::from(CoreError::from(
                         DistributionError::NotAllowedForKind { kind },
                     )));
+                }
+
+                if chosen.is_some() {
+                    return Err(unprocessable(
+                        "a customer cloud deployment runs in the region of its cluster: remove `region` and `provider`"
+                            .to_string(),
+                    ));
                 }
 
                 if region.trim().is_empty() {
@@ -179,6 +198,7 @@ impl ParsedCreateDeploymentRequest {
             version,
             environment,
             region,
+            provider: chosen.map(|(_, provider)| provider),
             offer,
             tier,
             distribution,
@@ -197,16 +217,17 @@ pub struct CreateDeploymentRoute {
     path = "/{organisation_id}/deployments",
     summary = "create deployment",
     tag = "deployments",
-    description = "Create a deployment within the specified organisation. Where it runs is \
-                   the installation's decision, not the caller's: a request that names a region \
-                   is refused rather than having it quietly substituted.",
+    description = "Create a deployment within the specified organisation. `region` and \
+                   `provider` go together: named, the deployment is placed there or refused \
+                   with `E_OFFER_OUT_OF_STOCK`; left out, the platform chooses.",
     request_body = CreateDeploymentRequest,
     params(CreateDeploymentRoute),
     responses(
         (status = 201, description = "Deployment created successfully", body = CreateDeploymentResponse),
         (status = 400, description = "Invalid request data", body = ApiError),
         (status = 401, description = "Unauthorized", body = ApiError),
-        (status = 422, description = "The distribution or the cluster profile is refused", body = ApiError),
+        (status = 409, description = "The offer is out of stock where it was asked for", body = ApiError),
+        (status = 422, description = "The distribution, the cluster profile, the provider or the region is refused", body = ApiError),
         (status = 502, description = "The provider refused or could not serve the request", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)
     ),
@@ -259,6 +280,10 @@ pub async fn create_deployment_handler(
     .requesting_tier(parsed.tier)
     .with_distribution(distribution)
     .map_err(CoreError::from)?;
+    let command = match parsed.provider {
+        Some(provider) => command.pin_region().with_provider(provider),
+        None => command,
+    };
 
     let deployment = state.service.create_deployment(identity, command).await?;
 
@@ -312,24 +337,62 @@ mod tests {
         ));
     }
 
-    /// A region is the fleet seen from outside, and choosing one is choosing
-    /// which cluster serves you. Refused rather than dropped: a caller that
-    /// asked for one country and was quietly given another would find out
-    /// from where their data is.
+    /// @spec-oplace-13
     #[tokio::test]
-    async fn a_request_that_names_a_region_is_refused_rather_than_ignored() {
-        let Err(ApiError::BadRequest { reason }) = parse(CreateDeploymentRequest {
-            region: Some("fr-par".to_string()),
+    async fn a_request_that_names_a_provider_and_a_region_carries_both() {
+        let parsed = parse(CreateDeploymentRequest {
+            region: Some("nl-ams".to_string()),
+            provider: Some("scaleway".to_string()),
             ..a_request()
-        }) else {
-            panic!("a caller placed their own deployment");
-        };
-        assert!(
-            reason.contains("region"),
-            "and it says which field: {reason}"
-        );
+        })
+        .expect("a valid request");
+
+        assert_eq!(parsed.region.as_str(), "nl-ams");
+        assert_eq!(parsed.provider, Some(Provider::Scaleway));
     }
 
+    /// @spec-oplace-15
+    #[tokio::test]
+    async fn a_region_without_a_provider_and_a_provider_without_a_region_are_unprocessable() {
+        for (region, provider) in [(Some("nl-ams"), None), (None, Some("scaleway"))] {
+            let refused = parse(CreateDeploymentRequest {
+                region: region.map(str::to_string),
+                provider: provider.map(str::to_string),
+                ..a_request()
+            });
+
+            assert!(
+                matches!(refused, Err(ApiError::Unprocessable { .. })),
+                "{region:?} {provider:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_this_installation_does_not_serve_is_unprocessable() {
+        let refused = parse(CreateDeploymentRequest {
+            region: Some("eu-west-1".to_string()),
+            provider: Some("aws".to_string()),
+            ..a_request()
+        });
+
+        assert!(matches!(refused, Err(ApiError::Unprocessable { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_customer_cloud_request_cannot_also_choose_a_platform_region() {
+        let refused = parse(CreateDeploymentRequest {
+            kind: "ferriskey".to_string(),
+            distribution: customer_cloud("fr-par"),
+            region: Some("nl-ams".to_string()),
+            provider: Some("scaleway".to_string()),
+            ..a_request()
+        });
+
+        assert!(matches!(refused, Err(ApiError::Unprocessable { .. })));
+    }
+
+    /// @spec-oplace-16
     #[tokio::test]
     async fn a_request_that_names_none_runs_where_the_installation_says() {
         assert_eq!(
@@ -476,6 +539,7 @@ mod tests {
             version: "1.0.0".to_string(),
             environment: "production".to_string(),
             region: None,
+            provider: None,
             offer: "standard".to_string(),
             tier: None,
             distribution: None,

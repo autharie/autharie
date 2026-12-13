@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address,\n                   node_type,\n                   min_nodes,\n                   max_nodes,\n                   volume_gib,\n                   pending_shape,\n                   reshape_failure\n            FROM data_planes\n            ORDER BY region ASC, id ASC\n            ",
+  "query": "\n            SELECT id,\n                   mode,\n                   organisation_id,\n                   region,\n                   status,\n                   capacity_cpu_millis,\n                   capacity_memory_mib,\n                   capacity_storage_gib,\n                   capacity_max_deployments,\n                   last_seen_at,\n                   created_at,\n                   operator_version,\n                   herald_client_id,\n                   herald_subject,\n                   gateway_address,\n                   deployment_id,\n                   credential_id,\n                   failure_reason,\n                   blueprint,\n                   egress_address,\n                   node_type,\n                   min_nodes,\n                   max_nodes,\n                   volume_gib,\n                   pending_shape,\n                   reshape_failure,\n                   provider\n            FROM data_planes\n            ORDER BY region ASC, id ASC\n            ",
   "describe": {
     "columns": [
       {
@@ -132,6 +132,11 @@
         "ordinal": 25,
         "name": "reshape_failure",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 26,
+        "name": "provider",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -163,8 +168,9 @@
       true,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "bc078c7108b55de7a35d790be5deeb1423c1baa56663c7ba7ff3d11d46ba6443"
+  "hash": "48204087c6e3ac2763c2be43a46b49fd36cb40594b9b5d1a955e8d9d93f44f7d"
 }

@@ -11,7 +11,8 @@ use autharie_domain::{
         inventory::{ClusterInventory, ProvisionedResource},
         ports::{DataPlaneRepository, Removal},
         value_objects::{
-            DataPlaneId, DataPlaneMode, DeploymentResources, PlacementRequest, PlaneLoad, Region,
+            DataPlaneId, DataPlaneMode, DeploymentResources, PlacementRequest, PlaneLoad,
+            PlaneLocation, Region,
         },
     },
     deployments::DeploymentId,
@@ -163,6 +164,13 @@ impl DataPlaneRepository for FakeRepository {
         _request: PlacementRequest,
     ) -> Result<Option<DataPlane>, CoreError> {
         Ok(None)
+    }
+
+    async fn shared_locations(
+        &self,
+        _request: PlacementRequest,
+    ) -> Result<Vec<PlaneLocation>, CoreError> {
+        Ok(Vec::new())
     }
 
     async fn region_is_served(&self, _region: &Region) -> Result<bool, CoreError> {

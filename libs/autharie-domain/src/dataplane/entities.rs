@@ -68,6 +68,8 @@ pub struct DataPlane {
     pub pending_shape: Option<ClusterShape>,
 
     pub reshape_failure: Option<String>,
+
+    pub provider: crate::dataplane::cloud_provider::Provider,
 }
 
 impl DataPlane {
@@ -97,6 +99,7 @@ impl DataPlane {
             shape: None,
             pending_shape: None,
             reshape_failure: None,
+            provider: crate::dataplane::cloud_provider::Provider::Scaleway,
         }
     }
 
@@ -293,6 +296,7 @@ mod tests {
             shape: None,
             pending_shape: None,
             reshape_failure: None,
+            provider: crate::dataplane::cloud_provider::Provider::Scaleway,
         }
     }
 

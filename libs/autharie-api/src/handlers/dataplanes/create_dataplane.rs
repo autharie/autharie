@@ -2,6 +2,7 @@ use autharie_auth::Identity;
 use autharie_core::{
     dataplane::value_objects::DataPlaneId,
     dataplane::{
+        cloud_provider::Provider,
         entities::DataPlane,
         ports::DataPlaneService,
         value_objects::{
@@ -66,6 +67,9 @@ pub struct CreateDataPlaneRequest {
     pub organisation_id: Option<OrganisationId>,
     pub region: Region,
     pub capacity: Capacity,
+    #[serde(default)]
+    #[schema(example = "scaleway")]
+    pub provider: Option<Provider>,
 }
 
 #[utoipa::path(
@@ -113,6 +117,7 @@ pub async fn create_dataplane_handler(
         .create_dataplane(
             identity,
             CreateDataplaneCommand {
+                provider: request.provider,
                 capacity: request.capacity,
                 allocation,
                 region: request.region,
