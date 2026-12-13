@@ -2157,6 +2157,7 @@ mod tests {
             },
             ClusterShape::new("DEV1-M", 1, 3, 100).expect("a shape"),
             ClusterShape::new("DEV1-M", 2, 2, 40).expect("a shape"),
+            ClusterShape::new("DEV1-M", 1, 1, 20).expect("a shape"),
         )
         .expect("defaults within the limits")
     }

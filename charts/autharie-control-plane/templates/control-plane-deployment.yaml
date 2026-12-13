@@ -188,6 +188,14 @@ spec:
               value: {{ .Values.platformClusters.starter.maxNodes | quote }}
             - name: AUTHARIE_PLATFORM_STARTER_VOLUME_GIB
               value: {{ .Values.platformClusters.starter.volumeGib | quote }}
+            - name: AUTHARIE_PLATFORM_DEV_NODE_TYPE
+              value: {{ .Values.platformClusters.dev.nodeType | quote }}
+            - name: AUTHARIE_PLATFORM_DEV_MIN_NODES
+              value: {{ .Values.platformClusters.dev.minNodes | quote }}
+            - name: AUTHARIE_PLATFORM_DEV_MAX_NODES
+              value: {{ .Values.platformClusters.dev.maxNodes | quote }}
+            - name: AUTHARIE_PLATFORM_DEV_VOLUME_GIB
+              value: {{ .Values.platformClusters.dev.volumeGib | quote }}
             {{- end }}
             # Support
             {{- if .Values.support.webhookUrl }}

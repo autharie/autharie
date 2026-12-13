@@ -51,10 +51,12 @@ spec:
             # its address back and reports it with every heartbeat -- absent
             # is fine, and is exactly what a heartbeat with no gateway_address
             # already handles.
+            {{- if or (not (hasKey .Values.herald "reportGatewayAddress")) .Values.herald.reportGatewayAddress }}
             - name: AUTHARIE_GATEWAY_NAME
               value: {{ include "autharie-dataplane.fullname" . }}
             - name: AUTHARIE_GATEWAY_NAMESPACE
               value: {{ .Release.Namespace }}
+            {{- end }}
             {{- if and .Values.gateway.tls.secretName .Values.gateway.tls.managed }}
             # Kept current from what the heartbeat carries, in the same
             # namespace the Gateway's own listener reads it from. Absent

@@ -1,6 +1,7 @@
 use autharie_domain::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         ports::{HeraldBindingStore, HeraldIdentityProvisioner},
@@ -155,7 +156,7 @@ fn generate_password() -> Zeroizing<String> {
 
 fn archives_for(config: &HelmConfig, target: BootstrapTarget) -> Option<&ArchiveStore> {
     match target {
-        BootstrapTarget::Platform => config.archives.as_ref(),
+        BootstrapTarget::Platform(_) => config.archives.as_ref(),
         BootstrapTarget::Customer => None,
     }
 }
@@ -190,6 +191,14 @@ pub(crate) fn values(
                 "secretAccessKey": archives.secret_access_key.expose(),
             },
         });
+    }
+
+    if target == BootstrapTarget::Platform(ClusterBlueprint::Dev) {
+        values["gateway"] = json!({
+            "service": { "type": "ClusterIP" },
+            "hostPorts": true,
+        });
+        values["herald"] = json!({ "reportGatewayAddress": false });
     }
 
     if let Some(registry) = &config.image_registry {

@@ -133,6 +133,7 @@ fn built() -> ProvisionedCluster {
             .and_then(|capacity| capacity.with_max_deployments(50))
             .expect("capacity"),
         egress_address: Some(IpAddr::from([51, 15, 0, 7])),
+        gateway_address: None,
     }
 }
 
@@ -1026,7 +1027,7 @@ fn reshaped_plane(blueprint: ClusterBlueprint, pending: ClusterShape) -> DataPla
     let mut plane = DataPlane::to_build(
         match blueprint {
             ClusterBlueprint::Launch => DataPlaneAllocation::Shared,
-            ClusterBlueprint::Starter => DataPlaneAllocation::Exclusive {
+            ClusterBlueprint::Starter | ClusterBlueprint::Dev => DataPlaneAllocation::Exclusive {
                 organisation_id: OrganisationId(Uuid::new_v4()),
                 deployment_id: DeploymentId(Uuid::new_v4()),
             },

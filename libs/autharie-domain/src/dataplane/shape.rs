@@ -175,6 +175,7 @@ pub struct PlatformShapes {
     pub limits: ShapeLimits,
     pub launch: ClusterShape,
     pub starter: ClusterShape,
+    pub dev: ClusterShape,
     pub regions: Vec<Region>,
 }
 
@@ -183,10 +184,12 @@ impl PlatformShapes {
         limits: ShapeLimits,
         launch: ClusterShape,
         starter: ClusterShape,
+        dev: ClusterShape,
     ) -> Result<Self, ShapeError> {
         for (blueprint, shape) in [
             (ClusterBlueprint::Launch, &launch),
             (ClusterBlueprint::Starter, &starter),
+            (ClusterBlueprint::Dev, &dev),
         ] {
             limits
                 .admit(shape)
@@ -200,6 +203,7 @@ impl PlatformShapes {
             limits,
             launch,
             starter,
+            dev,
             regions: Vec::new(),
         })
     }
@@ -217,6 +221,7 @@ impl PlatformShapes {
         match blueprint {
             ClusterBlueprint::Launch => &self.launch,
             ClusterBlueprint::Starter => &self.starter,
+            ClusterBlueprint::Dev => &self.dev,
         }
     }
 }
@@ -333,6 +338,7 @@ mod tests {
             limits(),
             shape("DEV1-M", 1, 10, 100),
             shape("DEV1-M", 2, 2, 40),
+            shape("DEV1-M", 1, 1, 20),
         )
         .expect_err("a default above the limit");
 
@@ -344,7 +350,8 @@ mod tests {
             PlatformShapes::new(
                 limits(),
                 shape("DEV1-M", 1, 3, 100),
-                shape("DEV1-M", 2, 2, 40)
+                shape("DEV1-M", 2, 2, 40),
+                shape("DEV1-M", 1, 1, 20)
             )
             .is_ok()
         );

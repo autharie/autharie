@@ -15,14 +15,16 @@ pub enum Feature {
     Agents,
     OfferLaunch,
     OfferStarter,
+    OfferDev,
 }
 
 impl Feature {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::CustomerCloud,
         Self::Agents,
         Self::OfferLaunch,
         Self::OfferStarter,
+        Self::OfferDev,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -31,6 +33,7 @@ impl Feature {
             Self::Agents => "agents",
             Self::OfferLaunch => "offer_launch",
             Self::OfferStarter => "offer_starter",
+            Self::OfferDev => "offer_dev",
         }
     }
 
@@ -47,6 +50,9 @@ impl Feature {
             }
             Self::OfferStarter => {
                 "Create deployments on the Starter offer (a cluster of the deployment's own)."
+            }
+            Self::OfferDev => {
+                "Create deployments on the Dev offer (a one-node cluster of the deployment's own, no load balancer)."
             }
         }
     }

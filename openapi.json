@@ -22361,7 +22361,8 @@
         "type": "string",
         "enum": [
           "launch",
-          "starter"
+          "starter",
+          "dev"
         ]
       },
       "ClusterMode": {
@@ -24616,7 +24617,8 @@
           "customer_cloud",
           "agents",
           "offer_launch",
-          "offer_starter"
+          "offer_starter",
+          "offer_dev"
         ]
       },
       "FeatureResponse": {
@@ -27644,6 +27646,7 @@
         "enum": [
           "free",
           "launch",
+          "dev",
           "sandbox",
           "standard",
           "scale",

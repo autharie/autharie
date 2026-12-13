@@ -52,6 +52,25 @@ impl Layout {
         format!("/instance/v1/zones/{}/products/servers", self.zone)
     }
 
+    pub(crate) fn security_groups(&self) -> String {
+        format!("/instance/v1/zones/{}/security_groups", self.zone)
+    }
+
+    pub(crate) fn security_group(&self, id: &str) -> String {
+        format!("/instance/v1/zones/{}/security_groups/{id}", self.zone)
+    }
+
+    pub(crate) fn security_group_rules(&self, id: &str) -> String {
+        format!(
+            "/instance/v1/zones/{}/security_groups/{id}/rules",
+            self.zone
+        )
+    }
+
+    pub(crate) fn nodes_name(&self, cluster_id: &str) -> String {
+        format!("{cluster_id}.nodes.k8s.{}.scw.cloud", self.region)
+    }
+
     pub(crate) fn gateway_ips(&self) -> String {
         format!("/vpc-gw/v2/zones/{}/ips", self.zone)
     }

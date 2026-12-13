@@ -1131,6 +1131,47 @@ async fn completing_records_the_egress_address() {
     wipe(&pool).await;
 }
 
+/// @spec-devoff-4
+#[tokio::test]
+async fn completing_records_the_gateway_address_and_keeps_one_when_there_is_none() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (id, _) = seed_exclusive_plane(&pool, &account).await;
+    let mut target = built(&read(&pool, id).await);
+    target.gateway_address = Some("cl-1.nodes.k8s.fr-par.scw.cloud".to_string());
+
+    let applied = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .complete_provisioning(&target)
+            .await
+    })
+    .await
+    .expect("the update ran");
+
+    assert!(applied);
+    assert_eq!(
+        read(&pool, id).await.gateway_address,
+        target.gateway_address
+    );
+
+    let mut reported = read(&pool, id).await;
+    reported.gateway_address = None;
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .complete_provisioning(&reported)
+            .await
+    })
+    .await
+    .expect("the update ran");
+
+    assert_eq!(
+        read(&pool, id).await.gateway_address,
+        target.gateway_address
+    );
+    wipe(&pool).await;
+}
+
 async fn make_active(pool: &PgPool, id: DataPlaneId) {
     sqlx::query("UPDATE data_planes SET status = 'active', last_seen_at = now() WHERE id = $1")
         .bind(id.0)

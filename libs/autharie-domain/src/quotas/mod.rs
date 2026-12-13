@@ -172,14 +172,14 @@ pub fn default_quota(offer: Option<Offer>, kind: QuotaKind) -> Quota {
         QuotaKind::Users => Quota::Unlimited,
         QuotaKind::McpServers => match offer {
             Offer::Free => Quota::Limited(1),
-            Offer::Sandbox | Offer::Launch => Quota::Limited(3),
+            Offer::Sandbox | Offer::Launch | Offer::Dev => Quota::Limited(3),
             Offer::Standard | Offer::Starter => Quota::Limited(10),
             Offer::Scale => Quota::Limited(50),
             Offer::Private => Quota::Unlimited,
         },
         QuotaKind::Policies => match offer {
             Offer::Free => Quota::Limited(5),
-            Offer::Sandbox | Offer::Launch => Quota::Limited(20),
+            Offer::Sandbox | Offer::Launch | Offer::Dev => Quota::Limited(20),
             Offer::Standard | Offer::Starter => Quota::Limited(100),
             Offer::Scale => Quota::Limited(500),
             Offer::Private => Quota::Unlimited,
@@ -187,6 +187,7 @@ pub fn default_quota(offer: Option<Offer>, kind: QuotaKind) -> Quota {
         QuotaKind::Webhooks => match offer {
             Offer::Free => Quota::Limited(5),
             Offer::Launch
+            | Offer::Dev
             | Offer::Sandbox
             | Offer::Standard
             | Offer::Scale

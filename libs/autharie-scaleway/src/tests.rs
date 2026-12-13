@@ -1286,6 +1286,7 @@ impl Harness {
         let shape = match blueprint {
             ClusterBlueprint::Launch => a_shape(3, 10, 500),
             ClusterBlueprint::Starter => a_shape(2, 2, 40),
+            ClusterBlueprint::Dev => a_shape(1, 1, 20),
         };
         self.platform_request_shaped(blueprint, shape)
     }
@@ -1730,7 +1731,7 @@ async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
     assert_eq!(harness.bootstrapper.owners(), vec![None]);
     assert_eq!(
         harness.bootstrapper.targets(),
-        vec![BootstrapTarget::Platform]
+        vec![BootstrapTarget::Platform(ClusterBlueprint::Launch)]
     );
 }
 
@@ -2530,4 +2531,285 @@ async fn a_customer_cluster_is_never_reshaped() {
 
     assert!(error.to_string().contains("platform"), "{error}");
     touched.assert_hits_async(0).await;
+}
+
+struct DevMocks<'a> {
+    security_group: httpmock::Mock<'a>,
+    rules: [httpmock::Mock<'a>; 2],
+    gateway: httpmock::Mock<'a>,
+}
+
+fn a_closed_security_group(request: &HttpMockRequest) -> bool {
+    let Some(body) = request.body.as_deref() else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    body["project"] == "proj-platform"
+        && body["inbound_default_policy"] == "drop"
+        && body["outbound_default_policy"] == "accept"
+        && body["stateful"] == true
+        && body["tags"][0] == "autharie"
+}
+
+fn a_pool_with_the_security_group_and_public_nodes(request: &HttpMockRequest) -> bool {
+    let Some(body) = request.body.as_deref() else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    body["security_group_id"] == "sg-1"
+        && body.get("public_ip_disabled").is_none()
+        && body.get("min_size").is_none()
+        && body["size"] == 1
+        && body["autoscaling"] == false
+}
+
+fn mock_dev_pool(server: &MockServer) -> httpmock::Mock<'_> {
+    server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools")
+            .header("x-auth-token", PLATFORM_KEY)
+            .matches(a_pool_with_the_security_group_and_public_nodes);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-1", "status": "scaling"}));
+    })
+}
+
+fn mock_dev_creation(server: &MockServer) -> DevMocks<'_> {
+    let security_group = server.mock(|when, then| {
+        when.method(POST)
+            .path("/instance/v1/zones/fr-par-1/security_groups")
+            .header("x-auth-token", PLATFORM_KEY)
+            .matches(a_closed_security_group);
+        then.status(200)
+            .json_body(serde_json::json!({"security_group": {"id": "sg-1"}}));
+    });
+    let rules = [80, 443].map(|port| {
+        server.mock(|when, then| {
+            when.method(POST)
+                .path("/instance/v1/zones/fr-par-1/security_groups/sg-1/rules")
+                .header("x-auth-token", PLATFORM_KEY)
+                .json_body_partial(format!(
+                    r#"{{"protocol":"TCP","direction":"inbound","action":"accept","ip_range":"0.0.0.0/0","dest_port_from":{port},"dest_port_to":{port}}}"#
+                ));
+            then.status(200)
+                .json_body(serde_json::json!({"rule": {"id": format!("rule-{port}")}}));
+        })
+    });
+    server.mock(|when, then| {
+        when.method(POST)
+            .path("/vpc/v2/regions/fr-par/private-networks")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pn-1"}));
+    });
+    server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "cl-1", "status": "creating", "type": "kapsule"}));
+    });
+    let gateway = server.mock(|when, then| {
+        when.path_contains("/vpc-gw/");
+        then.status(500);
+    });
+    DevMocks {
+        security_group,
+        rules,
+        gateway,
+    }
+}
+
+/// @spec-devoff-2
+/// @spec-devoff-3
+/// @spec-devoff-4
+#[tokio::test]
+async fn a_dev_build_has_a_closed_security_group_public_nodes_no_gateway_and_the_nodes_name() {
+    let server = mock_server().await;
+    mock_platform_catalog(&server);
+    let mocks = mock_dev_creation(&server);
+    let pool = mock_dev_pool(&server);
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let cluster = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Dev))
+        .await
+        .expect("provision");
+
+    mocks.security_group.assert_hits_async(1).await;
+    for rule in &mocks.rules {
+        rule.assert_hits_async(1).await;
+    }
+    pool.assert_hits_async(1).await;
+    mocks.gateway.assert_hits_async(0).await;
+    assert_eq!(
+        harness.inventory.all(),
+        vec![
+            (resource(ResourceKind::PrivateNetwork, "pn-1"), false),
+            (resource(ResourceKind::SecurityGroup, "sg-1"), false),
+            (resource(ResourceKind::Cluster, "cl-1"), false),
+            (resource(ResourceKind::NodePool, "pool-1"), false),
+        ]
+    );
+    assert_eq!(
+        cluster.gateway_address.as_deref(),
+        Some("cl-1.nodes.k8s.fr-par.scw.cloud")
+    );
+    assert_eq!(cluster.egress_address, None);
+    assert_eq!(
+        harness.bootstrapper.targets(),
+        vec![BootstrapTarget::Platform(ClusterBlueprint::Dev)]
+    );
+}
+
+#[tokio::test]
+async fn a_starter_build_reports_no_gateway_address() {
+    let server = mock_server().await;
+    mock_platform_catalog(&server);
+    mock_gateway_types(&server);
+    mock_platform_creation(&server, "VPC-GW-S", "51.15.0.7");
+    mock_gateway_states(&server, "running", "ready");
+    mock_platform_pool(&server, r#"{"public_ip_disabled":true}"#);
+    mock_platform_ready(&server);
+    let harness = platform_harness(&server, None, None);
+
+    let cluster = harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Starter))
+        .await
+        .expect("provision");
+
+    assert_eq!(cluster.gateway_address, None);
+}
+
+#[tokio::test]
+async fn a_dev_build_that_fails_rolls_back_the_security_group_after_the_cluster() {
+    let server = mock_server().await;
+    mock_platform_catalog(&server);
+    mock_dev_creation(&server);
+    server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools");
+        then.status(500)
+            .json_body(serde_json::json!({"message": "internal"}));
+    });
+    let [pool, cluster, security_group, network] = mock_dev_deletions(&server);
+    let harness = platform_harness(&server, None, None);
+
+    harness
+        .provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Dev))
+        .await
+        .expect_err("pool creation fails");
+
+    pool.assert_hits_async(0).await;
+    for mock in [cluster, security_group, network] {
+        mock.assert_hits_async(1).await;
+    }
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        vec![
+            resource(ResourceKind::Cluster, "cl-1"),
+            resource(ResourceKind::SecurityGroup, "sg-1"),
+            resource(ResourceKind::PrivateNetwork, "pn-1"),
+        ]
+    );
+}
+
+fn mock_dev_deletions(server: &MockServer) -> [httpmock::Mock<'_>; 4] {
+    let [pool, cluster, _, _, _, network] = mock_platform_deletions(server);
+    let security_group = server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/instance/v1/zones/fr-par-1/security_groups/sg-1")
+            .header("x-auth-token", PLATFORM_KEY);
+        then.status(204);
+    });
+    [pool, cluster, security_group, network]
+}
+
+/// @spec-devoff-5
+#[tokio::test]
+async fn tearing_down_a_dev_plane_deletes_the_security_group_after_the_pool_and_the_cluster() {
+    let server = mock_server().await;
+    let deletions = mock_dev_deletions(&server);
+    let id = DataPlaneId(Uuid::new_v4());
+    let harness = platform_harness(&server, Some(exclusive_data_plane(id)), None);
+    for resource in [
+        resource(ResourceKind::PrivateNetwork, "pn-1"),
+        resource(ResourceKind::SecurityGroup, "sg-1"),
+        resource(ResourceKind::Cluster, "cl-1"),
+        resource(ResourceKind::NodePool, "pool-1"),
+    ] {
+        harness.inventory.seed(id, resource);
+    }
+
+    harness.provisioner.deprovision(&id).await.expect("release");
+
+    for mock in &deletions {
+        mock.assert_hits_async(1).await;
+    }
+    assert_eq!(
+        harness.inventory.released_in_order(),
+        vec![
+            resource(ResourceKind::NodePool, "pool-1"),
+            resource(ResourceKind::Cluster, "cl-1"),
+            resource(ResourceKind::SecurityGroup, "sg-1"),
+            resource(ResourceKind::PrivateNetwork, "pn-1"),
+        ]
+    );
+}
+
+fn a_dev_replacement_pool(request: &HttpMockRequest) -> bool {
+    let Some(body) = request.body.as_deref() else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    body["node_type"] == "DEV1-L"
+        && body["security_group_id"] == "sg-1"
+        && body.get("public_ip_disabled").is_none()
+}
+
+/// @spec-devoff-6
+#[tokio::test]
+async fn a_reshape_of_a_dev_cluster_keeps_public_nodes_and_the_security_group() {
+    let server = mock_server().await;
+    mock_reshape_cluster(&server);
+    mock_old_pool(&server, "DEV1-M", 1);
+    mock_old_pool_gone_after_delete(&server);
+    let creation = server.mock(|when, then| {
+        when.method(POST)
+            .path("/k8s/v1/regions/fr-par/clusters/cl-1/pools")
+            .header("x-auth-token", PLATFORM_KEY)
+            .matches(a_dev_replacement_pool);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-2", "status": "scaling"}));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/k8s/v1/regions/fr-par/pools/pool-2")
+            .matches(not_deleted_yet);
+        then.status(200)
+            .json_body(serde_json::json!({"id": "pool-2", "status": "ready"}));
+    });
+    mock_pool_deletion(&server, "pool-1");
+    let (harness, id) = reshape_harness(&server);
+    harness
+        .inventory
+        .seed(id, resource(ResourceKind::SecurityGroup, "sg-1"));
+
+    harness
+        .provisioner
+        .reshape(&id, &bigger_shape("DEV1-L"))
+        .await
+        .expect("reshaped");
+
+    creation.assert_hits_async(1).await;
 }

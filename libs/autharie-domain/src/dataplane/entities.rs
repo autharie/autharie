@@ -218,6 +218,9 @@ impl DataPlane {
             _ => cluster.capacity,
         };
         self.egress_address = cluster.egress_address;
+        if cluster.gateway_address.is_some() {
+            self.gateway_address = cluster.gateway_address;
+        }
         true
     }
 
@@ -401,6 +404,7 @@ mod tests {
             },
             capacity: Capacity::new(8000, 32768, 20).expect("capacity"),
             egress_address: Some(std::net::IpAddr::from([51, 15, 0, 7])),
+            gateway_address: None,
         }
     }
 

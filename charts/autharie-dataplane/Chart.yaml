@@ -6,7 +6,7 @@ description: >-
   IdentityInstance resources, and the operator reconciles those into a running
   IAM instance with its database.
 type: application
-version: 0.1.1
+version: 0.1.2
 appVersion: "0.1.0"
 keywords:
   - iam

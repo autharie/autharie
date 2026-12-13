@@ -211,6 +211,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 capacity_storage_gib = $6,
                 capacity_max_deployments = $7,
                 egress_address = $8,
+                gateway_address = COALESCE($9, gateway_address),
                 provisioning_claimed_until = NULL,
                 updated_at = now()
             WHERE id = $1
@@ -224,6 +225,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             plane.capacity.storage_gib() as i32,
             plane.capacity.max_deployments().map(|n| n as i32),
             egress_address,
+            plane.gateway_address,
         )
         .execute(&mut ***tx)
         .await

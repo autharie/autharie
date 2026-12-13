@@ -916,6 +916,7 @@ mod tests {
             },
             shape("DEV1-M", 1, 3, 100),
             shape("DEV1-M", 2, 2, 40),
+            shape("DEV1-M", 1, 1, 20),
         )
         .expect("defaults within the limits")
     }
