@@ -497,6 +497,36 @@ async fn completing_applies_the_binding_and_capacity_and_stays_provisioning() {
 }
 
 #[tokio::test]
+async fn completing_records_the_capacity_of_a_plane_whose_herald_already_reported() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (id, _) = seed_customer_plane(&pool, &account).await;
+    let target = built(&read(&pool, id).await);
+
+    let applied = with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        assert!(
+            PostgresDataPlaneRepository::new(&tx)
+                .touch_last_seen(&id, Utc::now(), None, None)
+                .await?
+        );
+        PostgresClusterClaims::new(&tx)
+            .complete_provisioning(&target)
+            .await
+    })
+    .await
+    .expect("the updates ran");
+
+    let stored = read(&pool, id).await;
+    assert!(applied);
+    assert_eq!(stored.status, DataPlaneStatus::Active);
+    assert_eq!(stored.herald, target.herald);
+    assert_eq!(stored.capacity, target.capacity);
+    assert!(claim(&pool, 3600.0, 10).await.is_empty());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
 async fn completing_never_overwrites_a_plane_that_failed_or_was_disabled() {
     let _serial = COMMITTED.lock().await;
     let Some(pool) = pool().await else { return };
