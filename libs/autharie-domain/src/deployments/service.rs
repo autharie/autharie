@@ -188,11 +188,6 @@ where
         self
     }
 
-    /// Placement for `DataPlaneMode::Shared`: the same `find_available`
-    /// query, narrowed to the planes that serve the offer. The provisioner is
-    /// never consulted on this path -- a shared deployment either fits on an
-    /// existing data plane or it does not; there is no cluster to create on
-    /// its behalf.
     async fn place_on_shared(
         &self,
         organisation_id: OrganisationId,
