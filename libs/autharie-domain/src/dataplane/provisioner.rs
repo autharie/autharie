@@ -58,6 +58,7 @@ pub struct ProvisionedCluster {
     pub herald: HeraldBinding,
     pub capacity: Capacity,
     pub egress_address: Option<std::net::IpAddr>,
+    pub gateway_address: Option<String>,
 }
 
 /// Whose infrastructure the cluster is made in.

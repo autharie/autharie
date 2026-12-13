@@ -10,15 +10,17 @@ use crate::CoreError;
 pub enum ClusterBlueprint {
     Launch,
     Starter,
+    Dev,
 }
 
 impl ClusterBlueprint {
-    pub const ALL: [Self; 2] = [Self::Launch, Self::Starter];
+    pub const ALL: [Self; 3] = [Self::Launch, Self::Starter, Self::Dev];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Launch => "launch",
             Self::Starter => "starter",
+            Self::Dev => "dev",
         }
     }
 }

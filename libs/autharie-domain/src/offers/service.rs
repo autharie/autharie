@@ -455,6 +455,7 @@ mod tests {
         for (offer, feature) in [
             (Offer::Launch, "offer_launch"),
             (Offer::Starter, "offer_starter"),
+            (Offer::Dev, "offer_dev"),
         ] {
             let overrides = InMemoryOffers::default();
             let (service, recorded) = service(overrides.clone(), &[PlatformRight::ActOnTenant]);

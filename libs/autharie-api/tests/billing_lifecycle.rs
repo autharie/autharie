@@ -76,6 +76,7 @@ fn available_in(regions: Vec<Region>) -> PlatformBuilds {
             },
             a_shape("DEV1-M", 1, 3, 100),
             a_shape("DEV1-M", 2, 2, 40),
+            a_shape("DEV1-M", 1, 1, 20),
         )
         .expect("defaults within the limits")
         .with_regions(regions),

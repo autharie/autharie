@@ -70,6 +70,8 @@ impl fmt::Display for DatabasePlacement {
 pub enum Offer {
     Free,
     Launch,
+    /// One node of a cluster of the deployment's own, with no load balancer.
+    Dev,
     /// Enough to try the product against, on a cluster shared with others.
     Sandbox,
     /// The ordinary one.
@@ -87,9 +89,10 @@ impl Offer {
     /// Kept here rather than derived, and the exhaustiveness test below walks
     /// it: an offer missing from this list is one a customer can hold and no
     /// screen can show.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Free,
         Self::Launch,
+        Self::Dev,
         Self::Sandbox,
         Self::Standard,
         Self::Scale,
@@ -120,6 +123,11 @@ impl Offer {
                 memory_mib: 2048,
                 storage_gib: 10,
             },
+            Self::Dev => DeploymentResources {
+                cpu_millis: 500,
+                memory_mib: 1024,
+                storage_gib: 5,
+            },
             Self::Sandbox => DeploymentResources {
                 cpu_millis: 250,
                 memory_mib: 512,
@@ -149,7 +157,7 @@ impl Offer {
             Self::Free | Self::Launch | Self::Sandbox | Self::Standard | Self::Scale => {
                 DataPlaneMode::Shared
             }
-            Self::Starter | Self::Private => DataPlaneMode::Dedicated,
+            Self::Dev | Self::Starter | Self::Private => DataPlaneMode::Dedicated,
         }
     }
 
@@ -172,6 +180,7 @@ impl Offer {
             Self::Sandbox => OfferAccess::Plan(&[Plan::Starter, Plan::Business, Plan::Enterprise]),
             Self::Standard => OfferAccess::Plan(&[Plan::Starter, Plan::Business, Plan::Enterprise]),
             Self::Scale => OfferAccess::Plan(&[Plan::Business, Plan::Enterprise]),
+            Self::Dev => OfferAccess::Flag(Feature::OfferDev),
             Self::Starter => OfferAccess::Flag(Feature::OfferStarter),
             Self::Private => OfferAccess::Plan(&[Plan::Enterprise]),
         }
@@ -187,6 +196,7 @@ impl Offer {
     pub fn blueprint(self) -> Option<ClusterBlueprint> {
         match self {
             Self::Starter => Some(ClusterBlueprint::Starter),
+            Self::Dev => Some(ClusterBlueprint::Dev),
             Self::Free
             | Self::Launch
             | Self::Sandbox
@@ -204,6 +214,7 @@ impl Offer {
             | Self::Standard
             | Self::Scale
             | Self::Starter
+            | Self::Dev
             | Self::Private => None,
         }
     }
@@ -213,6 +224,7 @@ impl Offer {
             Self::Starter => Topology::HIGH_AVAILABILITY,
             Self::Free
             | Self::Launch
+            | Self::Dev
             | Self::Sandbox
             | Self::Standard
             | Self::Scale
@@ -235,6 +247,7 @@ impl Offer {
         match self {
             Self::Free => DatabasePlacement::Shared,
             Self::Launch
+            | Self::Dev
             | Self::Sandbox
             | Self::Standard
             | Self::Scale
@@ -278,6 +291,7 @@ impl fmt::Display for Offer {
         match self {
             Self::Free => write!(f, "free"),
             Self::Launch => write!(f, "launch"),
+            Self::Dev => write!(f, "dev"),
             Self::Sandbox => write!(f, "sandbox"),
             Self::Standard => write!(f, "standard"),
             Self::Scale => write!(f, "scale"),
@@ -294,6 +308,7 @@ impl std::str::FromStr for Offer {
         match value.to_lowercase().as_str() {
             "free" => Ok(Self::Free),
             "launch" => Ok(Self::Launch),
+            "dev" => Ok(Self::Dev),
             "sandbox" => Ok(Self::Sandbox),
             "standard" => Ok(Self::Standard),
             "scale" => Ok(Self::Scale),
@@ -704,6 +719,7 @@ mod tests {
             [
                 Offer::Free,
                 Offer::Launch,
+                Offer::Dev,
                 Offer::Sandbox,
                 Offer::Standard,
                 Offer::Scale,
@@ -770,11 +786,32 @@ mod tests {
     }
 
     #[test]
-    fn only_starter_has_a_blueprint() {
+    fn only_starter_and_dev_have_a_blueprint() {
         for offer in Offer::ALL {
-            let expected = (offer == Offer::Starter).then_some(ClusterBlueprint::Starter);
+            let expected = match offer {
+                Offer::Starter => Some(ClusterBlueprint::Starter),
+                Offer::Dev => Some(ClusterBlueprint::Dev),
+                _ => None,
+            };
             assert_eq!(offer.blueprint(), expected, "{offer}");
         }
+    }
+
+    /// @spec-devoff-1
+    #[test]
+    fn dev_is_dedicated_on_its_own_blueprint_with_one_replica_and_a_managed_database() {
+        assert_eq!(Offer::Dev.mode(), DataPlaneMode::Dedicated);
+        assert_eq!(Offer::Dev.blueprint(), Some(ClusterBlueprint::Dev));
+        assert_eq!(Offer::Dev.shared_blueprint(), None);
+        assert_eq!(Offer::Dev.topology(), Topology::SINGLE);
+        assert_eq!(Offer::Dev.database(), DatabasePlacement::Managed);
+        assert_eq!(Offer::Dev.access(), OfferAccess::Flag(Feature::OfferDev));
+        assert_eq!(Feature::OfferDev.as_str(), "offer_dev");
+        assert_eq!("offer_dev".parse::<Feature>().unwrap(), Feature::OfferDev);
+        assert_eq!(Offer::Dev.to_string(), "dev");
+        assert_eq!("dev".parse::<Offer>().unwrap(), Offer::Dev);
+        assert!(!Offer::Dev.is_retired());
+        assert!(!open(Offer::Dev, Plan::Enterprise, Some(true)));
     }
 
     #[test]

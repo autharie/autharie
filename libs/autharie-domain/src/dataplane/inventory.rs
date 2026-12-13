@@ -8,6 +8,7 @@ pub enum ResourceKind {
     PublicGateway,
     GatewayIp,
     GatewayNetwork,
+    SecurityGroup,
 }
 
 impl ResourceKind {
@@ -19,6 +20,7 @@ impl ResourceKind {
             Self::PublicGateway => "public_gateway",
             Self::GatewayIp => "gateway_ip",
             Self::GatewayNetwork => "gateway_network",
+            Self::SecurityGroup => "security_group",
         }
     }
 }
@@ -65,6 +67,7 @@ mod tests {
             (ResourceKind::PublicGateway, "public_gateway"),
             (ResourceKind::GatewayIp, "gateway_ip"),
             (ResourceKind::GatewayNetwork, "gateway_network"),
+            (ResourceKind::SecurityGroup, "security_group"),
         ];
         for (kind, name) in names {
             assert_eq!(kind.as_str(), name);

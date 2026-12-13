@@ -1,6 +1,7 @@
 use crate::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         credential::SecretString,
         herald_identity::HeraldBinding,
         value_objects::{DataPlaneId, Region},
@@ -10,7 +11,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootstrapTarget {
-    Platform,
+    Platform(ClusterBlueprint),
     Customer,
 }
 
