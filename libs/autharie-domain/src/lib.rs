@@ -364,6 +364,9 @@ pub enum CoreError {
     #[error("no data plane of this offer accepts deployments from this organisation")]
     NoDataPlaneOpenToOrganisation,
 
+    #[error("the {offer} offer is out of stock")]
+    OfferOutOfStock { offer: crate::offers::Offer },
+
     #[error(transparent)]
     ObjectStore(#[from] crate::backups::ObjectStoreError),
 

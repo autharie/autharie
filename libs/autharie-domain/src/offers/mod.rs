@@ -13,8 +13,10 @@
 pub mod availability;
 pub mod ports;
 pub mod service;
+pub mod stock;
 
 pub use availability::{OfferAvailability, offers_for};
+pub use stock::in_stock;
 
 use std::fmt;
 
@@ -194,6 +196,18 @@ impl Offer {
         }
     }
 
+    pub fn shared_blueprint(self) -> Option<ClusterBlueprint> {
+        match self {
+            Self::Launch => Some(ClusterBlueprint::Launch),
+            Self::Free
+            | Self::Sandbox
+            | Self::Standard
+            | Self::Scale
+            | Self::Starter
+            | Self::Private => None,
+        }
+    }
+
     pub fn topology(self) -> Topology {
         match self {
             Self::Starter => Topology::HIGH_AVAILABILITY,
@@ -359,6 +373,16 @@ mod tests {
     };
 
     use super::*;
+
+    /// @spec-oplace-5
+    #[test]
+    fn only_launch_names_a_blueprint_for_its_shared_planes() {
+        for offer in Offer::ALL {
+            let expected = (offer == Offer::Launch).then_some(ClusterBlueprint::Launch);
+
+            assert_eq!(offer.shared_blueprint(), expected, "{offer}");
+        }
+    }
     use crate::features::ports::FlagChange;
 
     #[derive(Default)]

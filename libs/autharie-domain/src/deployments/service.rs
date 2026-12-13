@@ -2,7 +2,6 @@ use crate::{
     CoreError,
     backups::ArchivePrefix,
     dataplane::{
-        access::{DataPlaneAccessRepository, NoAccessLimits},
         blueprint::ClusterBlueprint,
         credential::CloudCredentialId,
         entities::DataPlane,
@@ -118,7 +117,7 @@ fn draft(
 }
 
 #[derive(Debug)]
-pub struct DeploymentServiceImpl<D, U, DP, O, P, Q, F, A = NoAccessLimits>
+pub struct DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
     D: DeploymentRepository,
     U: UserRepository,
@@ -127,7 +126,6 @@ where
     P: DeploymentPolicy,
     Q: QuotaRepository,
     F: OfferOverrideRepository,
-    A: DataPlaneAccessRepository,
 {
     organisation_repository: O,
     deployment_repository: D,
@@ -138,10 +136,9 @@ where
     quotas: Q,
     offer_overrides: F,
     platform_builds: PlatformBuilds,
-    access: A,
 }
 
-impl<D, U, DP, O, P, Q, F> DeploymentServiceImpl<D, U, DP, O, P, Q, F, NoAccessLimits>
+impl<D, U, DP, O, P, Q, F> DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
     D: DeploymentRepository,
     U: UserRepository,
@@ -172,30 +169,11 @@ where
             quotas,
             offer_overrides,
             platform_builds: PlatformBuilds::Unavailable,
-            access: NoAccessLimits,
-        }
-    }
-
-    pub fn with_access<A: DataPlaneAccessRepository>(
-        self,
-        access: A,
-    ) -> DeploymentServiceImpl<D, U, DP, O, P, Q, F, A> {
-        DeploymentServiceImpl {
-            deployment_repository: self.deployment_repository,
-            user_repository: self.user_repository,
-            dataplane_repository: self.dataplane_repository,
-            organisation_repository: self.organisation_repository,
-            windows: self.windows,
-            policy: self.policy,
-            quotas: self.quotas,
-            offer_overrides: self.offer_overrides,
-            platform_builds: self.platform_builds,
-            access,
         }
     }
 }
 
-impl<D, U, DP, O, P, Q, F, A> DeploymentServiceImpl<D, U, DP, O, P, Q, F, A>
+impl<D, U, DP, O, P, Q, F> DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
     D: DeploymentRepository,
     U: UserRepository,
@@ -204,108 +182,52 @@ where
     P: DeploymentPolicy,
     Q: QuotaRepository,
     F: OfferOverrideRepository,
-    A: DataPlaneAccessRepository,
 {
     pub fn with_platform_builds(mut self, platform_builds: PlatformBuilds) -> Self {
         self.platform_builds = platform_builds;
         self
     }
 
-    /// Placement for `DataPlaneMode::Shared`, unchanged from before this data
-    /// plane learned to provision anything: the same `find_available` query,
-    /// and the same two-way distinction between "full" and "unknown region"
-    /// once it fails. The provisioner is never consulted on this path -- a
-    /// shared deployment either fits on an existing data plane or it does
-    /// not; there is no cluster to create on its behalf.
+    /// Placement for `DataPlaneMode::Shared`: the same `find_available`
+    /// query, narrowed to the planes that serve the offer. The provisioner is
+    /// never consulted on this path -- a shared deployment either fits on an
+    /// existing data plane or it does not; there is no cluster to create on
+    /// its behalf.
     async fn place_on_shared(
         &self,
         organisation_id: OrganisationId,
-        region: &Region,
+        pinned: Option<&Region>,
         mode: DataPlaneMode,
         resources: DeploymentResources,
-        candidates: &[DataPlaneId],
+        offer: Offer,
     ) -> Result<DataPlane, CoreError> {
         let dataplane = self
             .dataplane_repository
             .find_available(PlacementRequest {
-                // An offer that names its data planes decides where its deployments
-                // run, whatever the region asked for.
-                region: candidates.is_empty().then(|| region.clone()),
+                region: pinned.cloned(),
                 organisation_id,
                 mode,
                 resources,
-                candidates: candidates.to_vec(),
-                // Spreading, as it has always done -- now stated rather than
-                // buried in an ORDER BY. Switching to packing is one value.
+                blueprint: offer.shared_blueprint(),
                 policy: PlacementPolicy::default(),
                 seen_since: Utc::now() - self.windows.heartbeat_window,
             })
             .await?;
 
-        // Placement failed for one of three reasons the caller acts on
-        // differently, so the answer is only computed once it has actually
-        // failed -- the happy path pays nothing for the distinction.
         match dataplane {
             Some(dataplane) => Ok(dataplane),
-            None if !candidates.is_empty() => {
-                if !self
-                    .access
-                    .admits_any(&organisation_id, candidates, None)
-                    .await?
-                {
-                    error!(
-                        planes = candidates.len(),
-                        "no data plane of the offer accepts this organisation"
-                    );
-                    return Err(CoreError::NoDataPlaneOpenToOrganisation);
-                }
-
-                error!(
-                    planes = candidates.len(),
-                    "none of the data planes of the offer has room"
-                );
-                Err(CoreError::NoDataPlaneAvailable {
-                    region: "the data planes of this offer".to_string(),
-                    mode: format!("{mode:?}").to_lowercase(),
-                })
-            }
             None => {
-                let region_name = region.as_str().to_string();
-                let mode_name = format!("{mode:?}").to_lowercase();
-
-                if !self.dataplane_repository.region_is_served(region).await? {
-                    error!(region = %region_name, "region is not served");
+                if let Some(region) = pinned
+                    && !self.dataplane_repository.region_is_served(region).await?
+                {
+                    error!(region = %region.as_str(), "region is not served");
                     return Err(CoreError::UnknownRegion {
-                        region: region_name,
+                        region: region.as_str().to_string(),
                     });
                 }
 
-                if !self
-                    .access
-                    .admits_any(&organisation_id, &[], Some(region))
-                    .await?
-                {
-                    error!(region = %region_name, "no data plane of the region accepts this organisation");
-                    return Err(CoreError::NoDataPlaneOpenToOrganisation);
-                }
-
-                if self
-                    .dataplane_repository
-                    .region_blocked_by_deployment_count(region, mode, resources)
-                    .await?
-                {
-                    error!(region = %region_name, ?mode, "data plane at its deployment limit");
-                    return Err(CoreError::DataPlaneAtDeploymentLimit {
-                        region: region_name,
-                        mode: mode_name,
-                    });
-                }
-
-                error!(region = %region_name, ?mode, "no data plane with room");
-                Err(CoreError::NoDataPlaneAvailable {
-                    region: region_name,
-                    mode: mode_name,
-                })
+                error!(%offer, "offer out of stock");
+                Err(CoreError::OfferOutOfStock { offer })
             }
         }
     }
@@ -637,10 +559,10 @@ where
             (_, DataPlaneMode::Shared, _) => {
                 self.place_on_shared(
                     command.organisation_id,
-                    &command.region,
+                    command.pinned_region().then_some(&command.region),
                     mode,
                     resources,
-                    command.candidate_planes(),
+                    command.offer,
                 )
                 .await?
             }
@@ -690,9 +612,8 @@ where
     }
 }
 
-impl<D, U, DP, O, P, Q, F, A> DeploymentService for DeploymentServiceImpl<D, U, DP, O, P, Q, F, A>
+impl<D, U, DP, O, P, Q, F> DeploymentService for DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
-    A: DataPlaneAccessRepository,
     D: DeploymentRepository,
     U: UserRepository,
     DP: DataPlaneRepository,
@@ -1310,9 +1231,6 @@ mod tests {
             availability: crate::billing::OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
-            data_planes: vec![crate::dataplane::value_objects::DataPlaneId(
-                uuid::Uuid::from_u128(0xda7a),
-            )],
             entered_price: crate::billing::Money::from_minor(4900),
             vat_rate_bp: 0,
             limits: crate::billing::TierLimits::default(),
@@ -1747,292 +1665,184 @@ mod tests {
         .expect("a creatable name")
     }
 
-    /// The point of the change: what the caller asked for is what reaches the
-    /// query. A region silently substituted for another is a deployment in a
-    /// jurisdiction nobody chose. Shared is the only mode that still reaches
-    /// `find_available` -- dedicated placement is covered separately below,
-    /// since it never calls it at all.
-    #[tokio::test]
-    async fn the_requested_region_and_mode_reach_placement() {
-        let mut mock_repo = no_live_deployments();
-        mock_repo
+    fn serving(times: usize, found: Option<DataPlane>) -> MockDataPlaneRepository {
+        let mut planes = MockDataPlaneRepository::new();
+        planes
+            .expect_find_available()
+            .times(times)
+            .returning(move |_| {
+                let found = found.clone();
+                Box::pin(async move { Ok(found) })
+            });
+        planes
+    }
+
+    fn service_over(
+        planes: MockDataPlaneRepository,
+    ) -> DeploymentServiceImpl<
+        MockDeploymentRepository,
+        StubUserRepository,
+        MockDataPlaneRepository,
+        impl crate::organisation::ports::OrganisationRepository,
+        Allowed,
+        InMemoryQuotas,
+        InMemoryOffers,
+    > {
+        let mut deployments = no_live_deployments();
+        deployments
             .expect_insert()
             .returning(|_| Box::pin(async { Ok(()) }));
 
-        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
-        mock_dataplane_repo
+        DeploymentServiceImpl::new(
+            deployments,
+            StubUserRepository,
+            planes,
+            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
+            windows(),
+            Allowed,
+            InMemoryQuotas::default(),
+            InMemoryOffers::default(),
+        )
+    }
+
+    /// @spec-oplace-3
+    #[tokio::test]
+    async fn the_region_of_the_command_does_not_reach_shared_placement() {
+        let mut planes = MockDataPlaneRepository::new();
+        planes
             .expect_find_available()
             .times(1)
             .withf(|request| {
-                request.region.as_ref().map(|r| r.as_str()) == Some("eu-west")
+                request.region.is_none()
                     && request.mode == DataPlaneMode::Shared
+                    && request.blueprint.is_none()
             })
             .returning(|_| {
                 let dataplane = sample_dataplane();
                 Box::pin(async move { Ok(Some(dataplane)) })
             });
 
-        let service = DeploymentServiceImpl::new(
-            mock_repo,
-            StubUserRepository,
-            mock_dataplane_repo,
-            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            windows(),
-            Allowed,
-            InMemoryQuotas::default(),
-            InMemoryOffers::default(),
-        );
-
-        let result = service
-            .create_deployment(caller(), command_for("eu-west", DataPlaneMode::Shared))
+        let result = service_over(planes)
+            .create_deployment(caller(), command_for("fr-par", DataPlaneMode::Shared))
             .await;
 
         assert!(result.is_ok());
     }
 
-    /// A region that is served but full is a "try again later"; the caller can
-    /// retry, or wait for capacity to be added.
+    /// @spec-oplace-5
     #[tokio::test]
-    async fn a_served_region_with_no_room_is_reported_as_full() {
-        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
-        mock_dataplane_repo
+    async fn a_launch_deployment_asks_for_a_launch_plane() {
+        let mut planes = MockDataPlaneRepository::new();
+        planes
             .expect_find_available()
             .times(1)
-            .returning(|_| Box::pin(async { Ok(None) }));
-        mock_dataplane_repo
-            .expect_region_is_served()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(true) }));
-        mock_dataplane_repo
-            .expect_region_blocked_by_deployment_count()
-            .times(1)
-            .returning(|_, _, _| Box::pin(async { Ok(false) }));
+            .withf(|request| {
+                request.blueprint == Some(crate::dataplane::blueprint::ClusterBlueprint::Launch)
+            })
+            .returning(|_| {
+                let dataplane = sample_dataplane();
+                Box::pin(async move { Ok(Some(dataplane)) })
+            });
+        let command = command_for("fr-par", DataPlaneMode::Shared)
+            .subscribed_to(&a_catalogue_tier(crate::offers::Offer::Launch))
+            .unwrap();
 
-        let service = DeploymentServiceImpl::new(
-            no_live_deployments(),
-            StubUserRepository,
-            mock_dataplane_repo,
-            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            windows(),
-            Allowed,
-            InMemoryQuotas::default(),
-            InMemoryOffers::default(),
-        );
+        let service = service_over(planes);
+        let result = service.create_deployment(caller(), command).await;
 
-        let result = service
-            .create_deployment(caller(), command_for("fr-par", DataPlaneMode::Shared))
-            .await;
-
-        match result {
-            Err(CoreError::NoDataPlaneAvailable { region, mode }) => {
-                assert_eq!(region, "fr-par");
-                assert_eq!(mode, "shared");
-            }
-            other => panic!("expected NoDataPlaneAvailable, got {other:?}"),
-        }
+        assert!(result.is_ok(), "{result:?}");
     }
 
-    fn refusing_on_access(
-        admitted: bool,
-    ) -> crate::dataplane::access::MockDataPlaneAccessRepository {
-        let mut access = crate::dataplane::access::MockDataPlaneAccessRepository::new();
-        access
-            .expect_admits_any()
-            .times(1)
-            .returning(move |_, _, _| Box::pin(async move { Ok(admitted) }));
-        access
-    }
-
-    fn offer_planes() -> Vec<DataPlaneId> {
-        vec![DataPlaneId(Uuid::from_u128(11))]
-    }
-
-    /// @spec-access-3
+    /// @spec-oplace-10
     #[tokio::test]
-    async fn an_offer_whose_planes_do_not_list_the_organisation_is_refused_as_closed_to_it() {
-        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
-        mock_dataplane_repo
+    async fn a_pinned_region_reaches_shared_placement() {
+        let mut planes = MockDataPlaneRepository::new();
+        planes
             .expect_find_available()
             .times(1)
-            .returning(|_| Box::pin(async { Ok(None) }));
-        let mut mock_repo = no_live_deployments();
-        mock_repo.expect_insert().times(0);
+            .withf(|request| request.region.as_ref().map(|r| r.as_str()) == Some("eu-west"))
+            .returning(|_| {
+                let dataplane = sample_dataplane();
+                Box::pin(async move { Ok(Some(dataplane)) })
+            });
 
-        let service = DeploymentServiceImpl::new(
-            mock_repo,
-            StubUserRepository,
-            mock_dataplane_repo,
-            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            windows(),
-            Allowed,
-            InMemoryQuotas::default(),
-            InMemoryOffers::default(),
-        )
-        .with_access(refusing_on_access(false));
-
-        let result = service
+        let result = service_over(planes)
             .create_deployment(
                 caller(),
-                command_for("fr-par", DataPlaneMode::Shared).with_candidate_planes(offer_planes()),
+                command_for("eu-west", DataPlaneMode::Shared).pin_region(),
             )
             .await;
 
-        assert!(
-            matches!(result, Err(CoreError::NoDataPlaneOpenToOrganisation)),
-            "{result:?}"
-        );
+        assert!(result.is_ok());
     }
 
-    /// @spec-access-4
+    /// @spec-oplace-4
+    /// @spec-oplace-6
+    /// @spec-oplace-7
     #[tokio::test]
-    async fn a_full_plane_that_lists_the_organisation_is_full_and_not_closed() {
-        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
-        mock_dataplane_repo
-            .expect_find_available()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(None) }));
+    async fn no_plane_for_the_offer_is_out_of_stock_whatever_the_reason() {
+        let mut planes = serving(1, None);
+        planes.expect_region_is_served().never();
+        planes.expect_region_blocked_by_deployment_count().never();
 
-        let service = DeploymentServiceImpl::new(
-            no_live_deployments(),
-            StubUserRepository,
-            mock_dataplane_repo,
-            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            windows(),
-            Allowed,
-            InMemoryQuotas::default(),
-            InMemoryOffers::default(),
-        )
-        .with_access(refusing_on_access(true));
-
-        let result = service
-            .create_deployment(
-                caller(),
-                command_for("fr-par", DataPlaneMode::Shared).with_candidate_planes(offer_planes()),
-            )
-            .await;
-
-        assert!(
-            matches!(result, Err(CoreError::NoDataPlaneAvailable { .. })),
-            "{result:?}"
-        );
-    }
-
-    /// @spec-access-3
-    #[tokio::test]
-    async fn a_region_whose_planes_do_not_list_the_organisation_is_closed_to_it() {
-        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
-        mock_dataplane_repo
-            .expect_find_available()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(None) }));
-        mock_dataplane_repo
-            .expect_region_is_served()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(true) }));
-        mock_dataplane_repo
-            .expect_region_blocked_by_deployment_count()
-            .times(0);
-
-        let service = DeploymentServiceImpl::new(
-            no_live_deployments(),
-            StubUserRepository,
-            mock_dataplane_repo,
-            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            windows(),
-            Allowed,
-            InMemoryQuotas::default(),
-            InMemoryOffers::default(),
-        )
-        .with_access(refusing_on_access(false));
-
-        let result = service
+        let result = service_over(planes)
             .create_deployment(caller(), command_for("fr-par", DataPlaneMode::Shared))
             .await;
 
         assert!(
-            matches!(result, Err(CoreError::NoDataPlaneOpenToOrganisation)),
+            matches!(
+                result,
+                Err(CoreError::OfferOutOfStock {
+                    offer: crate::offers::Offer::Standard
+                })
+            ),
             "{result:?}"
         );
     }
 
-    /// The point of #270: a plane can be full by count alone, resources
-    /// untouched, and the refusal must say so rather than the generic "no
-    /// room" that would send an operator hunting for spare CPU that was never
-    /// the problem.
+    /// @spec-oplace-10
     #[tokio::test]
-    async fn a_region_blocked_only_by_deployment_count_names_the_count() {
-        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
-        mock_dataplane_repo
-            .expect_find_available()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(None) }));
-        mock_dataplane_repo
-            .expect_region_is_served()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(true) }));
-        mock_dataplane_repo
-            .expect_region_blocked_by_deployment_count()
-            .times(1)
-            .returning(|_, _, _| Box::pin(async { Ok(true) }));
-
-        let service = DeploymentServiceImpl::new(
-            no_live_deployments(),
-            StubUserRepository,
-            mock_dataplane_repo,
-            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            windows(),
-            Allowed,
-            InMemoryQuotas::default(),
-            InMemoryOffers::default(),
-        );
-
-        let result = service
-            .create_deployment(caller(), command_for("fr-par", DataPlaneMode::Shared))
-            .await;
-
-        match result {
-            Err(CoreError::DataPlaneAtDeploymentLimit { region, mode }) => {
-                assert_eq!(region, "fr-par");
-                assert_eq!(mode, "shared");
-            }
-            other => panic!("expected DataPlaneAtDeploymentLimit, got {other:?}"),
-        }
-    }
-
-    /// A region nobody serves is a different answer: retrying will not help,
-    /// and the caller asked for something this installation cannot do.
-    #[tokio::test]
-    async fn an_unserved_region_is_not_reported_as_full() {
-        let mut mock_dataplane_repo = MockDataPlaneRepository::new();
-        mock_dataplane_repo
-            .expect_find_available()
-            .times(1)
-            .returning(|_| Box::pin(async { Ok(None) }));
-        mock_dataplane_repo
+    async fn a_pinned_region_nobody_serves_is_unknown() {
+        let mut planes = serving(1, None);
+        planes
             .expect_region_is_served()
             .times(1)
             .withf(|region| region.as_str() == "antarctica")
             .returning(|_| Box::pin(async { Ok(false) }));
 
-        let service = DeploymentServiceImpl::new(
-            no_live_deployments(),
-            StubUserRepository,
-            mock_dataplane_repo,
-            organisations_on(crate::organisation::value_objects::Plan::Enterprise),
-            windows(),
-            Allowed,
-            InMemoryQuotas::default(),
-            InMemoryOffers::default(),
-        );
-
-        let result = service
-            .create_deployment(caller(), command_for("antarctica", DataPlaneMode::Shared))
+        let result = service_over(planes)
+            .create_deployment(
+                caller(),
+                command_for("antarctica", DataPlaneMode::Shared).pin_region(),
+            )
             .await;
 
         match result {
             Err(CoreError::UnknownRegion { region }) => assert_eq!(region, "antarctica"),
             other => panic!("expected UnknownRegion, got {other:?}"),
         }
+    }
+
+    /// @spec-oplace-10
+    #[tokio::test]
+    async fn a_pinned_region_that_is_served_without_room_is_out_of_stock() {
+        let mut planes = serving(1, None);
+        planes
+            .expect_region_is_served()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(true) }));
+
+        let result = service_over(planes)
+            .create_deployment(
+                caller(),
+                command_for("fr-par", DataPlaneMode::Shared).pin_region(),
+            )
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::OfferOutOfStock { .. })),
+            "{result:?}"
+        );
     }
 
     /// The distinction costs nothing when placement succeeds: the extra query
@@ -2264,7 +2074,6 @@ mod tests {
             availability: OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
-            data_planes: Vec::new(),
             limits: crate::billing::TierLimits::default(),
             legacy: false,
             catalogue: None,

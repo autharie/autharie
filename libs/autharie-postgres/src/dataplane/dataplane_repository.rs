@@ -331,7 +331,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         let memory = i64::from(request.resources.memory_mib);
         let storage = i64::from(request.resources.storage_gib);
         let organisation_id = request.organisation_id.0;
-        let candidates: Vec<Uuid> = request.candidates.iter().map(|id| id.0).collect();
+        let blueprint = request.blueprint.map(ClusterBlueprint::as_str);
 
         // The ordering is the policy, expressed as a sign rather than as two
         // near-identical queries: least-used first spreads, most-used first
@@ -393,7 +393,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            OR EXISTS (SELECT 1 FROM data_plane_organisations a
                                       WHERE a.data_plane_id = dp.id
                                         AND a.organisation_id = $8))
-                      AND (cardinality($9::uuid[]) = 0 OR dp.id = ANY($9))
+                      AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $9::text)
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,
                              dp.capacity_storage_gib, dp.capacity_max_deployments,
@@ -414,7 +414,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                     mode,
                     ordering,
                     organisation_id,
-                    &candidates
+                    blueprint
                 )
                 .fetch_optional(&mut ***tx)
                 .await
@@ -463,7 +463,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                            OR EXISTS (SELECT 1 FROM data_plane_organisations a
                                       WHERE a.data_plane_id = dp.id
                                         AND a.organisation_id = $7))
-                      AND (cardinality($8::uuid[]) = 0 OR dp.id = ANY($8))
+                      AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $8::text)
                     GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
                              dp.capacity_cpu_millis, dp.capacity_memory_mib,
                              dp.capacity_storage_gib, dp.capacity_max_deployments,
@@ -483,7 +483,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                     mode,
                     ordering,
                     organisation_id,
-                    &candidates
+                    blueprint
                 )
                 .fetch_optional(&mut ***tx)
                 .await

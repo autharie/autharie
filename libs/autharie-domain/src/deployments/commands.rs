@@ -58,7 +58,7 @@ pub struct CreateDeploymentCommand {
 
     editor_limits: Option<TierLimits>,
 
-    candidate_planes: Vec<DataPlaneId>,
+    pinned_region: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +112,7 @@ impl CreateDeploymentCommand {
             sizing: Sizing::Offer,
             offer_from_tier: false,
             editor_limits: None,
-            candidate_planes: Vec::new(),
+            pinned_region: false,
         })
     }
 
@@ -138,13 +138,11 @@ impl CreateDeploymentCommand {
         self.topology = tier.offer.topology();
         self.offer_from_tier = true;
         self.editor_limits = tier.enforced_limits().copied();
-        self.candidate_planes = tier.data_planes.clone();
         Ok(self)
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_candidate_planes(mut self, planes: Vec<DataPlaneId>) -> Self {
-        self.candidate_planes = planes;
+    pub fn pin_region(mut self) -> Self {
+        self.pinned_region = true;
         self
     }
 
@@ -152,9 +150,8 @@ impl CreateDeploymentCommand {
         self.offer_from_tier
     }
 
-    /// The data planes the offer is hosted on, when it names any.
-    pub fn candidate_planes(&self) -> &[DataPlaneId] {
-        &self.candidate_planes
+    pub fn pinned_region(&self) -> bool {
+        self.pinned_region
     }
 
     pub fn editor_limits(&self) -> Option<&TierLimits> {
@@ -465,6 +462,15 @@ mod tests {
         );
     }
 
+    /// @spec-oplace-10
+    #[test]
+    fn a_command_pins_no_region_until_it_is_told_to() {
+        let command = a_command(DeploymentKind::Keycloak);
+
+        assert!(!command.pinned_region());
+        assert!(command.pin_region().pinned_region());
+    }
+
     fn a_tier(offer: Offer) -> Tier {
         Tier {
             code: TierCode::parse("pro-2026").expect("a tier code"),
@@ -479,7 +485,6 @@ mod tests {
             availability: OfferVisibility::Available,
             description: None,
             unit: crate::billing::BillingUnit::PerDeploymentMonth,
-            data_planes: Vec::new(),
             limits: crate::billing::TierLimits::default(),
             legacy: false,
             catalogue: None,
