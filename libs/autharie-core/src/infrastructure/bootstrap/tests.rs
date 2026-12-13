@@ -7,7 +7,7 @@ use std::{
 use autharie_domain::{
     CoreError,
     dataplane::{
-        bootstrap::{BootstrapRequest, ClusterBootstrapper},
+        bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         credential::SecretString,
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         ports::{HeraldBindingStore, HeraldIdentityProvisioner},
@@ -17,7 +17,7 @@ use autharie_domain::{
 };
 use uuid::Uuid;
 
-use super::{HelmBootstrapper, HelmConfig, HelmOutcome, HelmRunner, TokioHelmRunner};
+use super::{ArchiveStore, HelmBootstrapper, HelmConfig, HelmOutcome, HelmRunner, TokioHelmRunner};
 
 const SECRET: &str = "s3cr3t-herald-value";
 const KUBECONFIG: &str = "apiVersion: v1\nclusters: token-abcdef123456\n";
@@ -156,6 +156,7 @@ fn request(id: u128) -> BootstrapRequest {
         owner: Some(OrganisationId(Uuid::from_u128(9))),
         region: Region::new("fr-par"),
         kubeconfig: SecretString::new(KUBECONFIG),
+        target: BootstrapTarget::Platform,
     }
 }
 
@@ -403,9 +404,15 @@ async fn the_chart_renders_with_exactly_the_values_the_adapter_builds() {
     let values_file = workdir
         .write_private(
             "values.json",
-            super::bootstrapper::values(&config, id, &minted, "0123456789abcdef0123456789abcdef")
-                .to_string()
-                .as_bytes(),
+            super::bootstrapper::values(
+                &config,
+                id,
+                BootstrapTarget::Platform,
+                &minted,
+                "0123456789abcdef0123456789abcdef",
+            )
+            .to_string()
+            .as_bytes(),
         )
         .unwrap();
     let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../charts/autharie-dataplane");
@@ -509,4 +516,159 @@ async fn a_failed_install_takes_the_binding_back_with_the_identity() {
     let id = DataPlaneId(Uuid::from_u128(1));
     assert_eq!(*bindings.unbound.lock().unwrap(), vec![id]);
     assert_eq!(*identities.revoked.lock().unwrap(), vec![id]);
+}
+
+const ARCHIVE_SECRET: &str = "archive-secret-key-0123456789";
+
+fn archives() -> ArchiveStore {
+    ArchiveStore {
+        endpoint: Some("https://s3.fr-par.scw.cloud".to_string()),
+        region: "fr-par".to_string(),
+        access_key_id: "SCWARCHIVEKEY".to_string(),
+        secret_access_key: SecretString::new(ARCHIVE_SECRET),
+    }
+}
+
+fn config_with_archives() -> HelmConfig {
+    HelmConfig {
+        archives: Some(archives()),
+        ..config()
+    }
+}
+
+fn request_for(target: BootstrapTarget) -> BootstrapRequest {
+    BootstrapRequest {
+        target,
+        ..request(1)
+    }
+}
+
+async fn chart_values(config: HelmConfig, target: BootstrapTarget) -> serde_json::Value {
+    let identities = Identities::new();
+    let bindings = Bindings::new();
+    let runner = FakeRunner::answering(0, "");
+    HelmBootstrapper::with_runner(&identities, &bindings, &runner, config)
+        .bootstrap(request_for(target))
+        .await
+        .unwrap();
+    serde_json::from_str(chart_call(&runner).values.as_ref().unwrap()).unwrap()
+}
+
+/// @spec-dparch-1
+#[tokio::test]
+async fn a_platform_build_gets_the_object_store_and_its_credentials() {
+    let values = chart_values(config_with_archives(), BootstrapTarget::Platform).await;
+
+    let store = &values["objectStore"];
+    assert_eq!(store["enabled"], true);
+    assert_eq!(store["endpoint"], "https://s3.fr-par.scw.cloud");
+    assert_eq!(store["region"], "fr-par");
+    assert_eq!(store["credentials"]["accessKeyId"], "SCWARCHIVEKEY");
+    assert_eq!(store["credentials"]["secretAccessKey"], ARCHIVE_SECRET);
+}
+
+/// @spec-dparch-2
+#[tokio::test]
+async fn a_customer_cloud_build_never_gets_the_object_store() {
+    let values = chart_values(config_with_archives(), BootstrapTarget::Customer).await;
+
+    assert!(values.get("objectStore").is_none(), "{values}");
+    assert!(!values.to_string().contains(ARCHIVE_SECRET));
+}
+
+/// @spec-dparch-3
+#[tokio::test]
+async fn no_build_gets_an_object_store_when_archiving_is_disabled() {
+    for target in [BootstrapTarget::Platform, BootstrapTarget::Customer] {
+        let values = chart_values(config(), target).await;
+
+        assert!(values.get("objectStore").is_none(), "{values}");
+    }
+}
+
+/// @spec-dparch-5
+#[tokio::test]
+async fn an_error_never_echoes_the_archive_secret() {
+    for failing in [0, 3] {
+        for echoed in [
+            format!("Error: bad value {ARCHIVE_SECRET}"),
+            format!("Error: secretAccessKey: \"{ARCHIVE_SECRET}\" rejected"),
+        ] {
+            let identities = Identities::new();
+            let bindings = Bindings::new();
+            let runner = FakeRunner::failing_call(failing, &echoed);
+
+            let message = HelmBootstrapper::with_runner(
+                &identities,
+                &bindings,
+                &runner,
+                config_with_archives(),
+            )
+            .bootstrap(request_for(BootstrapTarget::Platform))
+            .await
+            .unwrap_err()
+            .to_string();
+
+            assert!(!message.contains(ARCHIVE_SECRET), "{message}");
+            assert!(message.contains("withheld"), "{message}");
+        }
+    }
+}
+
+/// @spec-dparch-5
+#[test]
+fn the_debug_output_of_the_configuration_hides_the_archive_secret() {
+    let rendered = format!("{:?}", config_with_archives());
+
+    assert!(!rendered.contains(ARCHIVE_SECRET), "{rendered}");
+    assert!(!rendered.contains("SCWARCHIVEKEY"), "{rendered}");
+}
+
+#[test]
+fn the_object_store_values_render_the_secret_in_the_chart() {
+    if std::process::Command::new("helm")
+        .arg("version")
+        .output()
+        .is_err()
+    {
+        println!("skipped: helm is not on PATH");
+        return;
+    }
+    let id = DataPlaneId(Uuid::from_u128(1));
+    let minted = MintedHeraldIdentity {
+        binding: HeraldBinding {
+            client_id: MintedHeraldIdentity::client_id_for(id),
+            subject: "subject-1".to_string(),
+        },
+        secret: SECRET.to_string(),
+    };
+    let workdir = super::workdir::Workdir::create().unwrap();
+    let values_file = workdir
+        .write_private(
+            "values.json",
+            super::bootstrapper::values(
+                &config_with_archives(),
+                id,
+                BootstrapTarget::Platform,
+                &minted,
+                "0123456789abcdef0123456789abcdef",
+            )
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+    let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../charts/autharie-dataplane");
+
+    let output = std::process::Command::new("helm")
+        .arg("template")
+        .arg("autharie-dataplane")
+        .arg(chart)
+        .arg("--values")
+        .arg(&values_file)
+        .output()
+        .unwrap();
+
+    let rendered = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(rendered.contains("ACCESS_SECRET_KEY: \"archive-secret-key-0123456789\""));
 }

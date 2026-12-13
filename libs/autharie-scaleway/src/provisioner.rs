@@ -3,7 +3,7 @@ use std::{borrow::Cow, net::IpAddr};
 use autharie_domain::{
     CoreError,
     dataplane::{
-        bootstrap::{BootstrapRequest, ClusterBootstrapper},
+        bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         cluster_profile::{ClusterProfile, ProfileError},
         credential::{CloudCredentialId, CloudCredentialStore, SecretString},
         herald_identity::HeraldBinding,
@@ -61,16 +61,23 @@ struct Build<'a> {
     id: &'a DataPlaneId,
     region: &'a Region,
     owner: Option<OrganisationId>,
+    target: BootstrapTarget,
     name: String,
     tags: [String; 2],
 }
 
 impl<'a> Build<'a> {
-    fn new(id: &'a DataPlaneId, region: &'a Region, owner: Option<OrganisationId>) -> Self {
+    fn new(
+        id: &'a DataPlaneId,
+        region: &'a Region,
+        owner: Option<OrganisationId>,
+        target: BootstrapTarget,
+    ) -> Self {
         Self {
             id,
             region,
             owner,
+            target,
             name: format!("autharie-{id}"),
             tags: ["autharie".to_string(), format!("data-plane-{id}")],
         }
@@ -494,6 +501,7 @@ where
                 owner: build.owner,
                 region: build.region.clone(),
                 kubeconfig: SecretString::new(kubeconfig),
+                target: build.target,
             })
             .await?;
         info!(data_plane_id = %id, "cluster bootstrapped");
@@ -661,7 +669,13 @@ where
         shape: &ClusterShape,
     ) -> Result<(), CoreError> {
         let token = generate_uuid_v7().simple().to_string();
-        let tags = Build::new(id, &Region::new(&layout.region), None).tags;
+        let tags = Build::new(
+            id,
+            &Region::new(&layout.region),
+            None,
+            BootstrapTarget::Platform,
+        )
+        .tags;
         let mut body = json!({
             "name": format!("{POOL_NAME}-{}", &token[token.len() - 8..]),
             "node_type": shape.node_type,
@@ -879,7 +893,11 @@ where
             target,
         } = request;
         let layout = Layout::new(&self.config, region.as_str());
-        let build = Build::new(&data_plane_id, &region, owner);
+        let bootstrap_target = match &target {
+            ProvisionTarget::Customer { .. } => BootstrapTarget::Customer,
+            ProvisionTarget::Platform { .. } => BootstrapTarget::Platform,
+        };
+        let build = Build::new(&data_plane_id, &region, owner, bootstrap_target);
 
         match target {
             ProvisionTarget::Customer {

@@ -1,5 +1,8 @@
 use std::{path::PathBuf, time::Duration};
 
+use std::fmt;
+
+use autharie_domain::dataplane::credential::SecretString;
 use serde_json::{Value, json};
 
 pub const DEFAULT_CHART: &str = "oci://ghcr.io/autharie/charts/autharie-dataplane";
@@ -63,6 +66,25 @@ pub fn default_prerequisites() -> Vec<HelmRelease> {
     ]
 }
 
+#[derive(Clone)]
+pub struct ArchiveStore {
+    pub endpoint: Option<String>,
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: SecretString,
+}
+
+impl fmt::Debug for ArchiveStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArchiveStore")
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("access_key_id", &"[redacted]")
+            .field("secret_access_key", &"[redacted]")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HelmConfig {
     pub chart: String,
@@ -72,6 +94,7 @@ pub struct HelmConfig {
     pub herald_issuer: String,
     pub image_registry: Option<String>,
     pub image_tag: Option<String>,
+    pub archives: Option<ArchiveStore>,
     pub helm_binary: PathBuf,
     pub timeout: Duration,
 }
@@ -86,6 +109,7 @@ impl HelmConfig {
             herald_issuer: herald_issuer.into(),
             image_registry: None,
             image_tag: None,
+            archives: None,
             helm_binary: PathBuf::from("helm"),
             timeout: Duration::from_secs(600),
         }
