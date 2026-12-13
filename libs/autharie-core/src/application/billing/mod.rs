@@ -5,7 +5,7 @@ use autharie_domain::{
         BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
         CatalogueOffer, CatalogueRefs, NewOffer, OfferChanges, OfferOverview, PaymentCatalogue,
         ProviderEvent, ProviderEventKind, ProviderPriceId, Statement, StatementLine,
-        StatementStatus, Subscription, SubscriptionTerms, Tier, TierCode,
+        StatementStatus, StockedTier, Subscription, SubscriptionTerms, Tier, TierCode,
         accounts::{keep_details, open_payment_method_session},
         closing::PeriodClose,
         collection::{Collection, adopt_payment_method},
@@ -23,7 +23,7 @@ use autharie_domain::{
         ports::{DeploymentPolicy, DeploymentRepository},
     },
     features::{Feature, ports::FeatureRepository},
-    offers::{Offer, OfferAccess, require_open},
+    offers::{Offer, OfferAccess, in_stock, require_open},
     organisation::{OrganisationId, ports::OrganisationRepository},
 };
 use autharie_macros::transactional;
@@ -105,6 +105,40 @@ impl SubscriptionService for AutharieService {
             .into_iter()
             .filter(|tier| tier.is_selectable() && offer_listed(tier.offer, &enabled))
             .collect())
+    }
+
+    #[transactional(tier, feature_flag, data_plane)]
+    async fn list_stocked_tiers(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+    ) -> Result<Vec<StockedTier>, CoreError> {
+        DeploymentPolicy::can_view_deployments(
+            &AuthariePolicy::new(permissions_in(&tx)),
+            identity,
+            organisation_id,
+        )
+        .await?;
+
+        let enabled = feature_flag_repository.enabled_for(organisation_id).await?;
+        let seen_since = Utc::now() - self.placement_windows().heartbeat_window;
+        let mut stocked = Vec::new();
+
+        for tier in tier_repository.list().await? {
+            if !tier.is_selectable() || !offer_listed(tier.offer, &enabled) {
+                continue;
+            }
+            let in_stock = in_stock(
+                &data_plane_repository,
+                organisation_id,
+                tier.offer,
+                seen_since,
+            )
+            .await?;
+            stocked.push(StockedTier { tier, in_stock });
+        }
+
+        Ok(stocked)
     }
 
     #[transactional(deployment, subscription)]
