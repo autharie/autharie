@@ -36,7 +36,7 @@ Decisions taken on 2026-12-13:
 
 - A key per cluster, bucket policies by prefix.
 - Archives for customer cloud clusters.
-- Migrating clusters already built: `01a26d57…` is fixed by an operator (Operations, step 6) or rebuilt.
+- Migrating clusters already built: `01a26d57…` is fixed by an operator (Operations, step 7) or rebuilt.
 
 ## Acceptance
 
@@ -52,8 +52,9 @@ Decisions taken on 2026-12-13:
 2. IAM: an application `autharie-archives` with `ObjectStorageFullAccess` on that project, and an API key for it.
 3. Copy the existing archives from RustFS to the bucket, once, with `rclone copy` (source: the RustFS bucket `autharie-backups`, destination: the new bucket). Check that the object count matches.
 4. infra PR: control plane `objectStore.endpoint: https://s3.fr-par.scw.cloud`, `region: fr-par`, `bucket: <name>`, `existingSecret` pointing at a secret with the new key. Free data plane values: `objectStore.enabled: true` with the same endpoint, region and a secret with the same key.
-5. Deploy the control plane with this change, then rebuild or retry the stuck deployments.
-6. For a cluster already built, `helm upgrade --reuse-values` the data plane release with the `objectStore` values. This writes to the cluster.
+5. Tag a data plane release `v0.0.6` once this is merged, so the published chart has the secret template, and set `dataplane.chartVersion: "0.0.6"` in the infra values. Production installs the published chart `0.0.5`, which has no secret template: with `objectStore.enabled` and no secret, the operator pod cannot start, `helm --wait` times out and the build is rolled back.
+6. Deploy the control plane with this change, then rebuild or retry the stuck deployments.
+7. For a cluster already built, `helm upgrade --reuse-values` the data plane release with the `objectStore` values. This writes to the cluster.
 
 ## Risks
 
