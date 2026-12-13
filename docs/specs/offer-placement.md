@@ -4,7 +4,7 @@ Spec id: `oplace`. Acceptance tags are `@spec-oplace-<n>`.
 
 ## Goal
 
-An operator creates an offer without choosing data planes. A shared deployment goes to a data plane that serves its offer and has room, in any region. When none has room, the offer is out of stock: the catalogue says so and the creation is refused. A Starter deployment keeps getting a cluster built on request.
+An operator creates an offer without choosing data planes. A customer picks an offer among those open to them, says how many users they expect, picks a provider and a region of that provider. A shared deployment goes to a data plane of that provider and region that serves its offer and has room. When none has room, the offer is out of stock: the catalogue says so and the creation is refused. A Starter deployment keeps getting a cluster built on request.
 
 ## Context
 
@@ -31,14 +31,13 @@ Decisions taken on 2026-12-13:
 
 - A shared deployment is placed only on a plane whose blueprint is the offer's shared blueprint: `Launch` for `Offer::Launch`, none for every other shared offer. [SQL predicate, Postgres test]
 - A tier holds no data plane. [type: the field is gone]
-- Placement of a new shared deployment ignores `command.region`. A restore that names a region keeps it. [domain test]
+- A shared deployment created with a provider and a region is placed only on a plane of that provider and region. Created without them (a console that predates them), it is placed in any region. A restore keeps the region it names. [SQL predicate, domain test]
 - A plane limited to other organisations never counts as stock for this one. [SQL predicate, Postgres test]
 - Out of stock is answered the same way whether the planes are full, at their deployment limit, or closed to the organisation. [domain test]
 
 ## Out of scope
 
 - Moving an existing deployment when its plane no longer serves its offer.
-- Letting the customer choose a region.
 - Stock for dedicated offers (`Starter`, customer cloud, retired `Private`): always in stock here. Scaleway quotas still surface as a failed build.
 
 ## Design
@@ -91,6 +90,51 @@ Decisions taken on 2026-12-13:
 - `@spec-oplace-10` Scenario: a restore names region `fr-par` and the only free plane with room is in `nl-ams`. Then the restore is refused, and nothing is placed in `nl-ams`.
 - `@spec-oplace-11` Scenario: the migration runs on a database where a tier names data planes. Then the table is gone and the tier is unchanged otherwise.
 - `@spec-oplace-12` Scenario (console): the creation sheet lists an offer with `in_stock: false` greyed out with "Out of stock", and it cannot be selected.
+
+## Amendment 2026-12-13: provider, region and number of users
+
+Decisions taken on 2026-12-13, after the first version of this spec:
+
+- The creation panel asks, in this order: the offer, the number of users, the provider (with its logo), the region of that provider.
+- The number of users filters and recommends: an offer whose `limits.users` is below it is greyed out with "Up to N users", and the smallest offer that covers it is preselected. It changes neither the price nor the placement, and is not stored.
+- The panel shows the providers the backend serves: Scaleway today.
+- For a shared offer, only regions where a plane of the offer is open to the organisation are listed. A region whose planes have no room is greyed out with "Out of stock". For Starter, every region where the platform builds clusters for that provider is listed and in stock.
+
+### Domain and adapters
+
+- `data_planes.provider TEXT NOT NULL DEFAULT 'scaleway'`, CHECK on the values of `Provider`. `DataPlane` gains `provider: Provider`. Every plane that exists is Scaleway. `POST /dataplanes` accepts an optional `provider`, `scaleway` when absent. A platform build sets the provider of the adapter that builds it.
+- `PlacementRequest` gains `provider: Option<Provider>`. `find_available` adds `AND ($n::text IS NULL OR dp.provider = $n)`.
+- `CreateDeploymentCommand` gains `provider: Option<Provider>`. A creation that names a region pins it (`pin_region()`), and its provider must be named with it. A creation that names neither keeps the any-region placement.
+- Starter: the exclusive plane is built in the requested region, which must be one where the platform builds for that provider, else `422 E_REGION_NOT_BUILDABLE`. Without a requested region it stays `dataplane.default_region`.
+- `offers::locations(organisation_id, offer) -> Vec<OfferLocation { provider, region, in_stock }>`:
+  - shared offer: one entry per (provider, region) that has an active plane serving the offer and open to the organisation; `in_stock` when one of them has room for the offer's resources;
+  - Starter: one entry per region where the platform builds clusters, `in_stock: true`;
+  - other dedicated offers: none.
+- `in_stock` stays on the offer and is true when one location is in stock (Starter: always).
+
+### API
+
+- `CreateDeploymentRequest`: `region` is accepted again, with a new optional `provider`. Naming a region without a provider, or a provider without a region, is `422`. A region where the offer has no plane open to the organisation is `409 E_OFFER_OUT_OF_STOCK`, like a full one.
+- `GET /organisations/{id}/billing/offers`: each offer gains `locations: [{ provider, region, in_stock }]`. `limits.users` is already there.
+- `GET /providers`: the providers the installation serves, `[{ id: "scaleway", name: "Scaleway" }]`. The logo is a console asset keyed by `id`.
+
+### Console (separate PR, after the backend is deployed)
+
+- The creation sheet becomes four steps: offer (filtered by users), number of users, provider cards with the provider's SVG logo, region list of that provider from `locations`.
+- The request sends `provider` and `region`.
+
+### Acceptance
+
+- `@spec-oplace-13` Scenario: a member creates a free deployment with provider `scaleway` and region `nl-ams`, and a free plane in `nl-ams` has room. Then it is placed there.
+- `@spec-oplace-14` Scenario: the same with region `fr-par`, where the only free plane is full. Then the answer is `409 E_OFFER_OUT_OF_STOCK`, even though a free plane in `nl-ams` has room.
+- `@spec-oplace-15` Scenario: a creation names a region and no provider. Then the answer is `422`.
+- `@spec-oplace-16` Scenario: a creation names neither provider nor region. Then it is placed in any region, as in `@spec-oplace-3`.
+- `@spec-oplace-17` Scenario: `GET /organisations/{id}/billing/offers` with a free plane in `nl-ams` that has room and a full one in `fr-par`. Then the free offer lists `scaleway/nl-ams` in stock and `scaleway/fr-par` out of stock, and no other region.
+- `@spec-oplace-18` Scenario: a Launch plane limited to another organisation. Then its region is not in the Launch offer's locations for this organisation.
+- `@spec-oplace-19` Scenario: a Starter deployment with region `pl-waw`. Then its exclusive plane is built in `pl-waw`. With a region where the platform does not build, the answer is `422 E_REGION_NOT_BUILDABLE`.
+- `@spec-oplace-20` Scenario: the migration runs. Then every existing plane has provider `scaleway`.
+- `@spec-oplace-21` Scenario (console): with 5000 users entered, an offer with `limits.users` 1000 is greyed out with "Up to 1000 users" and the smallest offer that covers 5000 is preselected.
+- `@spec-oplace-22` Scenario (console): choosing Scaleway lists the regions of the chosen offer's locations, greys out those not in stock, and the request sends `provider` and `region`.
 
 ## Workstreams
 
