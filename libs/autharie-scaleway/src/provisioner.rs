@@ -3,6 +3,7 @@ use std::{borrow::Cow, net::IpAddr};
 use autharie_domain::{
     CoreError,
     dataplane::{
+        blueprint::ClusterBlueprint,
         bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         cluster_profile::{ClusterProfile, ProfileError},
         credential::{CloudCredentialId, CloudCredentialStore, SecretString},
@@ -30,7 +31,7 @@ use crate::{
     layout::Layout,
     models::{
         Cluster, ClusterTypeList, Gateway, GatewayIp, GatewayNetwork, GatewayTypeList, Pool,
-        PrivateNetwork, ServerTypeList, Status, VersionList,
+        PrivateNetwork, SecurityGroupEnvelope, ServerTypeList, Status, VersionList,
     },
 };
 
@@ -42,6 +43,7 @@ const STATUS_FAILED: &str = "failed";
 const STATUS_GATEWAY_RUNNING: &str = "running";
 const CLUSTER_TYPE_SHORTAGE: &str = "shortage";
 const POOL_NAME: &str = "autharie-pool";
+const NODE_INGRESS_PORTS: [u16; 2] = [80, 443];
 
 pub struct ScalewayProvisioner<S, I, R, B> {
     http: Http,
@@ -79,9 +81,13 @@ impl<'a> Build<'a> {
             owner,
             target,
             name: format!("autharie-{id}"),
-            tags: ["autharie".to_string(), format!("data-plane-{id}")],
+            tags: tags_for(id),
         }
     }
+}
+
+fn tags_for(id: &DataPlaneId) -> [String; 2] {
+    ["autharie".to_string(), format!("data-plane-{id}")]
 }
 
 struct PoolSpec<'a> {
@@ -89,6 +95,7 @@ struct PoolSpec<'a> {
     size: u32,
     bounds: Option<(u32, u32)>,
     private_nodes: bool,
+    security_group: Option<&'a str>,
 }
 
 struct PlatformSpec<'a> {
@@ -97,9 +104,15 @@ struct PlatformSpec<'a> {
     shape: &'a ClusterShape,
 }
 
+struct PoolHome<'a> {
+    cluster_id: &'a str,
+    security_group: Option<&'a str>,
+}
+
 struct Built {
     herald: HeraldBinding,
     egress_address: Option<IpAddr>,
+    gateway_address: Option<String>,
 }
 
 impl<S, I, R, B> ScalewayProvisioner<S, I, R, B>
@@ -266,8 +279,9 @@ where
                 .autoscaling
                 .then_some((min, u32::from(profile.max_nodes()))),
             private_nodes: false,
+            security_group: None,
         };
-        let herald = self
+        let (herald, _) = self
             .build_cluster(
                 session,
                 layout,
@@ -280,7 +294,89 @@ where
         Ok(Built {
             herald,
             egress_address: None,
+            gateway_address: None,
         })
+    }
+
+    async fn build_dev(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        build: &Build<'_>,
+        control_plane: &str,
+        shape: &ClusterShape,
+    ) -> Result<Built, CoreError> {
+        let network_id = self.create_network(session, layout, build).await?;
+        let security_group = self.create_security_group(session, layout, build).await?;
+
+        let pool = PoolSpec {
+            node_type: &shape.node_type,
+            size: shape.min_nodes,
+            bounds: shape
+                .autoscaling()
+                .then_some((shape.min_nodes, shape.max_nodes)),
+            private_nodes: false,
+            security_group: Some(&security_group),
+        };
+        let (herald, cluster_id) = self
+            .build_cluster(session, layout, build, &network_id, control_plane, &pool)
+            .await?;
+        Ok(Built {
+            herald,
+            egress_address: None,
+            gateway_address: Some(layout.nodes_name(&cluster_id)),
+        })
+    }
+
+    async fn create_security_group(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        build: &Build<'_>,
+    ) -> Result<String, CoreError> {
+        let created: SecurityGroupEnvelope = session
+            .post(
+                &layout.security_groups(),
+                &json!({
+                    "name": build.name,
+                    "project": session.project_id,
+                    "inbound_default_policy": "drop",
+                    "outbound_default_policy": "accept",
+                    "stateful": true,
+                    "tags": build.tags,
+                }),
+            )
+            .await
+            .map_err(|error| failure("create the security group", error))?;
+        let id = created.security_group.id;
+        self.record_created(
+            session,
+            layout,
+            build.id,
+            ProvisionedResource {
+                kind: ResourceKind::SecurityGroup,
+                provider_id: id.clone(),
+            },
+        )
+        .await?;
+        for port in NODE_INGRESS_PORTS {
+            let _: serde_json::Value = session
+                .post(
+                    &layout.security_group_rules(&id),
+                    &json!({
+                        "protocol": "TCP",
+                        "direction": "inbound",
+                        "action": "accept",
+                        "ip_range": "0.0.0.0/0",
+                        "dest_port_from": port,
+                        "dest_port_to": port,
+                    }),
+                )
+                .await
+                .map_err(|error| failure("open a port on the security group", error))?;
+        }
+        info!(data_plane_id = %build.id, "security group created");
+        Ok(id)
     }
 
     async fn build_platform(
@@ -395,8 +491,9 @@ where
                 .autoscaling()
                 .then_some((spec.shape.min_nodes, spec.shape.max_nodes)),
             private_nodes: true,
+            security_group: None,
         };
-        let herald = self
+        let (herald, _) = self
             .build_cluster(
                 session,
                 layout,
@@ -409,6 +506,7 @@ where
         Ok(Built {
             herald,
             egress_address: Some(egress_address),
+            gateway_address: None,
         })
     }
 
@@ -420,7 +518,7 @@ where
         network_id: &str,
         control_plane: &str,
         pool: &PoolSpec<'_>,
-    ) -> Result<HeraldBinding, CoreError> {
+    ) -> Result<(HeraldBinding, String), CoreError> {
         let id = build.id;
         let version = self.kubernetes_version(session, layout).await?;
         let cluster: Cluster = session
@@ -466,6 +564,9 @@ where
         if pool.private_nodes {
             pool_body["public_ip_disabled"] = json!(true);
         }
+        if let Some(security_group) = pool.security_group {
+            pool_body["security_group_id"] = json!(security_group);
+        }
         let created: Pool = session
             .post(&layout.pools(&cluster.id), &pool_body)
             .await
@@ -505,7 +606,7 @@ where
             })
             .await?;
         info!(data_plane_id = %id, "cluster bootstrapped");
-        Ok(binding)
+        Ok((binding, cluster.id))
     }
 
     async fn mutualized_control_plane(
@@ -664,18 +765,12 @@ where
         session: &Session<'_>,
         layout: &Layout,
         id: &DataPlaneId,
-        cluster_id: &str,
+        home: &PoolHome<'_>,
         old: &ProvisionedResource,
         shape: &ClusterShape,
     ) -> Result<(), CoreError> {
         let token = generate_uuid_v7().simple().to_string();
-        let tags = Build::new(
-            id,
-            &Region::new(&layout.region),
-            None,
-            BootstrapTarget::Platform,
-        )
-        .tags;
+        let tags = tags_for(id);
         let mut body = json!({
             "name": format!("{POOL_NAME}-{}", &token[token.len() - 8..]),
             "node_type": shape.node_type,
@@ -684,14 +779,17 @@ where
             "autohealing": true,
             "zone": layout.zone,
             "tags": tags,
-            "public_ip_disabled": true,
         });
+        match home.security_group {
+            Some(security_group) => body["security_group_id"] = json!(security_group),
+            None => body["public_ip_disabled"] = json!(true),
+        }
         if shape.autoscaling() {
             body["min_size"] = json!(shape.min_nodes);
             body["max_size"] = json!(shape.max_nodes);
         }
         let created: Pool = session
-            .post(&layout.pools(cluster_id), &body)
+            .post(&layout.pools(home.cluster_id), &body)
             .await
             .map_err(|error| failure("create the node pool", error))?;
         let new = ProvisionedResource {
@@ -703,7 +801,7 @@ where
         info!(data_plane_id = %id, "replacement node pool created");
 
         if let Err(error) = self
-            .wait_ready(session, layout, cluster_id, &created.id)
+            .wait_ready(session, layout, home.cluster_id, &created.id)
             .await
         {
             warn!(data_plane_id = %id, %error, "the replacement node pool is not ready, removing it");
@@ -778,10 +876,11 @@ where
         resources.sort_by_key(|resource| match resource.kind {
             ResourceKind::NodePool => 0,
             ResourceKind::Cluster => 1,
-            ResourceKind::GatewayNetwork => 2,
-            ResourceKind::PublicGateway => 3,
-            ResourceKind::GatewayIp => 4,
-            ResourceKind::PrivateNetwork => 5,
+            ResourceKind::SecurityGroup => 2,
+            ResourceKind::GatewayNetwork => 3,
+            ResourceKind::PublicGateway => 4,
+            ResourceKind::GatewayIp => 5,
+            ResourceKind::PrivateNetwork => 6,
         });
         for resource in &resources {
             self.delete_resource(session, layout, resource).await?;
@@ -811,6 +910,7 @@ where
             ResourceKind::PublicGateway => (layout.gateway(id), &[("delete_ip", "false")]),
             ResourceKind::GatewayIp => (layout.gateway_ip(id), &[]),
             ResourceKind::GatewayNetwork => (layout.gateway_network(id), &[]),
+            ResourceKind::SecurityGroup => (layout.security_group(id), &[]),
         };
         match session.delete(&path, query).await {
             Ok(()) => {}
@@ -822,7 +922,9 @@ where
             | ResourceKind::Cluster
             | ResourceKind::PublicGateway
             | ResourceKind::GatewayNetwork => self.wait_gone(session, &path).await,
-            ResourceKind::PrivateNetwork | ResourceKind::GatewayIp => Ok(()),
+            ResourceKind::PrivateNetwork
+            | ResourceKind::GatewayIp
+            | ResourceKind::SecurityGroup => Ok(()),
         }
     }
 
@@ -857,6 +959,7 @@ where
                 herald: built.herald,
                 capacity,
                 egress_address: built.egress_address,
+                gateway_address: built.gateway_address,
             }),
             Err(error) => {
                 warn!(data_plane_id = %id, %error, "provisioning failed, rolling back");
@@ -895,7 +998,7 @@ where
         let layout = Layout::new(&self.config, region.as_str());
         let bootstrap_target = match &target {
             ProvisionTarget::Customer { .. } => BootstrapTarget::Customer,
-            ProvisionTarget::Platform { .. } => BootstrapTarget::Platform,
+            ProvisionTarget::Platform { blueprint, .. } => BootstrapTarget::Platform(*blueprint),
         };
         let build = Build::new(&data_plane_id, &region, owner, bootstrap_target);
 
@@ -921,7 +1024,7 @@ where
                 self.finish(&session, &layout, &data_plane_id, capacity, outcome)
                     .await
             }
-            ProvisionTarget::Platform { shape, .. } => {
+            ProvisionTarget::Platform { blueprint, shape } => {
                 let platform = self.platform()?;
                 let session = Session::platform(&self.http, &platform.account)?;
                 let shape = &shape;
@@ -935,13 +1038,18 @@ where
                     )
                     .await?;
                 let control_plane = self.mutualized_control_plane(&session, &layout).await?;
-                let gateway_type = self.gateway_type(&session, &layout, platform).await?;
-                let spec = PlatformSpec {
-                    gateway_type: &gateway_type,
-                    control_plane: &control_plane,
-                    shape,
+                let outcome = if blueprint == ClusterBlueprint::Dev {
+                    self.build_dev(&session, &layout, &build, &control_plane, shape)
+                        .await
+                } else {
+                    let gateway_type = self.gateway_type(&session, &layout, platform).await?;
+                    let spec = PlatformSpec {
+                        gateway_type: &gateway_type,
+                        control_plane: &control_plane,
+                        shape,
+                    };
+                    self.build_platform(&session, &layout, &build, &spec).await
                 };
-                let outcome = self.build_platform(&session, &layout, &build, &spec).await;
                 self.finish(&session, &layout, &data_plane_id, capacity, outcome)
                     .await
             }
@@ -1087,7 +1195,15 @@ where
             self.patch_platform_pool(&session, &layout, &cluster.provider_id, &pool, shape)
                 .await?;
         } else {
-            self.replace_platform_pool(&session, &layout, id, &cluster.provider_id, &old, shape)
+            let security_group = resources
+                .iter()
+                .find(|resource| resource.kind == ResourceKind::SecurityGroup)
+                .map(|resource| resource.provider_id.as_str());
+            let home = PoolHome {
+                cluster_id: &cluster.provider_id,
+                security_group,
+            };
+            self.replace_platform_pool(&session, &layout, id, &home, &old, shape)
                 .await?;
         }
         Ok(capacity)

@@ -25,6 +25,16 @@ pub(crate) struct GatewayNetwork {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct SecurityGroupEnvelope {
+    pub security_group: SecurityGroup,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SecurityGroup {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Status {
     #[serde(default)]
     pub status: String,
