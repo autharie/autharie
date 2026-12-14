@@ -206,6 +206,15 @@ enum OperationPayload<'a> {
     EmailTemplatesRename { id: Uuid, name: &'a str },
     #[serde(rename = "email_templates.delete")]
     EmailTemplatesDelete { id: Uuid },
+    #[serde(rename = "portal_pages.list")]
+    PortalPagesList,
+    #[serde(rename = "portal_pages.get")]
+    PortalPagesGet { page_type: &'static str },
+    #[serde(rename = "portal_pages.put")]
+    PortalPagesPut {
+        page_type: &'static str,
+        tree: &'a Value,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -484,6 +493,14 @@ impl<'a> OperationPayload<'a> {
                 name: name.as_str(),
             },
             IamOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id: *id },
+            IamOperation::PortalPagesList => Self::PortalPagesList,
+            IamOperation::PortalPagesGet { page_type } => Self::PortalPagesGet {
+                page_type: page_type.as_str(),
+            },
+            IamOperation::PortalPagesPut { page_type, tree } => Self::PortalPagesPut {
+                page_type: page_type.as_str(),
+                tree: tree.as_value(),
+            },
         })
     }
 }
@@ -1070,6 +1087,21 @@ mod tests {
             (
                 IamOperation::EmailTemplatesDelete { id },
                 json!({ "type": "email_templates.delete", "id": id }),
+            ),
+            (
+                IamOperation::PortalPagesList,
+                json!({ "type": "portal_pages.list" }),
+            ),
+            (
+                IamOperation::portal_pages_get("forgot_password").unwrap(),
+                json!({ "type": "portal_pages.get", "page_type": "forgot_password" }),
+            ),
+            (
+                IamOperation::portal_pages_put("login", &json!([{ "type": "box" }])).unwrap(),
+                json!({
+                    "type": "portal_pages.put", "page_type": "login",
+                    "tree": [{ "type": "box" }]
+                }),
             ),
         ];
 

@@ -32,6 +32,7 @@ const MAX_PERMISSIONS: usize = 100;
 const MAX_PERMISSION_CHARS: usize = 64;
 const MAX_TEMPLATE_NAME_CHARS: usize = 100;
 const MAX_TEMPLATE_BODY_BYTES: usize = 256 * 1024;
+const MAX_PAGE_TREE_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -836,6 +837,106 @@ impl fmt::Debug for TemplateBody {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortalPageType {
+    Login,
+    Register,
+    Totp,
+    ForgotPassword,
+    ResetPassword,
+    MagicLinkRequest,
+    MagicLinkVerify,
+    VerifyEmail,
+    EmailVerified,
+    TotpSetup,
+    DeviceVerify,
+    DeviceVerified,
+    Consent,
+    AccountChooser,
+}
+
+impl PortalPageType {
+    pub const ALL: [Self; 14] = [
+        Self::Login,
+        Self::Register,
+        Self::Totp,
+        Self::ForgotPassword,
+        Self::ResetPassword,
+        Self::MagicLinkRequest,
+        Self::MagicLinkVerify,
+        Self::VerifyEmail,
+        Self::EmailVerified,
+        Self::TotpSetup,
+        Self::DeviceVerify,
+        Self::DeviceVerified,
+        Self::Consent,
+        Self::AccountChooser,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Register => "register",
+            Self::Totp => "totp",
+            Self::ForgotPassword => "forgot_password",
+            Self::ResetPassword => "reset_password",
+            Self::MagicLinkRequest => "magic_link_request",
+            Self::MagicLinkVerify => "magic_link_verify",
+            Self::VerifyEmail => "verify_email",
+            Self::EmailVerified => "email_verified",
+            Self::TotpSetup => "totp_setup",
+            Self::DeviceVerify => "device_verify",
+            Self::DeviceVerified => "device_verified",
+            Self::Consent => "consent",
+            Self::AccountChooser => "account_chooser",
+        }
+    }
+
+    pub fn theme_key(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Register => "register",
+            Self::Totp => "totp",
+            Self::ForgotPassword => "forgotPassword",
+            Self::ResetPassword => "resetPassword",
+            Self::MagicLinkRequest => "magicLinkRequest",
+            Self::MagicLinkVerify => "magicLinkVerify",
+            Self::VerifyEmail => "verifyEmail",
+            Self::EmailVerified => "emailVerified",
+            Self::TotpSetup => "totpSetup",
+            Self::DeviceVerify => "deviceVerify",
+            Self::DeviceVerified => "deviceVerified",
+            Self::Consent => "consent",
+            Self::AccountChooser => "accountChooser",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PageTree(Value);
+
+impl PageTree {
+    fn parse(tree: Value) -> Result<Self, IamError> {
+        let invalid = || IamError::rejected("the page tree is not valid");
+        let size = serde_json::to_vec(&tree).map_err(|_| invalid())?.len();
+        if !tree.is_array() || size > MAX_PAGE_TREE_BYTES {
+            return Err(invalid());
+        }
+        Ok(Self(tree))
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PageTree {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PageTree(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting<T> {
     Set(T),
@@ -1100,6 +1201,14 @@ pub enum IamOperation {
     EmailTemplatesDelete {
         id: Uuid,
     },
+    PortalPagesList,
+    PortalPagesGet {
+        page_type: PortalPageType,
+    },
+    PortalPagesPut {
+        page_type: PortalPageType,
+        tree: PageTree,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1308,6 +1417,15 @@ enum RawOperation {
     EmailTemplatesRename { id: Uuid, name: String },
     #[serde(rename = "email_templates.delete")]
     EmailTemplatesDelete { id: Uuid },
+    #[serde(rename = "portal_pages.list")]
+    PortalPagesList,
+    #[serde(rename = "portal_pages.get")]
+    PortalPagesGet { page_type: PortalPageType },
+    #[serde(rename = "portal_pages.put")]
+    PortalPagesPut {
+        page_type: PortalPageType,
+        tree: Value,
+    },
 }
 
 impl IamOperation {
@@ -1667,6 +1785,12 @@ impl TryFrom<&str> for IamOperation {
                 name: TemplateName::parse(&name)?,
             },
             RawOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id },
+            RawOperation::PortalPagesList => Self::PortalPagesList,
+            RawOperation::PortalPagesGet { page_type } => Self::PortalPagesGet { page_type },
+            RawOperation::PortalPagesPut { page_type, tree } => Self::PortalPagesPut {
+                page_type,
+                tree: PageTree::parse(tree)?,
+            },
         })
     }
 }
@@ -2740,5 +2864,77 @@ mod tests {
             let shown = format!("{:?}", template(body).unwrap());
             assert!(!shown.contains("secret"), "{shown}");
         }
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_2_the_three_operations_parse_in_their_newtypes() {
+        let tree = json!([{ "type": "box" }]);
+
+        assert_eq!(
+            template(json!({ "type": "portal_pages.list" })).unwrap(),
+            IamOperation::PortalPagesList
+        );
+        assert_eq!(
+            template(json!({ "type": "portal_pages.get", "page_type": "magic_link_request" }))
+                .unwrap(),
+            IamOperation::PortalPagesGet {
+                page_type: PortalPageType::MagicLinkRequest
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "portal_pages.put", "page_type": "login", "tree": tree }))
+                .unwrap(),
+            IamOperation::PortalPagesPut {
+                page_type: PortalPageType::Login,
+                tree: PageTree(tree)
+            }
+        );
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_2_an_invalid_body_is_rejected() {
+        for body in [
+            json!({ "type": "portal_pages.get" }),
+            json!({ "type": "portal_pages.get", "page_type": "nope" }),
+            json!({ "type": "portal_pages.get", "page_type": "forgotPassword" }),
+            json!({ "type": "portal_pages.put", "page_type": "login" }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": {} }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": null }),
+            json!({
+                "type": "portal_pages.put", "page_type": "login",
+                "tree": ["a".repeat(MAX_PAGE_TREE_BYTES - 3)]
+            }),
+        ] {
+            assert!(
+                matches!(template(body.clone()), Err(IamError::Rejected { .. })),
+                "{}",
+                body.to_string().chars().take(160).collect::<String>()
+            );
+        }
+        assert!(
+            template(json!({
+                "type": "portal_pages.put", "page_type": "login",
+                "tree": ["a".repeat(MAX_PAGE_TREE_BYTES - 4)]
+            }))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_2_the_theme_keys_are_camel_case() {
+        assert_eq!(PortalPageType::ALL.len(), 14);
+        assert_eq!(PortalPageType::ForgotPassword.as_str(), "forgot_password");
+        assert_eq!(PortalPageType::ForgotPassword.theme_key(), "forgotPassword");
+        assert_eq!(PortalPageType::Login.theme_key(), "login");
+        assert_eq!(PortalPageType::AccountChooser.theme_key(), "accountChooser");
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_2_no_page_tree_reaches_a_log_line() {
+        let body = json!({
+            "type": "portal_pages.put", "page_type": "login", "tree": [{ "k": "secretvalue" }]
+        });
+        let shown = format!("{:?}", template(body).unwrap());
+        assert!(!shown.contains("secret"), "{shown}");
     }
 }

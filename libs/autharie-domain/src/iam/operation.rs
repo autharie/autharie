@@ -30,6 +30,7 @@ pub const MAX_PERMISSIONS: usize = 100;
 pub const MAX_PERMISSION_CHARS: usize = 64;
 pub const MAX_TEMPLATE_NAME_CHARS: usize = 100;
 pub const MAX_TEMPLATE_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_PAGE_TREE_BYTES: usize = 128 * 1024;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,10 +75,13 @@ pub enum IamOperationKind {
     EmailTemplatesCreate,
     EmailTemplatesRename,
     EmailTemplatesDelete,
+    PortalPagesList,
+    PortalPagesGet,
+    PortalPagesPut,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 37] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -112,6 +116,9 @@ impl IamOperationKind {
         Self::EmailTemplatesCreate,
         Self::EmailTemplatesRename,
         Self::EmailTemplatesDelete,
+        Self::PortalPagesList,
+        Self::PortalPagesGet,
+        Self::PortalPagesPut,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -150,6 +157,9 @@ impl IamOperationKind {
             Self::EmailTemplatesCreate => "email_templates.create",
             Self::EmailTemplatesRename => "email_templates.rename",
             Self::EmailTemplatesDelete => "email_templates.delete",
+            Self::PortalPagesList => "portal_pages.list",
+            Self::PortalPagesGet => "portal_pages.get",
+            Self::PortalPagesPut => "portal_pages.put",
         }
     }
 
@@ -189,6 +199,9 @@ impl IamOperationKind {
             "email_templates.create" => Some(Self::EmailTemplatesCreate),
             "email_templates.rename" => Some(Self::EmailTemplatesRename),
             "email_templates.delete" => Some(Self::EmailTemplatesDelete),
+            "portal_pages.list" => Some(Self::PortalPagesList),
+            "portal_pages.get" => Some(Self::PortalPagesGet),
+            "portal_pages.put" => Some(Self::PortalPagesPut),
             _ => None,
         }
     }
@@ -206,7 +219,9 @@ impl IamOperationKind {
             | Self::EmailTemplatesList
             | Self::EmailTemplatesGet
             | Self::EmailTemplatesVariables
-            | Self::EmailTemplatesExport => IamAccess::Read,
+            | Self::EmailTemplatesExport
+            | Self::PortalPagesList
+            | Self::PortalPagesGet => IamAccess::Read,
             Self::AdminAccessIssue
             | Self::AdminUserIssue
             | Self::RealmsCreate
@@ -228,7 +243,8 @@ impl IamOperationKind {
             | Self::OrganisationsDelete
             | Self::EmailTemplatesCreate
             | Self::EmailTemplatesRename
-            | Self::EmailTemplatesDelete => IamAccess::Write,
+            | Self::EmailTemplatesDelete
+            | Self::PortalPagesPut => IamAccess::Write,
         }
     }
 }
@@ -1002,6 +1018,95 @@ fn setting<T>(
         .transpose()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalPageType {
+    Login,
+    Register,
+    Totp,
+    ForgotPassword,
+    ResetPassword,
+    MagicLinkRequest,
+    MagicLinkVerify,
+    VerifyEmail,
+    EmailVerified,
+    TotpSetup,
+    DeviceVerify,
+    DeviceVerified,
+    Consent,
+    AccountChooser,
+}
+
+impl PortalPageType {
+    pub const ALL: [Self; 14] = [
+        Self::Login,
+        Self::Register,
+        Self::Totp,
+        Self::ForgotPassword,
+        Self::ResetPassword,
+        Self::MagicLinkRequest,
+        Self::MagicLinkVerify,
+        Self::VerifyEmail,
+        Self::EmailVerified,
+        Self::TotpSetup,
+        Self::DeviceVerify,
+        Self::DeviceVerified,
+        Self::Consent,
+        Self::AccountChooser,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Register => "register",
+            Self::Totp => "totp",
+            Self::ForgotPassword => "forgot_password",
+            Self::ResetPassword => "reset_password",
+            Self::MagicLinkRequest => "magic_link_request",
+            Self::MagicLinkVerify => "magic_link_verify",
+            Self::VerifyEmail => "verify_email",
+            Self::EmailVerified => "email_verified",
+            Self::TotpSetup => "totp_setup",
+            Self::DeviceVerify => "device_verify",
+            Self::DeviceVerified => "device_verified",
+            Self::Consent => "consent",
+            Self::AccountChooser => "account_chooser",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        Self::ALL
+            .into_iter()
+            .find(|page| page.as_str() == value)
+            .ok_or_else(|| IamError::invalid("unknown portal page type"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageTree(Value);
+
+impl PageTree {
+    pub fn parse(value: &Value) -> Result<Self, IamError> {
+        if !value.is_array() {
+            return Err(IamError::invalid("a page tree is a JSON array"));
+        }
+        let size = serde_json::to_vec(value)
+            .map_err(|_| IamError::invalid("the page tree is not valid JSON"))?
+            .len();
+        if size > MAX_PAGE_TREE_BYTES {
+            return Err(IamError::invalid(format!(
+                "a page tree is at most {} KiB",
+                MAX_PAGE_TREE_BYTES / 1024
+            )));
+        }
+
+        Ok(Self(value.clone()))
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateName(String);
 
@@ -1284,6 +1389,14 @@ pub enum IamOperation {
     },
     EmailTemplatesDelete {
         id: Uuid,
+    },
+    PortalPagesList,
+    PortalPagesGet {
+        page_type: PortalPageType,
+    },
+    PortalPagesPut {
+        page_type: PortalPageType,
+        tree: PageTree,
     },
 }
 
@@ -1583,6 +1696,19 @@ impl IamOperation {
         })
     }
 
+    pub fn portal_pages_get(page_type: &str) -> Result<Self, IamError> {
+        Ok(Self::PortalPagesGet {
+            page_type: PortalPageType::parse(page_type)?,
+        })
+    }
+
+    pub fn portal_pages_put(page_type: &str, tree: &Value) -> Result<Self, IamError> {
+        Ok(Self::PortalPagesPut {
+            page_type: PortalPageType::parse(page_type)?,
+            tree: PageTree::parse(tree)?,
+        })
+    }
+
     pub fn realms_create(name: &str, display_name: Option<&str>) -> Result<Self, IamError> {
         Ok(Self::RealmsCreate {
             name: IamRealm::parse(name).map_err(|error| IamError::invalid(error.to_string()))?,
@@ -1626,6 +1752,9 @@ impl IamOperation {
             Self::EmailTemplatesCreate { .. } => IamOperationKind::EmailTemplatesCreate,
             Self::EmailTemplatesRename { .. } => IamOperationKind::EmailTemplatesRename,
             Self::EmailTemplatesDelete { .. } => IamOperationKind::EmailTemplatesDelete,
+            Self::PortalPagesList => IamOperationKind::PortalPagesList,
+            Self::PortalPagesGet { .. } => IamOperationKind::PortalPagesGet,
+            Self::PortalPagesPut { .. } => IamOperationKind::PortalPagesPut,
         }
     }
 
@@ -1773,7 +1902,10 @@ mod tests {
                 | IamOperationKind::EmailTemplatesExport
                 | IamOperationKind::EmailTemplatesCreate
                 | IamOperationKind::EmailTemplatesRename
-                | IamOperationKind::EmailTemplatesDelete => kind,
+                | IamOperationKind::EmailTemplatesDelete
+                | IamOperationKind::PortalPagesList
+                | IamOperationKind::PortalPagesGet
+                | IamOperationKind::PortalPagesPut => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -2675,6 +2807,78 @@ mod tests {
             assert!(IamOperationKind::ALL.contains(&operation.kind()));
             assert!(operation.check_realm("customers").is_ok());
         }
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_3_two_operations_read_and_one_writes() {
+        let tree = serde_json::json!([]);
+        let operations = [
+            IamOperation::PortalPagesList,
+            IamOperation::portal_pages_get("login").unwrap(),
+            IamOperation::portal_pages_put("login", &tree).unwrap(),
+        ];
+        let expected = [
+            ("portal_pages.list", IamAccess::Read),
+            ("portal_pages.get", IamAccess::Read),
+            ("portal_pages.put", IamAccess::Write),
+        ];
+
+        for (operation, (name, access)) in operations.iter().zip(expected) {
+            assert_eq!(operation.kind().as_str(), name);
+            assert_eq!(operation.access(), access);
+            assert_eq!(IamOperationKind::parse(name), Some(operation.kind()));
+            assert!(IamOperationKind::ALL.contains(&operation.kind()));
+            assert!(operation.check_realm("customers").is_ok());
+        }
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_1_a_page_type_is_one_of_the_fourteen() {
+        let names = [
+            "login",
+            "register",
+            "totp",
+            "forgot_password",
+            "reset_password",
+            "magic_link_request",
+            "magic_link_verify",
+            "verify_email",
+            "email_verified",
+            "totp_setup",
+            "device_verify",
+            "device_verified",
+            "consent",
+            "account_chooser",
+        ];
+        assert_eq!(PortalPageType::ALL.len(), names.len());
+        for (page, name) in PortalPageType::ALL.iter().zip(names) {
+            assert_eq!(page.as_str(), name);
+            assert_eq!(PortalPageType::parse(name).unwrap(), *page);
+        }
+        assert!(PortalPageType::parse("Login").is_err());
+        assert!(PortalPageType::parse("forgotPassword").is_err());
+        assert!(PortalPageType::parse("").is_err());
+        assert!(IamOperation::portal_pages_get("nope").is_err());
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_1_a_tree_is_an_array_of_at_most_128_kib() {
+        assert!(PageTree::parse(&serde_json::json!([])).is_ok());
+        assert!(PageTree::parse(&serde_json::json!([{ "type": "x" }])).is_ok());
+        assert!(PageTree::parse(&serde_json::json!({})).is_err());
+        assert!(PageTree::parse(&serde_json::json!("[]")).is_err());
+        assert!(PageTree::parse(&Value::Null).is_err());
+
+        let fits = serde_json::json!(["a".repeat(MAX_PAGE_TREE_BYTES - 4)]);
+        assert_eq!(
+            serde_json::to_vec(&fits).unwrap().len(),
+            MAX_PAGE_TREE_BYTES
+        );
+        assert!(PageTree::parse(&fits).is_ok());
+        let over = serde_json::json!(["a".repeat(MAX_PAGE_TREE_BYTES - 3)]);
+        assert!(PageTree::parse(&over).is_err());
+        assert!(IamOperation::portal_pages_put("login", &over).is_err());
+        assert!(IamOperation::portal_pages_put("nope", &serde_json::json!([])).is_err());
     }
 
     #[test]
