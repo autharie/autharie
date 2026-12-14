@@ -1,0 +1,3 @@
+DROP TRIGGER deployment_portal_images_release_on_soft_delete ON deployments;
+DROP FUNCTION deployment_portal_images_release_with_deployment();
+DROP TABLE deployment_portal_images;

@@ -14,7 +14,7 @@ use crate::{
     certificate::KubeCertificateSource,
     dataplane_releases::DataplaneReleases,
     errors::ApiError,
-    objectstore::announcement_images,
+    objectstore::{announcement_images, portal_images},
     quickwit::{QuickwitLogSearchIndex, QuickwitTraceSearchIndex},
     support::SupportRuntime,
 };
@@ -203,7 +203,8 @@ pub async fn state(args: Arc<Args>) -> Result<AppState, ApiError> {
         .with_cluster_resizers(resizers)
         .with_platform_builds(builds)
         .with_platform_catalog(platform_catalog(&args))
-        .with_announcement_images(announcement_images(&args));
+        .with_announcement_images(announcement_images(&args))
+        .with_portal_images(portal_images(&args));
 
     // Best-effort, like every other optional integration here: a cluster
     // this pod cannot reach, or a Secret that never turns up, means no

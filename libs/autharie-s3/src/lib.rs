@@ -6,10 +6,12 @@
 //! rather than code paths.
 
 mod announcement_images;
+mod portal_images;
 
 use std::time::Duration;
 
 pub use announcement_images::S3AnnouncementImageStore;
+pub use portal_images::S3PortalImageStore;
 
 /// The mode lives in the domain -- it is what the platform asks for -- and is
 /// re-exported here because this adapter is the one that acts on it.

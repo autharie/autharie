@@ -12,11 +12,12 @@ use thiserror::Error;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+pub use crate::images::{ImageFormat, MAX_IMAGE_BYTES};
 pub use content::{
     Action, ActionLabel, ActionTarget, AnnouncementCategory, AnnouncementIcon, AnnouncementLink,
     Audience, ConsolePage, Point, PointText, PointTitle, Points,
 };
-pub use image::{ImageBytes, ImageFormat, ImageKey, MAX_IMAGE_BYTES};
+pub use image::{ImageBytes, ImageKey};
 
 pub const MAX_TITLE_LENGTH: usize = 120;
 pub const DEFAULT_PAGE_SIZE: usize = 20;

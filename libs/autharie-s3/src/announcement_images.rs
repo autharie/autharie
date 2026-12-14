@@ -27,41 +27,44 @@ impl S3AnnouncementImageStore {
             .create_bucket_if_absent(self.store.bucket())
             .await
     }
-}
 
-impl AnnouncementImageStore for S3AnnouncementImageStore {
-    async fn put(&self, key: &ImageKey, image: &ImageBytes) -> Result<(), CoreError> {
+    pub(crate) async fn put_object(
+        &self,
+        key: &str,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<(), CoreError> {
         let request = self
             .store
             .client()
             .put_object()
             .bucket(self.store.bucket().as_str())
-            .key(key.as_str())
-            .content_type(image.format().content_type())
-            .body(ByteStream::from(image.as_slice().to_vec()));
+            .key(key)
+            .content_type(content_type)
+            .body(ByteStream::from(body.to_vec()));
 
         encrypt(self.store.encryption(), request)
             .send()
             .await
-            .map_err(|error| classify("put", key.as_str(), error))?;
+            .map_err(|error| classify("put", key, error))?;
 
         Ok(())
     }
 
-    async fn get(&self, key: &ImageKey) -> Result<Option<Vec<u8>>, CoreError> {
+    pub(crate) async fn get_object(&self, key: &str) -> Result<Option<Vec<u8>>, CoreError> {
         let response = self
             .store
             .client()
             .get_object()
             .bucket(self.store.bucket().as_str())
-            .key(key.as_str())
+            .key(key)
             .send()
             .await;
 
         let output = match response {
             Ok(output) => output,
             Err(SdkError::ServiceError(inner)) if inner.err().is_no_such_key() => return Ok(None),
-            Err(error) => return Err(classify("get", key.as_str(), error).into()),
+            Err(error) => return Err(classify("get", key, error).into()),
         };
 
         let bytes = output
@@ -77,16 +80,35 @@ impl AnnouncementImageStore for S3AnnouncementImageStore {
         Ok(Some(bytes.to_vec()))
     }
 
-    async fn delete(&self, key: &ImageKey) -> Result<(), CoreError> {
+    pub(crate) async fn delete_object(&self, key: &str) -> Result<(), CoreError> {
         self.store
             .client()
             .delete_object()
             .bucket(self.store.bucket().as_str())
-            .key(key.as_str())
+            .key(key)
             .send()
             .await
-            .map_err(|error| classify("delete", key.as_str(), error))?;
+            .map_err(|error| classify("delete", key, error))?;
 
         Ok(())
+    }
+}
+
+impl AnnouncementImageStore for S3AnnouncementImageStore {
+    async fn put(&self, key: &ImageKey, image: &ImageBytes) -> Result<(), CoreError> {
+        self.put_object(
+            key.as_str(),
+            image.format().content_type(),
+            image.as_slice(),
+        )
+        .await
+    }
+
+    async fn get(&self, key: &ImageKey) -> Result<Option<Vec<u8>>, CoreError> {
+        self.get_object(key.as_str()).await
+    }
+
+    async fn delete(&self, key: &ImageKey) -> Result<(), CoreError> {
+        self.delete_object(key.as_str()).await
     }
 }

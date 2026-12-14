@@ -11,4 +11,5 @@ pub mod logs;
 pub mod platform_catalog;
 pub mod platform_realm;
 pub mod pooled;
+pub mod portal_images;
 pub mod role;

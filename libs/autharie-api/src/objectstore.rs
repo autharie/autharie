@@ -10,12 +10,13 @@
 use std::{future::Future, sync::Arc, time::Duration};
 
 use autharie_core::{
-    AnnouncementImages, ArchiveConfig, ArchiveStore,
+    AnnouncementImages, ArchiveConfig, ArchiveStore, PortalImages,
     backups::{BucketName, ObjectStoreError, ports::BackupStoreAdmin},
     dataplane::credential::SecretString,
 };
 use autharie_s3::{
-    ObjectStoreConfig, S3AnnouncementImageStore, S3ObjectStore, STARTUP_GRACE, StoreEncryption,
+    ObjectStoreConfig, S3AnnouncementImageStore, S3ObjectStore, S3PortalImageStore, STARTUP_GRACE,
+    StoreEncryption,
 };
 use tracing::{error, info, warn};
 
@@ -200,6 +201,18 @@ pub fn announcement_images(args: &Args) -> AnnouncementImages {
             AnnouncementImages::Unconfigured
         }
         Some(Ok(config)) => AnnouncementImages::S3(S3AnnouncementImageStore::new(config)),
+    }
+}
+
+/// Where portal images are kept: the bucket of the announcement images, under
+/// its own key prefix, so the same setting switches both on and off.
+pub fn portal_images(args: &Args) -> PortalImages {
+    match args.object_store.announcement_image_config() {
+        Some(Ok(config)) => PortalImages::S3(S3PortalImageStore::new(config)),
+        _ => {
+            warn!("no image bucket is usable: portal pages carry no uploaded image");
+            PortalImages::Unconfigured
+        }
     }
 }
 
