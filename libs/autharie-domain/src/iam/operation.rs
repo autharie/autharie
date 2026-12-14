@@ -74,6 +74,7 @@ pub enum IamOperationKind {
     EmailTemplatesExport,
     EmailTemplatesCreate,
     EmailTemplatesRename,
+    EmailTemplatesUpdate,
     EmailTemplatesDelete,
     PortalPagesList,
     PortalPagesGet,
@@ -81,7 +82,7 @@ pub enum IamOperationKind {
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -115,6 +116,7 @@ impl IamOperationKind {
         Self::EmailTemplatesExport,
         Self::EmailTemplatesCreate,
         Self::EmailTemplatesRename,
+        Self::EmailTemplatesUpdate,
         Self::EmailTemplatesDelete,
         Self::PortalPagesList,
         Self::PortalPagesGet,
@@ -156,6 +158,7 @@ impl IamOperationKind {
             Self::EmailTemplatesExport => "email_templates.export",
             Self::EmailTemplatesCreate => "email_templates.create",
             Self::EmailTemplatesRename => "email_templates.rename",
+            Self::EmailTemplatesUpdate => "email_templates.update",
             Self::EmailTemplatesDelete => "email_templates.delete",
             Self::PortalPagesList => "portal_pages.list",
             Self::PortalPagesGet => "portal_pages.get",
@@ -198,6 +201,7 @@ impl IamOperationKind {
             "email_templates.export" => Some(Self::EmailTemplatesExport),
             "email_templates.create" => Some(Self::EmailTemplatesCreate),
             "email_templates.rename" => Some(Self::EmailTemplatesRename),
+            "email_templates.update" => Some(Self::EmailTemplatesUpdate),
             "email_templates.delete" => Some(Self::EmailTemplatesDelete),
             "portal_pages.list" => Some(Self::PortalPagesList),
             "portal_pages.get" => Some(Self::PortalPagesGet),
@@ -243,6 +247,7 @@ impl IamOperationKind {
             | Self::OrganisationsDelete
             | Self::EmailTemplatesCreate
             | Self::EmailTemplatesRename
+            | Self::EmailTemplatesUpdate
             | Self::EmailTemplatesDelete
             | Self::PortalPagesPut => IamAccess::Write,
         }
@@ -1215,23 +1220,34 @@ impl TemplateBody {
 
                 Ok(Self::Mjml(mjml.to_string()))
             }
-            (None, Some(structure)) => {
-                if !structure.is_object() {
-                    return Err(IamError::invalid("a structure is a JSON object"));
-                }
-                let size = serde_json::to_vec(structure)
-                    .map_err(|_| IamError::invalid("the structure is not valid JSON"))?
-                    .len();
-                if size > MAX_TEMPLATE_BODY_BYTES {
-                    return Err(IamError::invalid(format!(
-                        "the structure is at most {} KiB",
-                        MAX_TEMPLATE_BODY_BYTES / 1024
-                    )));
-                }
-
-                Ok(Self::Structure(structure.clone()))
-            }
+            (None, Some(structure)) => Ok(Self::Structure(TemplateStructure::parse(structure)?.0)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateStructure(Value);
+
+impl TemplateStructure {
+    pub fn parse(structure: &Value) -> Result<Self, IamError> {
+        if !structure.is_object() {
+            return Err(IamError::invalid("a structure is a JSON object"));
+        }
+        let size = serde_json::to_vec(structure)
+            .map_err(|_| IamError::invalid("the structure is not valid JSON"))?
+            .len();
+        if size > MAX_TEMPLATE_BODY_BYTES {
+            return Err(IamError::invalid(format!(
+                "the structure is at most {} KiB",
+                MAX_TEMPLATE_BODY_BYTES / 1024
+            )));
+        }
+
+        Ok(Self(structure.clone()))
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.0
     }
 }
 
@@ -1386,6 +1402,11 @@ pub enum IamOperation {
     EmailTemplatesRename {
         id: Uuid,
         name: TemplateName,
+    },
+    EmailTemplatesUpdate {
+        id: Uuid,
+        name: Option<TemplateName>,
+        structure: TemplateStructure,
     },
     EmailTemplatesDelete {
         id: Uuid,
@@ -1696,6 +1717,18 @@ impl IamOperation {
         })
     }
 
+    pub fn email_templates_update(
+        id: Uuid,
+        name: Option<&str>,
+        structure: &Value,
+    ) -> Result<Self, IamError> {
+        Ok(Self::EmailTemplatesUpdate {
+            id,
+            name: name.map(TemplateName::parse).transpose()?,
+            structure: TemplateStructure::parse(structure)?,
+        })
+    }
+
     pub fn portal_pages_get(page_type: &str) -> Result<Self, IamError> {
         Ok(Self::PortalPagesGet {
             page_type: PortalPageType::parse(page_type)?,
@@ -1751,6 +1784,7 @@ impl IamOperation {
             Self::EmailTemplatesExport { .. } => IamOperationKind::EmailTemplatesExport,
             Self::EmailTemplatesCreate { .. } => IamOperationKind::EmailTemplatesCreate,
             Self::EmailTemplatesRename { .. } => IamOperationKind::EmailTemplatesRename,
+            Self::EmailTemplatesUpdate { .. } => IamOperationKind::EmailTemplatesUpdate,
             Self::EmailTemplatesDelete { .. } => IamOperationKind::EmailTemplatesDelete,
             Self::PortalPagesList => IamOperationKind::PortalPagesList,
             Self::PortalPagesGet { .. } => IamOperationKind::PortalPagesGet,
@@ -1902,6 +1936,7 @@ mod tests {
                 | IamOperationKind::EmailTemplatesExport
                 | IamOperationKind::EmailTemplatesCreate
                 | IamOperationKind::EmailTemplatesRename
+                | IamOperationKind::EmailTemplatesUpdate
                 | IamOperationKind::EmailTemplatesDelete
                 | IamOperationKind::PortalPagesList
                 | IamOperationKind::PortalPagesGet
@@ -2787,6 +2822,7 @@ mod tests {
             IamOperation::email_templates_create("Welcome", "magic_link", Some("<mjml/>"), None)
                 .unwrap(),
             IamOperation::email_templates_rename(id, "Welcome").unwrap(),
+            IamOperation::email_templates_update(id, None, &serde_json::json!({})).unwrap(),
             IamOperation::EmailTemplatesDelete { id },
         ];
         let expected = [
@@ -2796,6 +2832,7 @@ mod tests {
             ("email_templates.export", IamAccess::Read),
             ("email_templates.create", IamAccess::Write),
             ("email_templates.rename", IamAccess::Write),
+            ("email_templates.update", IamAccess::Write),
             ("email_templates.delete", IamAccess::Write),
         ];
 
@@ -2918,6 +2955,45 @@ mod tests {
         assert!(TemplateName::parse(" \t ").is_err());
         assert!(TemplateName::parse("a\nb").is_err());
         assert!(IamOperation::email_templates_rename(Uuid::nil(), " ").is_err());
+    }
+
+    #[test]
+    fn spec_iam_email_templates_update_1_a_structure_is_an_object_of_bounded_size_and_a_name_is_optional()
+     {
+        let id = Uuid::nil();
+        let structure = serde_json::json!({ "children": [] });
+        let kept = IamOperation::email_templates_update(id, None, &structure).unwrap();
+        let renamed = IamOperation::email_templates_update(id, Some(" New "), &structure).unwrap();
+        assert!(matches!(
+            kept,
+            IamOperation::EmailTemplatesUpdate { name: None, .. }
+        ));
+        match renamed {
+            IamOperation::EmailTemplatesUpdate {
+                name: Some(name),
+                structure: parsed,
+                ..
+            } => {
+                assert_eq!(name.as_str(), "New");
+                assert_eq!(parsed.as_value(), &structure);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!("text"),
+            serde_json::json!(null),
+        ] {
+            assert!(IamOperation::email_templates_update(id, None, &bad).is_err());
+        }
+        assert!(IamOperation::email_templates_update(id, Some(" "), &structure).is_err());
+        let wrapper = serde_json::to_vec(&serde_json::json!({ "k": "" }))
+            .unwrap()
+            .len();
+        let fits = serde_json::json!({ "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES - wrapper) });
+        let too_big = serde_json::json!({ "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES - wrapper + 1) });
+        assert!(IamOperation::email_templates_update(id, None, &fits).is_ok());
+        assert!(IamOperation::email_templates_update(id, None, &too_big).is_err());
     }
 
     #[test]

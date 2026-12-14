@@ -365,6 +365,14 @@ mod tests {
                 "email_type": "reset_password", "structure": { "children": [] }
             }),
             json!({ "type": "email_templates.rename", "id": REQUEST, "name": "New" }),
+            json!({
+                "type": "email_templates.update", "id": REQUEST,
+                "structure": { "children": [] }
+            }),
+            json!({
+                "type": "email_templates.update", "id": REQUEST, "name": "New",
+                "structure": { "children": [] }
+            }),
             json!({ "type": "email_templates.delete", "id": REQUEST }),
             json!({ "type": "portal_pages.list" }),
             json!({ "type": "portal_pages.get", "page_type": "login" }),

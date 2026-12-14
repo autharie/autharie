@@ -7,8 +7,8 @@ use super::IamError;
 use super::operation::{
     ApplicationName, BackchannelLogoutUri, IamOperation, OrganisationAlias,
     OrganisationDescription, OrganisationDomain, OrganisationName, Permission, RedirectEntry,
-    RedirectUri, RedirectUrl, RoleDescription, RoleName, Setting, TemplateBody, TokenLifetime,
-    WebOrigin,
+    RedirectUri, RedirectUrl, RoleDescription, RoleName, Setting, TemplateBody, TemplateName,
+    TokenLifetime, WebOrigin,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -204,6 +204,13 @@ enum OperationPayload<'a> {
     },
     #[serde(rename = "email_templates.rename")]
     EmailTemplatesRename { id: Uuid, name: &'a str },
+    #[serde(rename = "email_templates.update")]
+    EmailTemplatesUpdate {
+        id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        structure: &'a Value,
+    },
     #[serde(rename = "email_templates.delete")]
     EmailTemplatesDelete { id: Uuid },
     #[serde(rename = "portal_pages.list")]
@@ -491,6 +498,15 @@ impl<'a> OperationPayload<'a> {
             IamOperation::EmailTemplatesRename { id, name } => Self::EmailTemplatesRename {
                 id: *id,
                 name: name.as_str(),
+            },
+            IamOperation::EmailTemplatesUpdate {
+                id,
+                name,
+                structure,
+            } => Self::EmailTemplatesUpdate {
+                id: *id,
+                name: name.as_ref().map(TemplateName::as_str),
+                structure: structure.as_value(),
             },
             IamOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id: *id },
             IamOperation::PortalPagesList => Self::PortalPagesList,
@@ -1083,6 +1099,21 @@ mod tests {
             (
                 IamOperation::email_templates_rename(id, " New ").unwrap(),
                 json!({ "type": "email_templates.rename", "id": id, "name": "New" }),
+            ),
+            (
+                IamOperation::email_templates_update(id, None, &json!({ "children": [] })).unwrap(),
+                json!({
+                    "type": "email_templates.update", "id": id,
+                    "structure": { "children": [] }
+                }),
+            ),
+            (
+                IamOperation::email_templates_update(id, Some(" New "), &json!({ "children": [] }))
+                    .unwrap(),
+                json!({
+                    "type": "email_templates.update", "id": id, "name": "New",
+                    "structure": { "children": [] }
+                }),
             ),
             (
                 IamOperation::EmailTemplatesDelete { id },
