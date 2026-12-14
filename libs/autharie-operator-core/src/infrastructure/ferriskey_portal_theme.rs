@@ -154,6 +154,21 @@ mod tests {
     }
 
     #[test]
+    fn the_dark_colours_reach_the_config_sent_to_ferriskey() {
+        let config = json!({
+            "colors": { "primaryButton": "#112233" },
+            "darkColors": { "primaryButton": "#445566" }
+        });
+
+        let request = put_request("acme", &config).unwrap();
+
+        assert_eq!(
+            request.body.unwrap()["config"]["darkColors"],
+            json!({ "primaryButton": "#445566" })
+        );
+    }
+
+    #[test]
     fn empty_tokens_are_sent_as_an_empty_object() {
         let request = put_request("master", &json!({})).unwrap();
 

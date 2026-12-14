@@ -92,6 +92,19 @@ mod tests {
     }
 
     #[test]
+    fn the_dark_colours_stay_in_the_config() {
+        let mut value = theme();
+        value["config"] = json!({ "darkColors": { "primaryButton": "#445566" } });
+
+        let payload = PortalThemePayloadV1::from_value(&value).expect("valid");
+
+        assert_eq!(
+            Value::Object(payload.config),
+            json!({ "darkColors": { "primaryButton": "#445566" } })
+        );
+    }
+
+    #[test]
     fn an_empty_config_is_the_default_look_and_is_valid() {
         let mut value = theme();
         value["config"] = json!({});
