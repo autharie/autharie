@@ -11,7 +11,9 @@ use autharie_domain::{
     },
     images::ImageFormat,
     organisation::OrganisationId,
-    portal_images::{PortalImage, PortalImageId, PortalImageKey, ports::PortalImageRepository},
+    portal_images::{
+        PortalImage, PortalImageFormat, PortalImageId, PortalImageKey, ports::PortalImageRepository,
+    },
     upgrades::policy::AutoUpgradePolicy,
     user::UserId,
     version::Version,
@@ -118,7 +120,7 @@ fn image(deployment: &Deployment, age_seconds: i64) -> PortalImage {
         id: PortalImageId(Uuid::new_v4()),
         deployment_id: deployment.id,
         key: PortalImageKey::generate(),
-        format: ImageFormat::Png,
+        format: PortalImageFormat::Raster(ImageFormat::Png),
         size_bytes: 1024,
         created_at: Utc::now() - Duration::seconds(age_seconds),
     }
@@ -164,6 +166,36 @@ async fn an_image_survives_a_round_trip_and_is_listed_newest_first_without_those
     let (newest, middle, oldest, listed, other) = outcome.expect("the transaction");
     assert_eq!(listed, vec![newest, middle, oldest]);
     assert_eq!(other.len(), 1);
+}
+
+#[tokio::test]
+async fn every_portal_image_format_survives_a_round_trip_svg_included() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let outcome: Result<_, CoreError> = in_scratch_tx(&pool, db, async |tx| {
+        let made = deployments(&tx, 1).await?;
+        let repository = PostgresPortalImageRepository::new(&tx);
+        let mut stored = Vec::new();
+        for (age, format) in [
+            (0, PortalImageFormat::Raster(ImageFormat::Png)),
+            (10, PortalImageFormat::Raster(ImageFormat::Jpeg)),
+            (20, PortalImageFormat::Raster(ImageFormat::Webp)),
+            (30, PortalImageFormat::Svg),
+        ] {
+            let mut one = image(&made[0], age);
+            one.format = format;
+            repository.insert(&one).await?;
+            stored.push(one);
+        }
+
+        Ok((stored, repository.list(made[0].id).await?))
+    })
+    .await;
+
+    let (stored, listed) = outcome.expect("the transaction");
+    assert_eq!(listed, stored);
 }
 
 #[tokio::test]

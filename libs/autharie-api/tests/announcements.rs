@@ -791,12 +791,21 @@ async fn spec_ann2_9_an_image_too_heavy_or_of_another_kind_is_refused() {
     let (text, _, _) = api
         .raw(Method::PUT, &uri, "image/png", b"not an image".to_vec())
         .await;
+    let (declared_svg, _, _) = api
+        .raw(
+            Method::PUT,
+            &uri,
+            "image/svg+xml",
+            b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
+        )
+        .await;
     let kept = api.staff_view(&created).await;
     forget(&pool, &[&created], &[], &[&staff]).await;
 
     assert_eq!(too_heavy, StatusCode::PAYLOAD_TOO_LARGE, "{heavy_answer}");
     assert_eq!(svg, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{svg_answer}");
     assert_eq!(text, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(declared_svg, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(kept["image_path"], Value::Null);
 }
 

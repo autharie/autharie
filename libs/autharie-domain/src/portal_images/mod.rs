@@ -1,5 +1,7 @@
+pub mod format;
 pub mod ports;
 pub mod service;
+mod svg;
 
 use std::fmt;
 
@@ -12,6 +14,9 @@ use crate::{
     images::{ImageFormat, MAX_IMAGE_BYTES},
 };
 
+pub use format::PortalImageFormat;
+use svg::SvgRefusal;
+
 pub const MAX_PORTAL_IMAGES_PER_DEPLOYMENT: usize = 50;
 
 const KEY_LENGTH: usize = 32;
@@ -22,8 +27,13 @@ pub enum PortalImageError {
     #[error("image: must weigh at most {max} bytes")]
     TooLarge { max: usize },
 
-    #[error("image: must be a PNG, a JPEG or a WebP")]
+    #[error("image: must be a PNG, a JPEG, a WebP or an SVG")]
     Unsupported,
+
+    #[error(
+        "image: the SVG holds active content (a script, a foreignObject, an event handler or a javascript: link)"
+    )]
+    ActiveContent,
 
     #[error("no such image")]
     NotFound,
@@ -90,12 +100,12 @@ impl TryFrom<&str> for PortalImageKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortalImageBytes {
-    format: ImageFormat,
+    format: PortalImageFormat,
     bytes: Vec<u8>,
 }
 
 impl PortalImageBytes {
-    pub fn format(&self) -> ImageFormat {
+    pub fn format(&self) -> PortalImageFormat {
         self.format
     }
 
@@ -118,9 +128,20 @@ impl TryFrom<Vec<u8>> for PortalImageBytes {
             });
         }
 
-        match ImageFormat::sniff(&bytes) {
-            Some(format) => Ok(Self { format, bytes }),
-            None => Err(PortalImageError::Unsupported),
+        if let Some(format) = ImageFormat::sniff(&bytes) {
+            return Ok(Self {
+                format: format.into(),
+                bytes,
+            });
+        }
+
+        match svg::check(&bytes) {
+            Ok(()) => Ok(Self {
+                format: PortalImageFormat::Svg,
+                bytes,
+            }),
+            Err(SvgRefusal::NotSvg) => Err(PortalImageError::Unsupported),
+            Err(SvgRefusal::ActiveContent) => Err(PortalImageError::ActiveContent),
         }
     }
 }
@@ -130,7 +151,7 @@ pub struct PortalImage {
     pub id: PortalImageId,
     pub deployment_id: DeploymentId,
     pub key: PortalImageKey,
-    pub format: ImageFormat,
+    pub format: PortalImageFormat,
     pub size_bytes: usize,
     pub created_at: DateTime<Utc>,
 }
@@ -149,12 +170,11 @@ mod tests {
     }
 
     #[test]
-    fn what_is_not_a_png_a_jpeg_or_a_webp_is_refused() {
-        let refused: [&[u8]; 6] = [
+    fn what_is_not_a_png_a_jpeg_a_webp_or_an_svg_is_refused() {
+        let refused: [&[u8]; 5] = [
             b"",
             b"just some text",
-            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
-            b"<?xml version=\"1.0\"?><svg></svg>",
+            b"<?xml version=\"1.0\"?><html></html>",
             b"GIF89a\x01\x00\x01\x00",
             b"RIFF\x24\x00\x00\x00WAVEfmt ",
         ];
@@ -175,17 +195,49 @@ mod tests {
 
         assert_eq!(
             PortalImageBytes::try_from(png(64)).unwrap().format(),
-            ImageFormat::Png
+            PortalImageFormat::Raster(ImageFormat::Png)
         );
         assert_eq!(
             PortalImageBytes::try_from(vec![0xFF, 0xD8, 0xFF, 0xE0])
                 .unwrap()
                 .format(),
-            ImageFormat::Jpeg
+            PortalImageFormat::Raster(ImageFormat::Jpeg)
         );
         assert_eq!(
             PortalImageBytes::try_from(webp).unwrap().format(),
-            ImageFormat::Webp
+            PortalImageFormat::Raster(ImageFormat::Webp)
+        );
+        assert_eq!(
+            PortalImageBytes::try_from(
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec()
+            )
+            .unwrap()
+            .format(),
+            PortalImageFormat::Svg
+        );
+    }
+
+    #[test]
+    fn an_svg_with_active_content_is_refused_as_such_and_an_svg_weighs_at_most_two_megabytes() {
+        let scripted = b"<svg><script>alert(1)</script></svg>".to_vec();
+        let mut heavy = b"<svg>".to_vec();
+        heavy.resize(MAX_IMAGE_BYTES, b' ');
+        heavy.extend(b"</svg>");
+
+        assert_eq!(
+            PortalImageBytes::try_from(scripted),
+            Err(PortalImageError::ActiveContent)
+        );
+        assert_eq!(
+            PortalImageBytes::try_from(heavy),
+            Err(PortalImageError::TooLarge {
+                max: MAX_IMAGE_BYTES
+            })
+        );
+        assert!(
+            PortalImageError::ActiveContent
+                .to_string()
+                .contains("active content")
         );
     }
 

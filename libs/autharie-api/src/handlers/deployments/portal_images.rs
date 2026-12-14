@@ -2,7 +2,9 @@ use autharie_auth::Identity;
 use autharie_core::{
     deployments::DeploymentId,
     organisation::OrganisationId,
-    portal_images::{PortalImage as StoredImage, PortalImageId, ports::PortalImageService},
+    portal_images::{
+        PortalImage as StoredImage, PortalImageFormat, PortalImageId, ports::PortalImageService,
+    },
 };
 use axum::{
     Extension,
@@ -53,16 +55,20 @@ pub enum PortalImageContentType {
     #[serde(rename = "image/webp")]
     #[schema(rename = "image/webp")]
     Webp,
+    #[serde(rename = "image/svg+xml")]
+    #[schema(rename = "image/svg+xml")]
+    Svg,
 }
 
-impl From<autharie_core::images::ImageFormat> for PortalImageContentType {
-    fn from(format: autharie_core::images::ImageFormat) -> Self {
+impl From<PortalImageFormat> for PortalImageContentType {
+    fn from(format: PortalImageFormat) -> Self {
         use autharie_core::images::ImageFormat;
 
         match format {
-            ImageFormat::Png => Self::Png,
-            ImageFormat::Jpeg => Self::Jpeg,
-            ImageFormat::Webp => Self::Webp,
+            PortalImageFormat::Raster(ImageFormat::Png) => Self::Png,
+            PortalImageFormat::Raster(ImageFormat::Jpeg) => Self::Jpeg,
+            PortalImageFormat::Raster(ImageFormat::Webp) => Self::Webp,
+            PortalImageFormat::Svg => Self::Svg,
         }
     }
 }
@@ -123,9 +129,13 @@ pub fn public_base(args: &Args, headers: &HeaderMap) -> String {
     path = "/{organisation_id}/deployments/{deployment_id}/portal-images",
     summary = "upload an image for the portal pages of a deployment",
     tag = "branding",
-    description = "The body is the image itself, not a form. PNG, JPEG or WebP, at most 2 MB; \
-                   which of the three is read from its first bytes and the `Content-Type` \
-                   header is ignored, so an SVG or a text file is refused. A deployment holds at \
+    description = "The body is the image itself, not a form. PNG, JPEG, WebP or SVG, at most 2 MB; \
+                   which one is read from the body and the `Content-Type` header is ignored, so \
+                   a text file is refused. An SVG is one whose root element is `svg`; it is \
+                   refused when it holds a `script` or `foreignObject` element, an attribute \
+                   whose name starts with `on`, or a `javascript:` URL. That check is a second \
+                   line of defence, not a sanitiser: the read answer carries a \
+                   Content-Security-Policy. A deployment holds at \
                    most 50 images. The answer's `url` is public and needs no token: it is what an \
                    `image` block of a page carries as its `src`. Needs the permission to change \
                    the deployment's email provider.",
@@ -142,7 +152,7 @@ pub fn public_base(args: &Args, headers: &HeaderMap) -> String {
         (status = 404, description = "No such deployment", body = ApiError),
         (status = 409, description = "The deployment already holds 50 images", body = ApiError),
         (status = 413, description = "The image weighs more than 2 MB", body = ApiError),
-        (status = 415, description = "The image is not a PNG, a JPEG or a WebP", body = ApiError),
+        (status = 415, description = "The image is not a PNG, a JPEG, a WebP or an SVG, or the SVG holds active content", body = ApiError),
         (status = 503, description = "This installation stores no portal images", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)
     ),
@@ -329,12 +339,13 @@ mod tests {
             images::ImageFormat,
             portal_images::{PortalImageId, PortalImageKey},
         };
+        let webp = PortalImageFormat::Raster(ImageFormat::Webp);
 
         let image = StoredImage {
             id: PortalImageId(Uuid::from_u128(1)),
             deployment_id: DeploymentId(Uuid::from_u128(2)),
             key: PortalImageKey::try_from("0123456789abcdef0123456789abcdef").unwrap(),
-            format: ImageFormat::Webp,
+            format: webp,
             size_bytes: 12,
             created_at: DateTime::parse_from_rfc3339("2026-12-14T10:00:00Z")
                 .unwrap()

@@ -13,6 +13,8 @@ use crate::{
     errors::ApiError, handlers::deployments::portal_images::PortalImageFile, state::AppState,
 };
 
+const NOTHING_RUNS_AND_NOTHING_IS_LOADED: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const A_YEAR_AND_NEVER_REVALIDATED: &str = "public, max-age=31536000, immutable";
 
 #[derive(TypedPath, IntoParams, Deserialize)]
@@ -37,14 +39,16 @@ pub fn portal_image_routes() -> Router<AppState> {
     description = "Answers without a token, because an `<img>` on a sign-in page cannot send one: \
                    the key is the secret. It is 128 random bits, never the image's id, and \
                    changes on every upload, so the answer never changes and may be cached for \
-                   good. The content type is the one read from the first bytes of the image. \
-                   Answers 404 once the image is deleted.",
+                   good. The content type is the one read from the body of the image. Every answer \
+                   carries `nosniff` and a Content-Security-Policy that lets nothing run or load, \
+                   so an SVG opened directly runs no script. Answers 404 once the image is deleted.",
     params(PortalImageReadRoute),
     responses(
         (status = 200, description = "The image", content(
             (inline(PortalImageFile) = "image/png"),
             (inline(PortalImageFile) = "image/jpeg"),
             (inline(PortalImageFile) = "image/webp"),
+            (inline(PortalImageFile) = "image/svg+xml"),
         )),
         (status = 404, description = "No image under this key", body = ApiError),
         (status = 503, description = "This installation stores no portal images", body = ApiError),
@@ -68,6 +72,10 @@ pub async fn portal_image_handler(
             (
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(NOTHING_RUNS_AND_NOTHING_IS_LOADED),
             ),
         ],
         image.into_vec(),
