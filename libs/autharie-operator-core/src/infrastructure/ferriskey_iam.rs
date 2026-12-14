@@ -267,6 +267,7 @@ async fn run<C: Caller>(
         | IamOperation::EmailTemplatesExport { .. }
         | IamOperation::EmailTemplatesCreate { .. }
         | IamOperation::EmailTemplatesRename { .. }
+        | IamOperation::EmailTemplatesUpdate { .. }
         | IamOperation::EmailTemplatesDelete { .. } => {
             ferriskey_email_template::run(caller, realm, operation).await
         }

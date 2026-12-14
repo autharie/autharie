@@ -816,15 +816,33 @@ impl TemplateBody {
                 }
                 Ok(Self::Mjml(mjml))
             }
-            (None, Some(structure)) => {
-                let size = serde_json::to_vec(&structure).map_err(|_| invalid())?.len();
-                if !structure.is_object() || size > MAX_TEMPLATE_BODY_BYTES {
-                    return Err(invalid());
-                }
-                Ok(Self::Structure(structure))
-            }
+            (None, Some(structure)) => Ok(Self::Structure(TemplateStructure::parse(structure)?.0)),
             _ => Err(invalid()),
         }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct TemplateStructure(Value);
+
+impl TemplateStructure {
+    fn parse(structure: Value) -> Result<Self, IamError> {
+        let invalid = || IamError::rejected("the template body is not valid");
+        let size = serde_json::to_vec(&structure).map_err(|_| invalid())?.len();
+        if !structure.is_object() || size > MAX_TEMPLATE_BODY_BYTES {
+            return Err(invalid());
+        }
+        Ok(Self(structure))
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl fmt::Debug for TemplateStructure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("TemplateStructure(<redacted>)")
     }
 }
 
@@ -1198,6 +1216,11 @@ pub enum IamOperation {
         id: Uuid,
         name: TemplateName,
     },
+    EmailTemplatesUpdate {
+        id: Uuid,
+        name: Option<TemplateName>,
+        structure: TemplateStructure,
+    },
     EmailTemplatesDelete {
         id: Uuid,
     },
@@ -1415,6 +1438,13 @@ enum RawOperation {
     },
     #[serde(rename = "email_templates.rename")]
     EmailTemplatesRename { id: Uuid, name: String },
+    #[serde(rename = "email_templates.update")]
+    EmailTemplatesUpdate {
+        id: Uuid,
+        #[serde(default)]
+        name: Option<String>,
+        structure: Value,
+    },
     #[serde(rename = "email_templates.delete")]
     EmailTemplatesDelete { id: Uuid },
     #[serde(rename = "portal_pages.list")]
@@ -1783,6 +1813,15 @@ impl TryFrom<&str> for IamOperation {
             RawOperation::EmailTemplatesRename { id, name } => Self::EmailTemplatesRename {
                 id,
                 name: TemplateName::parse(&name)?,
+            },
+            RawOperation::EmailTemplatesUpdate {
+                id,
+                name,
+                structure,
+            } => Self::EmailTemplatesUpdate {
+                id,
+                name: name.as_deref().map(TemplateName::parse).transpose()?,
+                structure: TemplateStructure::parse(structure)?,
             },
             RawOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id },
             RawOperation::PortalPagesList => Self::PortalPagesList,
@@ -2798,6 +2837,31 @@ mod tests {
             }
         );
         assert_eq!(
+            template(json!({
+                "type": "email_templates.update", "id": ID, "name": " New ",
+                "structure": { "children": [] }
+            }))
+            .unwrap(),
+            IamOperation::EmailTemplatesUpdate {
+                id,
+                name: Some(TemplateName::parse("New").unwrap()),
+                structure: TemplateStructure::parse(json!({ "children": [] })).unwrap()
+            }
+        );
+        for without in [
+            json!({ "type": "email_templates.update", "id": ID, "structure": {} }),
+            json!({ "type": "email_templates.update", "id": ID, "name": null, "structure": {} }),
+        ] {
+            assert_eq!(
+                template(without).unwrap(),
+                IamOperation::EmailTemplatesUpdate {
+                    id,
+                    name: None,
+                    structure: TemplateStructure::parse(json!({})).unwrap()
+                }
+            );
+        }
+        assert_eq!(
             template(json!({ "type": "email_templates.delete", "id": ID })).unwrap(),
             IamOperation::EmailTemplatesDelete { id }
         );
@@ -2821,6 +2885,13 @@ mod tests {
             json!({ "type": "email_templates.variables", "email_type": "welcome" }),
             json!({ "type": "email_templates.export", "id": ID, "format": "pdf" }),
             json!({ "type": "email_templates.rename", "id": ID, "name": " " }),
+            json!({ "type": "email_templates.update", "id": ID, "name": " ", "structure": {} }),
+            json!({ "type": "email_templates.update", "id": ID, "structure": [] }),
+            json!({ "type": "email_templates.update", "id": ID, "structure": null }),
+            json!({
+                "type": "email_templates.update", "id": ID,
+                "structure": { "k": "a".repeat(MAX_TEMPLATE_BODY_BYTES) }
+            }),
             json!({ "type": "email_templates.delete" }),
             create(json!({})),
             create(json!({ "mjml": "<m/>", "structure": {} })),
@@ -2860,6 +2931,10 @@ mod tests {
                 "email_type": "magic_link", "structure": { "secretkey": "secretvalue" }
             }),
             json!({ "type": "email_templates.rename", "id": ID, "name": "secretname" }),
+            json!({
+                "type": "email_templates.update", "id": ID, "name": "secretname",
+                "structure": { "secretkey": "secretvalue" }
+            }),
         ] {
             let shown = format!("{:?}", template(body).unwrap());
             assert!(!shown.contains("secret"), "{shown}");

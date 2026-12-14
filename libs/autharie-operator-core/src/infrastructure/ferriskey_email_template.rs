@@ -8,7 +8,7 @@ use crate::domain::iam::result::{
 };
 use crate::domain::iam::{
     EmailType, ExportFormat, IamError, IamOperation, PageNumber, PageSize, SearchTerm,
-    TemplateBody, TemplateName,
+    TemplateBody, TemplateName, TemplateStructure,
 };
 
 use crate::infrastructure::ferriskey_agents::{Caller, failure, segment, text};
@@ -217,6 +217,31 @@ async fn rename<C: Caller>(
     .map(|_| ())
 }
 
+async fn update<C: Caller>(
+    caller: &C,
+    realm: &str,
+    id: Uuid,
+    name: Option<&TemplateName>,
+    structure: &TemplateStructure,
+) -> Result<(), IamError> {
+    let name = match name {
+        Some(name) => name.as_str().to_string(),
+        None => template(caller, realm, id).await?["name"]
+            .as_str()
+            .ok_or_else(malformed)?
+            .to_string(),
+    };
+    send(
+        caller,
+        ApiRequest::new(Method::PUT, template_path(realm, id)?).body(json!({
+            "name": name,
+            "structure": structure.as_value(),
+        })),
+    )
+    .await
+    .map(|_| ())
+}
+
 async fn delete<C: Caller>(caller: &C, realm: &str, id: Uuid) -> Result<(), IamError> {
     send(
         caller,
@@ -267,6 +292,14 @@ pub(super) async fn run<C: Caller>(
             .map(IamResult::TemplateRef),
         IamOperation::EmailTemplatesRename { id, name } => {
             rename(caller, realm, *id, name).await?;
+            Ok(reference(*id))
+        }
+        IamOperation::EmailTemplatesUpdate {
+            id,
+            name,
+            structure,
+        } => {
+            update(caller, realm, *id, name.as_ref(), structure).await?;
             Ok(reference(*id))
         }
         IamOperation::EmailTemplatesDelete { id } => {
@@ -721,6 +754,117 @@ mod tests {
 
         assert!(!error.is_retry());
         assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn spec_iam_email_templates_update_a_named_update_is_one_put_with_the_name_and_the_structure()
+     {
+        let fake = Fake::new().with_template(template(ID, "Welcome"));
+
+        let result = run(
+            &fake,
+            "acme",
+            &op(json!({
+                "type": "email_templates.update", "id": ID, "name": " New ",
+                "structure": { "children": [] }
+            })),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            fake.calls(),
+            [("PUT".to_string(), format!("/email-templates/{ID}"))]
+        );
+        assert_eq!(
+            fake.bodies(),
+            [Some(
+                json!({ "name": "New", "structure": { "children": [] } })
+            )]
+        );
+        assert_eq!(out(&result), json!({ "id": ID }));
+    }
+
+    #[tokio::test]
+    async fn spec_iam_email_templates_update_an_unnamed_update_reads_the_name_then_puts_it() {
+        let fake = Fake::new().with_template(template(ID, "Welcome"));
+
+        let result = run(
+            &fake,
+            "acme",
+            &op(json!({
+                "type": "email_templates.update", "id": ID,
+                "structure": { "children": [{ "type": "mj-text" }] }
+            })),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            fake.calls(),
+            [
+                ("GET".to_string(), format!("/email-templates/{ID}")),
+                ("PUT".to_string(), format!("/email-templates/{ID}"))
+            ]
+        );
+        assert_eq!(
+            fake.bodies(),
+            [
+                None,
+                Some(json!({
+                    "name": "Welcome",
+                    "structure": { "children": [{ "type": "mj-text" }] }
+                }))
+            ]
+        );
+        assert_eq!(out(&result), json!({ "id": ID }));
+    }
+
+    #[tokio::test]
+    async fn spec_iam_email_templates_update_a_current_template_without_a_name_is_malformed() {
+        let mut nameless = template(ID, "Welcome");
+        nameless["name"] = json!(7);
+        let fake = Fake::new().with_template(nameless);
+
+        let error = run(
+            &fake,
+            "acme",
+            &op(json!({ "type": "email_templates.update", "id": ID, "structure": {} })),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, malformed());
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn spec_iam_email_templates_update_failures_keep_their_meaning() {
+        let named = op(json!({
+            "type": "email_templates.update", "id": ID, "name": "New", "structure": {}
+        }));
+        let unnamed = op(json!({ "type": "email_templates.update", "id": ID, "structure": {} }));
+        let bad = Fake::new().failing(ApiFailure::Rejected {
+            status: 400,
+            message: "invalid structure".to_string(),
+        });
+        let down = Fake::new().failing(ApiFailure::Retry("FerrisKey is down".to_string()));
+        let missing = Fake::new();
+
+        assert_eq!(
+            run(&bad, "acme", &named).await.unwrap_err(),
+            IamError::rejected("invalid structure")
+        );
+        assert_eq!(
+            run(&missing, "acme", &named).await.unwrap_err(),
+            IamError::rejected("the realm or the template was not found")
+        );
+        assert_eq!(
+            run(&missing, "acme", &unnamed).await.unwrap_err(),
+            IamError::rejected("the realm or the template was not found")
+        );
+        assert!(run(&down, "acme", &named).await.unwrap_err().is_retry());
+        assert!(run(&down, "acme", &unnamed).await.unwrap_err().is_retry());
     }
 
     #[tokio::test]

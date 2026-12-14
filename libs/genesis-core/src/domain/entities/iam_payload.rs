@@ -120,6 +120,8 @@ enum Operation {
     CreateEmailTemplate(CreateEmailTemplate),
     #[serde(rename = "email_templates.rename")]
     RenameEmailTemplate(RenameEmailTemplate),
+    #[serde(rename = "email_templates.update")]
+    UpdateEmailTemplate(UpdateEmailTemplate),
     #[serde(rename = "email_templates.delete")]
     DeleteEmailTemplate(TemplateRef),
     #[serde(rename = "portal_pages.list")]
@@ -261,6 +263,28 @@ impl CreateEmailTemplate {
 struct RenameEmailTemplate {
     id: Uuid,
     name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateEmailTemplate {
+    id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    structure: Value,
+}
+
+impl UpdateEmailTemplate {
+    fn validate(&self) -> Result<(), GenesisError> {
+        if let Some(name) = &self.name {
+            check_template_name(name)?;
+        }
+        let size = serde_json::to_vec(&self.structure).map_err(invalid)?.len();
+        if !self.structure.is_object() || size > MAX_TEMPLATE_BODY {
+            return Err(invalid("the template structure is not valid"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -639,6 +663,7 @@ impl Operation {
             Self::RenameEmailTemplate(RenameEmailTemplate { name, .. }) => {
                 check_template_name(name)
             }
+            Self::UpdateEmailTemplate(update) => update.validate(),
             Self::PutPortalPage(put) => put.validate(),
             _ => Ok(()),
         }
@@ -1699,6 +1724,14 @@ mod tests {
                 "email_type": "magic_link", "structure": { "children": [{ "type": "mj-section" }] }
             }),
             json!({ "type": "email_templates.rename", "id": APP, "name": "New" }),
+            json!({
+                "type": "email_templates.update", "id": APP,
+                "structure": { "children": [{ "type": "mj-section" }] }
+            }),
+            json!({
+                "type": "email_templates.update", "id": APP, "name": "New",
+                "structure": { "children": [] }
+            }),
             json!({ "type": "email_templates.delete", "id": APP }),
         ]
     }
@@ -1793,6 +1826,23 @@ mod tests {
             json!({ "type": "email_templates.rename", "id": APP }),
             json!({ "type": "email_templates.rename", "id": APP, "name": " " }),
             json!({ "type": "email_templates.rename", "id": "nope", "name": "N" }),
+            json!({ "type": "email_templates.update", "id": APP }),
+            json!({ "type": "email_templates.update", "id": APP, "structure": [] }),
+            json!({ "type": "email_templates.update", "id": APP, "structure": null }),
+            json!({ "type": "email_templates.update", "id": APP, "structure": "text" }),
+            json!({
+                "type": "email_templates.update", "id": APP,
+                "structure": { "k": "a".repeat(MAX_TEMPLATE_BODY) }
+            }),
+            json!({
+                "type": "email_templates.update", "id": APP, "name": " ", "structure": {}
+            }),
+            json!({
+                "type": "email_templates.update", "id": "nope", "structure": {}
+            }),
+            json!({
+                "type": "email_templates.update", "id": APP, "structure": {}, "mjml": "<m/>"
+            }),
             json!({ "type": "email_templates.delete" }),
             json!({ "type": "email_templates.delete", "id": APP, "force": true }),
         ];
