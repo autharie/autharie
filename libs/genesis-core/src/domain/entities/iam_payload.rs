@@ -23,6 +23,7 @@ const MAX_DOMAIN_LABEL: usize = 63;
 const MAX_PERMISSIONS: usize = 100;
 const MAX_PERMISSION: usize = 64;
 const MAX_TEMPLATE_BODY: usize = 256 * 1024;
+const MAX_PAGE_TREE: usize = 128 * 1024;
 const KEY_TYPE: &str = "RSA";
 const KEY_ALGORITHM: &str = "RSA-OAEP-256";
 
@@ -121,6 +122,58 @@ enum Operation {
     RenameEmailTemplate(RenameEmailTemplate),
     #[serde(rename = "email_templates.delete")]
     DeleteEmailTemplate(TemplateRef),
+    #[serde(rename = "portal_pages.list")]
+    ListPortalPages(NoParameters),
+    #[serde(rename = "portal_pages.get")]
+    GetPortalPage(PortalPageRef),
+    #[serde(rename = "portal_pages.put")]
+    PutPortalPage(PutPortalPage),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParameters {}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PortalPageType {
+    Login,
+    Register,
+    Totp,
+    ForgotPassword,
+    ResetPassword,
+    MagicLinkRequest,
+    MagicLinkVerify,
+    VerifyEmail,
+    EmailVerified,
+    TotpSetup,
+    DeviceVerify,
+    DeviceVerified,
+    Consent,
+    AccountChooser,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortalPageRef {
+    page_type: PortalPageType,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutPortalPage {
+    page_type: PortalPageType,
+    tree: Value,
+}
+
+impl PutPortalPage {
+    fn validate(&self) -> Result<(), GenesisError> {
+        let size = serde_json::to_vec(&self.tree).map_err(invalid)?.len();
+        if !self.tree.is_array() || size > MAX_PAGE_TREE {
+            return Err(invalid("the page tree is not valid"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -586,6 +639,7 @@ impl Operation {
             Self::RenameEmailTemplate(RenameEmailTemplate { name, .. }) => {
                 check_template_name(name)
             }
+            Self::PutPortalPage(put) => put.validate(),
             _ => Ok(()),
         }
     }
@@ -1741,6 +1795,63 @@ mod tests {
             json!({ "type": "email_templates.rename", "id": "nope", "name": "N" }),
             json!({ "type": "email_templates.delete" }),
             json!({ "type": "email_templates.delete", "id": APP, "force": true }),
+        ];
+        for body in bad {
+            assert!(
+                matches!(
+                    parse(&payload(body.clone())),
+                    Err(GenesisError::InvalidPayload { .. })
+                ),
+                "{}",
+                body.to_string().chars().take(160).collect::<String>()
+            );
+        }
+    }
+
+    fn portal_page_bodies() -> Vec<Value> {
+        vec![
+            json!({ "type": "portal_pages.list" }),
+            json!({ "type": "portal_pages.get", "page_type": "forgot_password" }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": [] }),
+            json!({
+                "type": "portal_pages.put", "page_type": "account_chooser",
+                "tree": [{ "type": "box", "children": [{ "type": "text" }] }]
+            }),
+        ]
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_2_each_body_round_trips_unchanged() {
+        for body in portal_page_bodies() {
+            let parsed = parse(&payload(body.clone())).expect("valid");
+            let stored: Value = serde_json::from_str(&parsed.entry.operation).unwrap();
+            assert_eq!(stored, body);
+        }
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_2_an_invalid_body_is_refused() {
+        let exact = json!(["a".repeat(MAX_PAGE_TREE - 4)]);
+        assert!(
+            parse(&payload(
+                json!({ "type": "portal_pages.put", "page_type": "login", "tree": exact })
+            ))
+            .is_ok()
+        );
+        let bad = vec![
+            json!({ "type": "portal_pages.list", "page_type": "login" }),
+            json!({ "type": "portal_pages.get" }),
+            json!({ "type": "portal_pages.get", "page_type": "nope" }),
+            json!({ "type": "portal_pages.get", "page_type": "forgotPassword" }),
+            json!({ "type": "portal_pages.get", "page_type": "login", "tree": [] }),
+            json!({ "type": "portal_pages.put", "page_type": "login" }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": {} }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": null }),
+            json!({ "type": "portal_pages.put", "page_type": "nope", "tree": [] }),
+            json!({
+                "type": "portal_pages.put", "page_type": "login",
+                "tree": ["a".repeat(MAX_PAGE_TREE - 3)]
+            }),
         ];
         for body in bad {
             assert!(

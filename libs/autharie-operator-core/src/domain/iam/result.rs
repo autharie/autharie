@@ -427,6 +427,38 @@ pub struct TemplateRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageEntry {
+    pub page_type: String,
+    pub customised: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageList {
+    pub items: Vec<PageEntry>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct PageDetail {
+    pub page_type: String,
+    pub tree: Value,
+}
+
+impl fmt::Debug for PageDetail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PageDetail")
+            .field("page_type", &self.page_type)
+            .field("tree", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageRef {
+    pub page_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum IamResult {
     Applications(ApplicationPage),
@@ -454,6 +486,9 @@ pub enum IamResult {
     Variables(Variables),
     Exported(Exported),
     TemplateRef(TemplateRef),
+    Pages(PageList),
+    Page(Box<PageDetail>),
+    PageRef(PageRef),
 }
 
 impl IamResult {
@@ -1087,5 +1122,42 @@ mod tests {
             let shown = format!("{result:?} {:#?}", result.clone());
             assert!(!shown.contains("secret"), "{shown}");
         }
+    }
+
+    #[test]
+    fn spec_iam_portal_pages_4_the_page_results_carry_exactly_the_contract_shapes() {
+        assert_eq!(
+            sealed(&IamResult::Pages(PageList {
+                items: vec![
+                    PageEntry {
+                        page_type: "login".to_string(),
+                        customised: true
+                    },
+                    PageEntry {
+                        page_type: "register".to_string(),
+                        customised: false
+                    }
+                ]
+            })),
+            json!({ "items": [
+                { "page_type": "login", "customised": true },
+                { "page_type": "register", "customised": false }
+            ] })
+        );
+        let detail = IamResult::Page(Box::new(PageDetail {
+            page_type: "login".to_string(),
+            tree: json!([{ "k": "secretvalue" }]),
+        }));
+        assert_eq!(
+            sealed(&detail),
+            json!({ "page_type": "login", "tree": [{ "k": "secretvalue" }] })
+        );
+        assert!(!format!("{detail:?} {detail:#?}").contains("secret"));
+        assert_eq!(
+            sealed(&IamResult::PageRef(PageRef {
+                page_type: "login".to_string()
+            })),
+            json!({ "page_type": "login" })
+        );
     }
 }

@@ -366,6 +366,9 @@ mod tests {
             }),
             json!({ "type": "email_templates.rename", "id": REQUEST, "name": "New" }),
             json!({ "type": "email_templates.delete", "id": REQUEST }),
+            json!({ "type": "portal_pages.list" }),
+            json!({ "type": "portal_pages.get", "page_type": "login" }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": [] }),
         ] {
             let port = Arc::new(FakeInstance::default());
             let mut good = payload("2026-10-24T12:05:00Z");
@@ -391,6 +394,8 @@ mod tests {
             }),
             json!({ "type": "email_templates.export", "id": REQUEST, "format": "pdf" }),
             json!({ "type": "email_templates.delete", "id": "nope" }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": {} }),
+            json!({ "type": "portal_pages.get", "page_type": "nope" }),
         ] {
             let port = Arc::new(FakeInstance::default());
             let mut bad = payload("2026-10-24T12:05:00Z");
