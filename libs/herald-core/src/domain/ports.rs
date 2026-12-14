@@ -115,7 +115,7 @@ pub trait ControlPlaneRepository: Send + Sync {
         outcome: &AgentsOutcome,
     ) -> impl Future<Output = Result<(), HeraldError>> + Send;
 
-    /// SMTP, login themes and IAM requests: Herald reads the kind and
+    /// SMTP and IAM requests: Herald reads the kind and
     /// forwards the body to the same endpoint, never interpreting it.
     fn report_relayed_outcome(
         &self,

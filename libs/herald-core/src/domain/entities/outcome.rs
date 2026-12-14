@@ -118,7 +118,7 @@ impl AgentsOutcome {
 
 /// Features whose outcome Herald only carries: it reads the kind and the
 /// deployment, and hands the body to the control plane whole.
-pub const RELAYED_KINDS: [&str; 3] = ["smtp", "portal_theme", "iam"];
+pub const RELAYED_KINDS: [&str; 2] = ["smtp", "iam"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct RelayedOutcome {
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn an_smtp_portal_theme_or_iam_outcome_is_kept_whole() {
+    fn an_smtp_or_iam_outcome_is_kept_whole() {
         for kind in RELAYED_KINDS {
             let payload = json!({
                 "deployment_id": DEPLOYMENT,

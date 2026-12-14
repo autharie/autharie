@@ -7,7 +7,6 @@ pub mod dump_restore;
 pub mod iam_request;
 pub mod iam_settings;
 pub mod network_access;
-pub mod portal_theme;
 pub mod smtp;
 pub mod upgrade;
 pub mod webhooks;

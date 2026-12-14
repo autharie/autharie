@@ -6,8 +6,6 @@ pub mod iam;
 pub mod iam_status;
 pub mod identity_instance;
 pub mod identity_instance_upgrade;
-pub mod portal_theme;
-pub mod portal_theme_status;
 pub mod smtp;
 pub mod smtp_status;
 pub mod status_watcher;

@@ -87,13 +87,6 @@ use crate::{
             __path_get_subscription_handler, __path_put_subscription_handler,
             get_subscription_handler, put_subscription_handler,
         },
-        themes::{
-            __path_activate_theme_handler, __path_create_theme_handler,
-            __path_deactivate_themes_handler, __path_delete_theme_handler,
-            __path_list_themes_handler, __path_update_theme_handler, activate_theme_handler,
-            create_theme_handler, deactivate_themes_handler, delete_theme_handler,
-            list_themes_handler, update_theme_handler,
-        },
         update_deployment::{__path_update_deployment_handler, update_deployment_handler},
         upgrade_deployment::{__path_upgrade_deployment_handler, upgrade_deployment_handler},
         upgrade_in_flight::{__path_upgrade_in_flight_handler, upgrade_in_flight_handler},
@@ -138,7 +131,6 @@ pub mod read_logs;
 pub mod resize_cluster;
 pub mod smtp;
 pub mod subscription;
-pub mod themes;
 pub mod update_deployment;
 pub mod upgrade_deployment;
 pub mod upgrade_in_flight;
@@ -218,15 +210,9 @@ pub mod webhooks;
         delete_domain_handler,
         create_iam_request_handler,
         get_iam_request_handler,
-        list_themes_handler,
         list_auth_pages_handler,
         put_auth_page_handler,
         delete_auth_page_handler,
-        create_theme_handler,
-        update_theme_handler,
-        delete_theme_handler,
-        activate_theme_handler,
-        deactivate_themes_handler,
     ),
     tags(
         (name = "deployments", description = "Deployment management endpoints scoped to organisations.")
@@ -234,7 +220,7 @@ pub mod webhooks;
 )]
 pub struct DeploymentApiDoc;
 
-pub fn deployment_routes(app_state: AppState) -> Router<AppState> {
+fn deployment_handlers() -> Router<AppState> {
     Router::new()
         .typed_get(list_deployments_handler)
         .typed_post(create_deployment_handler)
@@ -307,29 +293,79 @@ pub fn deployment_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(list_auth_pages_handler)
         .typed_put(put_auth_page_handler)
         .typed_delete(delete_auth_page_handler)
-        .typed_get(list_themes_handler)
-        .typed_post(create_theme_handler)
-        .typed_put(update_theme_handler)
-        .typed_delete(delete_theme_handler)
-        .typed_post(activate_theme_handler)
-        .typed_post(deactivate_themes_handler)
         .typed_get(get_deployment_handler)
         .typed_patch(update_deployment_handler)
         .typed_delete(delete_deployment_handler)
-        .layer(from_fn_with_state(
-            app_state.clone(),
-            service_auth_middleware,
-        ))
+}
+
+pub fn deployment_routes(app_state: AppState) -> Router<AppState> {
+    deployment_handlers().layer(from_fn_with_state(
+        app_state.clone(),
+        service_auth_middleware,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::deployment_routes;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    use super::{deployment_handlers, deployment_routes};
     use crate::test_helpers::app_state;
 
     #[tokio::test]
     async fn deployment_routes_builds() {
         let state = app_state();
         let _router = deployment_routes(state);
+    }
+
+    #[tokio::test]
+    async fn spec_themes_20_the_control_plane_no_longer_routes_themes() {
+        let router = deployment_handlers().with_state(app_state());
+        let branding = format!(
+            "/organisations/{0}/deployments/{0}/branding/master",
+            Uuid::nil()
+        );
+        let themes = format!("{branding}/themes");
+        let theme = format!("{themes}/{}", Uuid::nil());
+
+        for (method, path) in [
+            ("GET", themes.clone()),
+            ("POST", themes.clone()),
+            ("PUT", theme.clone()),
+            ("DELETE", theme.clone()),
+            ("POST", format!("{theme}/activate")),
+            ("POST", format!("{themes}/deactivate")),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(&path)
+                .body(Body::empty())
+                .unwrap();
+
+            let response = router.clone().oneshot(request).await.unwrap();
+
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_neighbouring_branding_path_is_still_routed() {
+        let router = deployment_handlers().with_state(app_state());
+        let request = Request::builder()
+            .uri(format!(
+                "/organisations/{0}/deployments/{0}/branding/master/pages",
+                Uuid::nil()
+            ))
+            .body(Body::empty())
+            .unwrap();
+
+        let response = router.oneshot(request).await.unwrap();
+
+        assert_ne!(response.status(), StatusCode::NOT_FOUND);
     }
 }

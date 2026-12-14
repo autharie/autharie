@@ -705,17 +705,6 @@ impl From<CoreError> for ApiError {
             CoreError::Theme(ThemeError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
-            CoreError::Theme(ThemeError::NotFound { .. }) => ApiError::NotFound {
-                reason: value.to_string(),
-            },
-            CoreError::Theme(
-                ThemeError::ThemeLimit
-                | ThemeError::NameTaken { .. }
-                | ThemeError::ActiveTheme
-                | ThemeError::UnsupportedKind,
-            ) => ApiError::Conflict {
-                reason: value.to_string(),
-            },
             CoreError::Revenue(RevenueError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
@@ -1084,34 +1073,12 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_refusals_get_the_status_that_means_something() {
-        let status_of = |error: ThemeError| {
-            ApiError::from(CoreError::Theme(error))
-                .into_response()
-                .status()
-        };
+    fn a_refused_theme_is_a_bad_request() {
+        let status = ApiError::from(CoreError::Theme(ThemeError::invalid("colors.links: bad")))
+            .into_response()
+            .status();
 
-        assert_eq!(
-            status_of(ThemeError::invalid("colors.links: bad")),
-            StatusCode::BAD_REQUEST
-        );
-        assert_eq!(
-            status_of(ThemeError::NotFound {
-                id: "x".to_string(),
-                realm: "master".to_string()
-            }),
-            StatusCode::NOT_FOUND
-        );
-        for conflict in [
-            ThemeError::ThemeLimit,
-            ThemeError::NameTaken {
-                name: "Autumn".to_string(),
-            },
-            ThemeError::ActiveTheme,
-            ThemeError::UnsupportedKind,
-        ] {
-            assert_eq!(status_of(conflict), StatusCode::CONFLICT);
-        }
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[test]

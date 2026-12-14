@@ -9,7 +9,6 @@ use genesis_core::application::handlers::dump_restore::DumpRestoreEventHandler;
 use genesis_core::application::handlers::iam_request::IamRequestEventHandler;
 use genesis_core::application::handlers::iam_settings::IamSettingsEventHandler;
 use genesis_core::application::handlers::network_access::NetworkAccessEventHandler;
-use genesis_core::application::handlers::portal_theme::PortalThemeEventHandler;
 use genesis_core::application::handlers::smtp::SmtpEventHandler;
 use genesis_core::application::handlers::upgrade::UpgradeEventHandler;
 use genesis_core::application::handlers::webhooks::{
@@ -26,7 +25,6 @@ use genesis_core::infrastructure::kubernetes::identity_instance::{
     KubeIdentityInstancePort, OperatorAccess, TenantIsolation,
 };
 use genesis_core::infrastructure::kubernetes::identity_instance_upgrade::KubeIdentityInstanceUpgradePort;
-use genesis_core::infrastructure::kubernetes::portal_theme::KubePortalThemePort;
 use genesis_core::infrastructure::kubernetes::smtp::KubeSmtpPort;
 use genesis_core::infrastructure::kubernetes::status_watcher::IdentityInstanceStatusWatcher;
 use genesis_core::infrastructure::kubernetes::webhooks::KubeWebhookPort;
@@ -122,7 +120,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let webhook_port = Arc::new(KubeWebhookPort::new(kube.clone()));
     let agents_port = Arc::new(KubeAgentsPort::new(kube.clone()));
     let smtp_port = Arc::new(KubeSmtpPort::new(kube.clone()));
-    let portal_theme_port = Arc::new(KubePortalThemePort::new(kube.clone()));
     let iam_port = Arc::new(KubeIamPort::new(kube.clone()));
     let database: Arc<dyn DatabaseProbe> = Arc::new(SqlxDatabaseProbe);
 
@@ -150,7 +147,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(WebhookRequestEventHandler::retry_delivery(webhook_port)),
         Arc::new(AgentsEventHandler::new(agents_port)),
         Arc::new(SmtpEventHandler::new(smtp_port)),
-        Arc::new(PortalThemeEventHandler::new(portal_theme_port)),
         Arc::new(IamRequestEventHandler::new(Arc::clone(&iam_port))),
         Arc::new(BackupEventHandler::new(identity_instances.clone())),
         Arc::new(DrillEventHandler::new(

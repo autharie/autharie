@@ -405,11 +405,6 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_theme_action_is_bound() {
-        assert!(is_bound("deployment.portal_theme"));
-    }
-
-    #[test]
     fn the_iam_request_action_is_bound() {
         assert!(is_bound("deployment.iam.request"));
     }

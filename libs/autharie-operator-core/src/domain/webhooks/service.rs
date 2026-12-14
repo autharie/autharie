@@ -1019,7 +1019,6 @@ mod tests {
                 webhooks_revision: 1,
                 webhook_requests: requests,
                 smtp: Vec::new(),
-                portal_themes: Vec::new(),
                 iam_requests: Vec::new(),
                 dump_restore: None,
             },
