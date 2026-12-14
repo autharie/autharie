@@ -5,6 +5,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{IamError, IamRealm};
+use crate::themes::ThemeTokens;
 
 pub const MAX_PAGE_SIZE: u32 = 50;
 pub const DEFAULT_PAGE_SIZE: u32 = 25;
@@ -31,6 +32,7 @@ pub const MAX_PERMISSION_CHARS: usize = 64;
 pub const MAX_TEMPLATE_NAME_CHARS: usize = 100;
 pub const MAX_TEMPLATE_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_PAGE_TREE_BYTES: usize = 128 * 1024;
+pub const MAX_PORTAL_THEME_NAME_CHARS: usize = 80;
 pub const ADMIN_ACCESS_REALM: &str = "master";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,13 +78,18 @@ pub enum IamOperationKind {
     EmailTemplatesRename,
     EmailTemplatesUpdate,
     EmailTemplatesDelete,
-    PortalPagesList,
     PortalPagesGet,
     PortalPagesPut,
+    PortalThemesList,
+    PortalThemesCreate,
+    PortalThemesUpdate,
+    PortalThemesDelete,
+    PortalThemesActivate,
+    PortalThemesDeactivate,
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 43] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -118,9 +125,14 @@ impl IamOperationKind {
         Self::EmailTemplatesRename,
         Self::EmailTemplatesUpdate,
         Self::EmailTemplatesDelete,
-        Self::PortalPagesList,
         Self::PortalPagesGet,
         Self::PortalPagesPut,
+        Self::PortalThemesList,
+        Self::PortalThemesCreate,
+        Self::PortalThemesUpdate,
+        Self::PortalThemesDelete,
+        Self::PortalThemesActivate,
+        Self::PortalThemesDeactivate,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -160,9 +172,14 @@ impl IamOperationKind {
             Self::EmailTemplatesRename => "email_templates.rename",
             Self::EmailTemplatesUpdate => "email_templates.update",
             Self::EmailTemplatesDelete => "email_templates.delete",
-            Self::PortalPagesList => "portal_pages.list",
             Self::PortalPagesGet => "portal_pages.get",
             Self::PortalPagesPut => "portal_pages.put",
+            Self::PortalThemesList => "portal_themes.list",
+            Self::PortalThemesCreate => "portal_themes.create",
+            Self::PortalThemesUpdate => "portal_themes.update",
+            Self::PortalThemesDelete => "portal_themes.delete",
+            Self::PortalThemesActivate => "portal_themes.activate",
+            Self::PortalThemesDeactivate => "portal_themes.deactivate",
         }
     }
 
@@ -203,9 +220,14 @@ impl IamOperationKind {
             "email_templates.rename" => Some(Self::EmailTemplatesRename),
             "email_templates.update" => Some(Self::EmailTemplatesUpdate),
             "email_templates.delete" => Some(Self::EmailTemplatesDelete),
-            "portal_pages.list" => Some(Self::PortalPagesList),
             "portal_pages.get" => Some(Self::PortalPagesGet),
             "portal_pages.put" => Some(Self::PortalPagesPut),
+            "portal_themes.list" => Some(Self::PortalThemesList),
+            "portal_themes.create" => Some(Self::PortalThemesCreate),
+            "portal_themes.update" => Some(Self::PortalThemesUpdate),
+            "portal_themes.delete" => Some(Self::PortalThemesDelete),
+            "portal_themes.activate" => Some(Self::PortalThemesActivate),
+            "portal_themes.deactivate" => Some(Self::PortalThemesDeactivate),
             _ => None,
         }
     }
@@ -224,8 +246,8 @@ impl IamOperationKind {
             | Self::EmailTemplatesGet
             | Self::EmailTemplatesVariables
             | Self::EmailTemplatesExport
-            | Self::PortalPagesList
-            | Self::PortalPagesGet => IamAccess::Read,
+            | Self::PortalPagesGet
+            | Self::PortalThemesList => IamAccess::Read,
             Self::AdminAccessIssue
             | Self::AdminUserIssue
             | Self::RealmsCreate
@@ -249,7 +271,12 @@ impl IamOperationKind {
             | Self::EmailTemplatesRename
             | Self::EmailTemplatesUpdate
             | Self::EmailTemplatesDelete
-            | Self::PortalPagesPut => IamAccess::Write,
+            | Self::PortalPagesPut
+            | Self::PortalThemesCreate
+            | Self::PortalThemesUpdate
+            | Self::PortalThemesDelete
+            | Self::PortalThemesActivate
+            | Self::PortalThemesDeactivate => IamAccess::Write,
         }
     }
 }
@@ -1113,6 +1140,54 @@ impl PageTree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalThemeName(String);
+
+impl PortalThemeName {
+    pub fn parse(value: &str) -> Result<Self, IamError> {
+        let value = value.trim();
+
+        if value.is_empty() {
+            return Err(IamError::invalid("a theme name is required"));
+        }
+        if value.chars().count() > MAX_PORTAL_THEME_NAME_CHARS {
+            return Err(IamError::invalid(format!(
+                "a theme name is at most {MAX_PORTAL_THEME_NAME_CHARS} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(IamError::invalid(
+                "a theme name may not hold control characters",
+            ));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalThemeTokens(Value);
+
+impl PortalThemeTokens {
+    pub fn parse(value: &Value) -> Result<Self, IamError> {
+        ThemeTokens::parse(value).map_err(|error| IamError::invalid(error.to_string()))?;
+
+        Ok(Self(value.clone()))
+    }
+
+    pub fn has_dark_colors(&self) -> bool {
+        self.0.get("darkColors").is_some()
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateName(String);
 
 impl TemplateName {
@@ -1411,14 +1486,35 @@ pub enum IamOperation {
     EmailTemplatesDelete {
         id: Uuid,
     },
-    PortalPagesList,
     PortalPagesGet {
+        theme_id: Uuid,
         page_type: PortalPageType,
     },
     PortalPagesPut {
+        theme_id: Uuid,
         page_type: PortalPageType,
         tree: PageTree,
     },
+    PortalThemesList,
+    PortalThemesCreate {
+        name: PortalThemeName,
+        tokens: Option<PortalThemeTokens>,
+        copy_of: Option<Uuid>,
+    },
+    PortalThemesUpdate {
+        theme_id: Uuid,
+        name: Option<PortalThemeName>,
+        tokens: Option<PortalThemeTokens>,
+        remove_dark_palette: Option<bool>,
+    },
+    PortalThemesDelete {
+        theme_id: Uuid,
+    },
+    PortalThemesActivate {
+        theme_id: Uuid,
+        fill: Vec<(PortalPageType, PageTree)>,
+    },
+    PortalThemesDeactivate,
 }
 
 impl IamOperation {
@@ -1729,16 +1825,86 @@ impl IamOperation {
         })
     }
 
-    pub fn portal_pages_get(page_type: &str) -> Result<Self, IamError> {
+    pub fn portal_pages_get(theme_id: Uuid, page_type: &str) -> Result<Self, IamError> {
         Ok(Self::PortalPagesGet {
+            theme_id,
             page_type: PortalPageType::parse(page_type)?,
         })
     }
 
-    pub fn portal_pages_put(page_type: &str, tree: &Value) -> Result<Self, IamError> {
+    pub fn portal_pages_put(
+        theme_id: Uuid,
+        page_type: &str,
+        tree: &Value,
+    ) -> Result<Self, IamError> {
         Ok(Self::PortalPagesPut {
+            theme_id,
             page_type: PortalPageType::parse(page_type)?,
             tree: PageTree::parse(tree)?,
+        })
+    }
+
+    pub fn portal_themes_create(
+        name: &str,
+        tokens: Option<&Value>,
+        copy_of: Option<Uuid>,
+    ) -> Result<Self, IamError> {
+        Ok(Self::PortalThemesCreate {
+            name: PortalThemeName::parse(name)?,
+            tokens: tokens.map(PortalThemeTokens::parse).transpose()?,
+            copy_of,
+        })
+    }
+
+    pub fn portal_themes_update(
+        theme_id: Uuid,
+        name: Option<&str>,
+        tokens: Option<&Value>,
+        remove_dark_palette: Option<bool>,
+    ) -> Result<Self, IamError> {
+        let name = name.map(PortalThemeName::parse).transpose()?;
+        let tokens = tokens.map(PortalThemeTokens::parse).transpose()?;
+
+        if name.is_none() && tokens.is_none() && remove_dark_palette.is_none() {
+            return Err(IamError::invalid(
+                "an update changes at least one of the name, the tokens or the dark palette",
+            ));
+        }
+        if remove_dark_palette == Some(true)
+            && tokens
+                .as_ref()
+                .is_some_and(PortalThemeTokens::has_dark_colors)
+        {
+            return Err(IamError::invalid(
+                "the dark palette cannot be removed and set in the same update",
+            ));
+        }
+
+        Ok(Self::PortalThemesUpdate {
+            theme_id,
+            name,
+            tokens,
+            remove_dark_palette,
+        })
+    }
+
+    pub fn portal_themes_activate(
+        theme_id: Uuid,
+        fill: &[(&str, &Value)],
+    ) -> Result<Self, IamError> {
+        let mut pages = Vec::with_capacity(fill.len());
+
+        for (page_type, tree) in fill {
+            let page_type = PortalPageType::parse(page_type)?;
+            if pages.iter().any(|(known, _)| *known == page_type) {
+                return Err(IamError::invalid("a page type is filled once"));
+            }
+            pages.push((page_type, PageTree::parse(tree)?));
+        }
+
+        Ok(Self::PortalThemesActivate {
+            theme_id,
+            fill: pages,
         })
     }
 
@@ -1786,9 +1952,14 @@ impl IamOperation {
             Self::EmailTemplatesRename { .. } => IamOperationKind::EmailTemplatesRename,
             Self::EmailTemplatesUpdate { .. } => IamOperationKind::EmailTemplatesUpdate,
             Self::EmailTemplatesDelete { .. } => IamOperationKind::EmailTemplatesDelete,
-            Self::PortalPagesList => IamOperationKind::PortalPagesList,
             Self::PortalPagesGet { .. } => IamOperationKind::PortalPagesGet,
             Self::PortalPagesPut { .. } => IamOperationKind::PortalPagesPut,
+            Self::PortalThemesList => IamOperationKind::PortalThemesList,
+            Self::PortalThemesCreate { .. } => IamOperationKind::PortalThemesCreate,
+            Self::PortalThemesUpdate { .. } => IamOperationKind::PortalThemesUpdate,
+            Self::PortalThemesDelete { .. } => IamOperationKind::PortalThemesDelete,
+            Self::PortalThemesActivate { .. } => IamOperationKind::PortalThemesActivate,
+            Self::PortalThemesDeactivate => IamOperationKind::PortalThemesDeactivate,
         }
     }
 
@@ -1938,9 +2109,14 @@ mod tests {
                 | IamOperationKind::EmailTemplatesRename
                 | IamOperationKind::EmailTemplatesUpdate
                 | IamOperationKind::EmailTemplatesDelete
-                | IamOperationKind::PortalPagesList
                 | IamOperationKind::PortalPagesGet
-                | IamOperationKind::PortalPagesPut => kind,
+                | IamOperationKind::PortalPagesPut
+                | IamOperationKind::PortalThemesList
+                | IamOperationKind::PortalThemesCreate
+                | IamOperationKind::PortalThemesUpdate
+                | IamOperationKind::PortalThemesDelete
+                | IamOperationKind::PortalThemesActivate
+                | IamOperationKind::PortalThemesDeactivate => kind,
             };
             assert_eq!(
                 IamOperationKind::ALL
@@ -2847,26 +3023,105 @@ mod tests {
     }
 
     #[test]
-    fn spec_iam_portal_pages_3_two_operations_read_and_one_writes() {
+    fn spec_iam_portal_pages_3_reads_read_and_writes_write() {
+        let theme_id = Uuid::new_v4();
         let tree = serde_json::json!([]);
         let operations = [
-            IamOperation::PortalPagesList,
-            IamOperation::portal_pages_get("login").unwrap(),
-            IamOperation::portal_pages_put("login", &tree).unwrap(),
+            IamOperation::portal_pages_get(theme_id, "login").unwrap(),
+            IamOperation::portal_pages_put(theme_id, "login", &tree).unwrap(),
+            IamOperation::PortalThemesList,
+            IamOperation::portal_themes_create("Noel", None, None).unwrap(),
+            IamOperation::portal_themes_update(theme_id, Some("Noel"), None, None).unwrap(),
+            IamOperation::PortalThemesDelete { theme_id },
+            IamOperation::portal_themes_activate(theme_id, &[]).unwrap(),
+            IamOperation::PortalThemesDeactivate,
         ];
         let expected = [
-            ("portal_pages.list", IamAccess::Read),
             ("portal_pages.get", IamAccess::Read),
             ("portal_pages.put", IamAccess::Write),
+            ("portal_themes.list", IamAccess::Read),
+            ("portal_themes.create", IamAccess::Write),
+            ("portal_themes.update", IamAccess::Write),
+            ("portal_themes.delete", IamAccess::Write),
+            ("portal_themes.activate", IamAccess::Write),
+            ("portal_themes.deactivate", IamAccess::Write),
         ];
 
         for (operation, (name, access)) in operations.iter().zip(expected) {
             assert_eq!(operation.kind().as_str(), name);
             assert_eq!(operation.access(), access);
+            assert_eq!(operation.kind().access(), access);
             assert_eq!(IamOperationKind::parse(name), Some(operation.kind()));
             assert!(IamOperationKind::ALL.contains(&operation.kind()));
             assert!(operation.check_realm("customers").is_ok());
         }
+    }
+
+    #[test]
+    fn spec_themes_4_a_portal_pages_list_operation_no_longer_exists() {
+        assert_eq!(IamOperationKind::parse("portal_pages.list"), None);
+    }
+
+    #[test]
+    fn spec_themes_4_a_theme_name_is_trimmed_and_holds_one_to_eighty_characters() {
+        assert_eq!(PortalThemeName::parse("  Noel ").unwrap().as_str(), "Noel");
+        assert!(PortalThemeName::parse(&"a".repeat(80)).is_ok());
+        assert!(PortalThemeName::parse(&"é".repeat(80)).is_ok());
+        assert!(PortalThemeName::parse("").is_err());
+        assert!(PortalThemeName::parse("   ").is_err());
+        assert!(PortalThemeName::parse(&"a".repeat(81)).is_err());
+        assert!(PortalThemeName::parse("a\nb").is_err());
+        assert!(IamOperation::portal_themes_create("", None, None).is_err());
+        assert!(IamOperation::portal_themes_create(&"a".repeat(81), None, None).is_err());
+    }
+
+    #[test]
+    fn spec_themes_6_tokens_go_through_the_theme_tokens_parser() {
+        let good = serde_json::json!({ "colors": { "primaryButton": "#222222" } });
+        let bad_colour = serde_json::json!({ "colors": { "primaryButton": "red" } });
+        let bad_key = serde_json::json!({ "colours": {} });
+
+        assert!(IamOperation::portal_themes_create("N", Some(&good), None).is_ok());
+        assert!(IamOperation::portal_themes_create("N", Some(&bad_colour), None).is_err());
+        assert!(IamOperation::portal_themes_create("N", Some(&bad_key), None).is_err());
+        assert!(IamOperation::portal_themes_update(Uuid::nil(), None, Some(&good), None).is_ok());
+        assert!(
+            IamOperation::portal_themes_update(Uuid::nil(), None, Some(&bad_colour), None).is_err()
+        );
+    }
+
+    #[test]
+    fn spec_themes_7_an_update_changes_something_and_never_removes_and_sets_the_dark_palette() {
+        let id = Uuid::nil();
+        let dark = serde_json::json!({ "darkColors": { "pageBackground": "#000000" } });
+        let light = serde_json::json!({ "colors": { "pageBackground": "#ffffff" } });
+
+        assert!(IamOperation::portal_themes_update(id, None, None, None).is_err());
+        assert!(IamOperation::portal_themes_update(id, None, None, Some(true)).is_ok());
+        assert!(IamOperation::portal_themes_update(id, None, Some(&dark), Some(true)).is_err());
+        assert!(IamOperation::portal_themes_update(id, None, Some(&light), Some(true)).is_ok());
+        assert!(IamOperation::portal_themes_update(id, None, Some(&dark), Some(false)).is_ok());
+        assert!(IamOperation::portal_themes_update(id, Some(" "), None, None).is_err());
+    }
+
+    #[test]
+    fn spec_themes_8_each_fill_tree_obeys_the_rules_of_a_put_tree() {
+        let id = Uuid::nil();
+        let tree = serde_json::json!([{ "type": "box" }]);
+        let over = serde_json::json!(["a".repeat(MAX_PAGE_TREE_BYTES - 3)]);
+        let object = serde_json::json!({});
+
+        assert!(
+            IamOperation::portal_themes_activate(id, &[("login", &tree), ("consent", &tree)])
+                .is_ok()
+        );
+        assert!(IamOperation::portal_themes_activate(id, &[("nope", &tree)]).is_err());
+        assert!(IamOperation::portal_themes_activate(id, &[("login", &object)]).is_err());
+        assert!(IamOperation::portal_themes_activate(id, &[("login", &over)]).is_err());
+        assert!(
+            IamOperation::portal_themes_activate(id, &[("login", &tree), ("login", &tree)])
+                .is_err()
+        );
     }
 
     #[test]
@@ -2895,7 +3150,7 @@ mod tests {
         assert!(PortalPageType::parse("Login").is_err());
         assert!(PortalPageType::parse("forgotPassword").is_err());
         assert!(PortalPageType::parse("").is_err());
-        assert!(IamOperation::portal_pages_get("nope").is_err());
+        assert!(IamOperation::portal_pages_get(Uuid::nil(), "nope").is_err());
     }
 
     #[test]
@@ -2914,8 +3169,10 @@ mod tests {
         assert!(PageTree::parse(&fits).is_ok());
         let over = serde_json::json!(["a".repeat(MAX_PAGE_TREE_BYTES - 3)]);
         assert!(PageTree::parse(&over).is_err());
-        assert!(IamOperation::portal_pages_put("login", &over).is_err());
-        assert!(IamOperation::portal_pages_put("nope", &serde_json::json!([])).is_err());
+        assert!(IamOperation::portal_pages_put(Uuid::nil(), "login", &over).is_err());
+        assert!(
+            IamOperation::portal_pages_put(Uuid::nil(), "nope", &serde_json::json!([])).is_err()
+        );
     }
 
     #[test]

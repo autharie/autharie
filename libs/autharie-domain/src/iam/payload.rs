@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -6,9 +8,9 @@ use uuid::Uuid;
 use super::IamError;
 use super::operation::{
     ApplicationName, BackchannelLogoutUri, IamOperation, OrganisationAlias,
-    OrganisationDescription, OrganisationDomain, OrganisationName, Permission, RedirectEntry,
-    RedirectUri, RedirectUrl, RoleDescription, RoleName, Setting, TemplateBody, TemplateName,
-    TokenLifetime, WebOrigin,
+    OrganisationDescription, OrganisationDomain, OrganisationName, Permission, PortalThemeName,
+    PortalThemeTokens, RedirectEntry, RedirectUri, RedirectUrl, RoleDescription, RoleName, Setting,
+    TemplateBody, TemplateName, TokenLifetime, WebOrigin,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -213,15 +215,47 @@ enum OperationPayload<'a> {
     },
     #[serde(rename = "email_templates.delete")]
     EmailTemplatesDelete { id: Uuid },
-    #[serde(rename = "portal_pages.list")]
-    PortalPagesList,
     #[serde(rename = "portal_pages.get")]
-    PortalPagesGet { page_type: &'static str },
+    PortalPagesGet {
+        theme_id: Uuid,
+        page_type: &'static str,
+    },
     #[serde(rename = "portal_pages.put")]
     PortalPagesPut {
+        theme_id: Uuid,
         page_type: &'static str,
         tree: &'a Value,
     },
+    #[serde(rename = "portal_themes.list")]
+    PortalThemesList,
+    #[serde(rename = "portal_themes.create")]
+    PortalThemesCreate {
+        name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<&'a Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        copy_of: Option<Uuid>,
+    },
+    #[serde(rename = "portal_themes.update")]
+    PortalThemesUpdate {
+        theme_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<&'a Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        remove_dark_palette: Option<bool>,
+    },
+    #[serde(rename = "portal_themes.delete")]
+    PortalThemesDelete { theme_id: Uuid },
+    #[serde(rename = "portal_themes.activate")]
+    PortalThemesActivate {
+        theme_id: Uuid,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        fill: BTreeMap<&'static str, &'a Value>,
+    },
+    #[serde(rename = "portal_themes.deactivate")]
+    PortalThemesDeactivate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -509,14 +543,54 @@ impl<'a> OperationPayload<'a> {
                 structure: structure.as_value(),
             },
             IamOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id: *id },
-            IamOperation::PortalPagesList => Self::PortalPagesList,
-            IamOperation::PortalPagesGet { page_type } => Self::PortalPagesGet {
+            IamOperation::PortalPagesGet {
+                theme_id,
+                page_type,
+            } => Self::PortalPagesGet {
+                theme_id: *theme_id,
                 page_type: page_type.as_str(),
             },
-            IamOperation::PortalPagesPut { page_type, tree } => Self::PortalPagesPut {
+            IamOperation::PortalPagesPut {
+                theme_id,
+                page_type,
+                tree,
+            } => Self::PortalPagesPut {
+                theme_id: *theme_id,
                 page_type: page_type.as_str(),
                 tree: tree.as_value(),
             },
+            IamOperation::PortalThemesList => Self::PortalThemesList,
+            IamOperation::PortalThemesCreate {
+                name,
+                tokens,
+                copy_of,
+            } => Self::PortalThemesCreate {
+                name: name.as_str(),
+                tokens: tokens.as_ref().map(PortalThemeTokens::as_value),
+                copy_of: *copy_of,
+            },
+            IamOperation::PortalThemesUpdate {
+                theme_id,
+                name,
+                tokens,
+                remove_dark_palette,
+            } => Self::PortalThemesUpdate {
+                theme_id: *theme_id,
+                name: name.as_ref().map(PortalThemeName::as_str),
+                tokens: tokens.as_ref().map(PortalThemeTokens::as_value),
+                remove_dark_palette: *remove_dark_palette,
+            },
+            IamOperation::PortalThemesDelete { theme_id } => Self::PortalThemesDelete {
+                theme_id: *theme_id,
+            },
+            IamOperation::PortalThemesActivate { theme_id, fill } => Self::PortalThemesActivate {
+                theme_id: *theme_id,
+                fill: fill
+                    .iter()
+                    .map(|(page_type, tree)| (page_type.as_str(), tree.as_value()))
+                    .collect(),
+            },
+            IamOperation::PortalThemesDeactivate => Self::PortalThemesDeactivate,
         })
     }
 }
@@ -1120,19 +1194,84 @@ mod tests {
                 json!({ "type": "email_templates.delete", "id": id }),
             ),
             (
-                IamOperation::PortalPagesList,
-                json!({ "type": "portal_pages.list" }),
-            ),
-            (
-                IamOperation::portal_pages_get("forgot_password").unwrap(),
-                json!({ "type": "portal_pages.get", "page_type": "forgot_password" }),
-            ),
-            (
-                IamOperation::portal_pages_put("login", &json!([{ "type": "box" }])).unwrap(),
+                IamOperation::portal_pages_get(id, "forgot_password").unwrap(),
                 json!({
-                    "type": "portal_pages.put", "page_type": "login",
+                    "type": "portal_pages.get", "theme_id": id,
+                    "page_type": "forgot_password"
+                }),
+            ),
+            (
+                IamOperation::portal_pages_put(id, "login", &json!([{ "type": "box" }])).unwrap(),
+                json!({
+                    "type": "portal_pages.put", "theme_id": id, "page_type": "login",
                     "tree": [{ "type": "box" }]
                 }),
+            ),
+            (
+                IamOperation::PortalThemesList,
+                json!({ "type": "portal_themes.list" }),
+            ),
+            (
+                IamOperation::portal_themes_create(" Noel ", None, None).unwrap(),
+                json!({ "type": "portal_themes.create", "name": "Noel" }),
+            ),
+            (
+                IamOperation::portal_themes_create(
+                    "Paques",
+                    Some(&json!({ "colors": { "links": "#112233" } })),
+                    Some(id),
+                )
+                .unwrap(),
+                json!({
+                    "type": "portal_themes.create", "name": "Paques",
+                    "tokens": { "colors": { "links": "#112233" } }, "copy_of": id
+                }),
+            ),
+            (
+                IamOperation::portal_themes_update(id, None, None, Some(true)).unwrap(),
+                json!({
+                    "type": "portal_themes.update", "theme_id": id,
+                    "remove_dark_palette": true
+                }),
+            ),
+            (
+                IamOperation::portal_themes_update(
+                    id,
+                    Some("New"),
+                    Some(&json!({ "borders": { "buttonRadius": 4 } })),
+                    None,
+                )
+                .unwrap(),
+                json!({
+                    "type": "portal_themes.update", "theme_id": id, "name": "New",
+                    "tokens": { "borders": { "buttonRadius": 4 } }
+                }),
+            ),
+            (
+                IamOperation::PortalThemesDelete { theme_id: id },
+                json!({ "type": "portal_themes.delete", "theme_id": id }),
+            ),
+            (
+                IamOperation::portal_themes_activate(id, &[]).unwrap(),
+                json!({ "type": "portal_themes.activate", "theme_id": id }),
+            ),
+            (
+                IamOperation::portal_themes_activate(
+                    id,
+                    &[
+                        ("register", &json!([])),
+                        ("login", &json!([{ "type": "box" }])),
+                    ],
+                )
+                .unwrap(),
+                json!({
+                    "type": "portal_themes.activate", "theme_id": id,
+                    "fill": { "login": [{ "type": "box" }], "register": [] }
+                }),
+            ),
+            (
+                IamOperation::PortalThemesDeactivate,
+                json!({ "type": "portal_themes.deactivate" }),
             ),
         ];
 

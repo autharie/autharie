@@ -23,6 +23,7 @@ use super::ferriskey_clients::next_page;
 use super::ferriskey_email_template;
 use super::ferriskey_organisation;
 use super::ferriskey_portal_page;
+use super::ferriskey_portal_themes;
 use super::ferriskey_realm;
 use super::ferriskey_role;
 use super::ferriskey_user;
@@ -271,10 +272,16 @@ async fn run<C: Caller>(
         | IamOperation::EmailTemplatesDelete { .. } => {
             ferriskey_email_template::run(caller, realm, operation).await
         }
-        IamOperation::PortalPagesList
-        | IamOperation::PortalPagesGet { .. }
-        | IamOperation::PortalPagesPut { .. } => {
+        IamOperation::PortalPagesGet { .. } | IamOperation::PortalPagesPut { .. } => {
             ferriskey_portal_page::run(caller, realm, operation).await
+        }
+        IamOperation::PortalThemesList
+        | IamOperation::PortalThemesCreate { .. }
+        | IamOperation::PortalThemesUpdate { .. }
+        | IamOperation::PortalThemesDelete { .. }
+        | IamOperation::PortalThemesActivate { .. }
+        | IamOperation::PortalThemesDeactivate => {
+            ferriskey_portal_themes::run(caller, realm, operation).await
         }
         IamOperation::ApplicationsCreate { .. }
         | IamOperation::ApplicationsUpdate { .. }

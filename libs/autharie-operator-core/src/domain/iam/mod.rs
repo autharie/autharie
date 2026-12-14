@@ -3,6 +3,7 @@ pub mod ports;
 pub mod result;
 pub mod service;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
@@ -33,6 +34,9 @@ const MAX_PERMISSION_CHARS: usize = 64;
 const MAX_TEMPLATE_NAME_CHARS: usize = 100;
 const MAX_TEMPLATE_BODY_BYTES: usize = 256 * 1024;
 const MAX_PAGE_TREE_BYTES: usize = 128 * 1024;
+const MAX_THEME_NAME_CHARS: usize = 80;
+const MAX_THEME_TOKENS_BYTES: usize = 32 * 1024;
+const THEME_TOKEN_SECTIONS: [&str; 5] = ["colors", "darkColors", "fonts", "borders", "spacing"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IamError {
@@ -911,6 +915,13 @@ impl PortalPageType {
         }
     }
 
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        Self::ALL
+            .into_iter()
+            .find(|page| page.as_str() == raw)
+            .ok_or_else(|| IamError::rejected("the portal page type is not known"))
+    }
+
     pub fn theme_key(self) -> &'static str {
         match self {
             Self::Login => "login",
@@ -944,6 +955,12 @@ impl PageTree {
         Ok(Self(tree))
     }
 
+    pub fn stored(tree: &Value) -> Option<Self> {
+        tree.as_array()
+            .filter(|nodes| !nodes.is_empty())
+            .map(|_| Self(tree.clone()))
+    }
+
     pub fn as_value(&self) -> &Value {
         &self.0
     }
@@ -952,6 +969,57 @@ impl PageTree {
 impl fmt::Debug for PageTree {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("PageTree(<redacted>)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeName(String);
+
+impl ThemeName {
+    pub fn parse(raw: &str) -> Result<Self, IamError> {
+        let name = raw.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_THEME_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(IamError::rejected("the theme name is not valid"));
+        }
+
+        Ok(Self(name.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ThemeTokens(Value);
+
+impl ThemeTokens {
+    fn parse(tokens: Value) -> Result<Self, IamError> {
+        let invalid = || IamError::rejected("the theme tokens are not valid");
+        let size = serde_json::to_vec(&tokens).map_err(|_| invalid())?.len();
+        let sections_ok = tokens.as_object().is_some_and(|root| {
+            root.iter().all(|(key, section)| {
+                THEME_TOKEN_SECTIONS.contains(&key.as_str()) && section.is_object()
+            })
+        });
+        if !sections_ok || size > MAX_THEME_TOKENS_BYTES {
+            return Err(invalid());
+        }
+
+        Ok(Self(tokens))
+    }
+
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ThemeTokens {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ThemeTokens(<redacted>)")
     }
 }
 
@@ -1224,14 +1292,35 @@ pub enum IamOperation {
     EmailTemplatesDelete {
         id: Uuid,
     },
-    PortalPagesList,
     PortalPagesGet {
+        theme_id: Uuid,
         page_type: PortalPageType,
     },
     PortalPagesPut {
+        theme_id: Uuid,
         page_type: PortalPageType,
         tree: PageTree,
     },
+    PortalThemesList,
+    PortalThemesCreate {
+        name: ThemeName,
+        tokens: Option<ThemeTokens>,
+        copy_of: Option<Uuid>,
+    },
+    PortalThemesUpdate {
+        theme_id: Uuid,
+        name: Option<ThemeName>,
+        tokens: Option<ThemeTokens>,
+        remove_dark_palette: bool,
+    },
+    PortalThemesDelete {
+        theme_id: Uuid,
+    },
+    PortalThemesActivate {
+        theme_id: Uuid,
+        fill: Vec<(PortalPageType, PageTree)>,
+    },
+    PortalThemesDeactivate,
 }
 
 #[derive(Deserialize)]
@@ -1447,15 +1536,47 @@ enum RawOperation {
     },
     #[serde(rename = "email_templates.delete")]
     EmailTemplatesDelete { id: Uuid },
-    #[serde(rename = "portal_pages.list")]
-    PortalPagesList,
     #[serde(rename = "portal_pages.get")]
-    PortalPagesGet { page_type: PortalPageType },
+    PortalPagesGet {
+        theme_id: Uuid,
+        page_type: PortalPageType,
+    },
     #[serde(rename = "portal_pages.put")]
     PortalPagesPut {
+        theme_id: Uuid,
         page_type: PortalPageType,
         tree: Value,
     },
+    #[serde(rename = "portal_themes.list")]
+    PortalThemesList,
+    #[serde(rename = "portal_themes.create")]
+    PortalThemesCreate {
+        name: String,
+        #[serde(default)]
+        tokens: Option<Value>,
+        #[serde(default)]
+        copy_of: Option<Uuid>,
+    },
+    #[serde(rename = "portal_themes.update")]
+    PortalThemesUpdate {
+        theme_id: Uuid,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        tokens: Option<Value>,
+        #[serde(default)]
+        remove_dark_palette: Option<bool>,
+    },
+    #[serde(rename = "portal_themes.delete")]
+    PortalThemesDelete { theme_id: Uuid },
+    #[serde(rename = "portal_themes.activate")]
+    PortalThemesActivate {
+        theme_id: Uuid,
+        #[serde(default)]
+        fill: Option<BTreeMap<String, Value>>,
+    },
+    #[serde(rename = "portal_themes.deactivate")]
+    PortalThemesDeactivate,
 }
 
 impl IamOperation {
@@ -1824,12 +1945,71 @@ impl TryFrom<&str> for IamOperation {
                 structure: TemplateStructure::parse(structure)?,
             },
             RawOperation::EmailTemplatesDelete { id } => Self::EmailTemplatesDelete { id },
-            RawOperation::PortalPagesList => Self::PortalPagesList,
-            RawOperation::PortalPagesGet { page_type } => Self::PortalPagesGet { page_type },
-            RawOperation::PortalPagesPut { page_type, tree } => Self::PortalPagesPut {
+            RawOperation::PortalPagesGet {
+                theme_id,
+                page_type,
+            } => Self::PortalPagesGet {
+                theme_id,
+                page_type,
+            },
+            RawOperation::PortalPagesPut {
+                theme_id,
+                page_type,
+                tree,
+            } => Self::PortalPagesPut {
+                theme_id,
                 page_type,
                 tree: PageTree::parse(tree)?,
             },
+            RawOperation::PortalThemesList => Self::PortalThemesList,
+            RawOperation::PortalThemesCreate {
+                name,
+                tokens,
+                copy_of,
+            } => Self::PortalThemesCreate {
+                name: ThemeName::parse(&name)?,
+                tokens: tokens.map(ThemeTokens::parse).transpose()?,
+                copy_of,
+            },
+            RawOperation::PortalThemesUpdate {
+                theme_id,
+                name,
+                tokens,
+                remove_dark_palette,
+            } => {
+                if name.is_none() && tokens.is_none() && remove_dark_palette.is_none() {
+                    return Err(IamError::rejected("the update changes nothing"));
+                }
+                let remove_dark_palette = remove_dark_palette.unwrap_or(false);
+                let tokens = tokens.map(ThemeTokens::parse).transpose()?;
+                if remove_dark_palette
+                    && tokens
+                        .as_ref()
+                        .is_some_and(|tokens| tokens.as_value().get("darkColors").is_some())
+                {
+                    return Err(IamError::rejected(
+                        "the dark palette cannot be removed and set in the same update",
+                    ));
+                }
+                Self::PortalThemesUpdate {
+                    theme_id,
+                    name: name.as_deref().map(ThemeName::parse).transpose()?,
+                    tokens,
+                    remove_dark_palette,
+                }
+            }
+            RawOperation::PortalThemesDelete { theme_id } => Self::PortalThemesDelete { theme_id },
+            RawOperation::PortalThemesActivate { theme_id, fill } => Self::PortalThemesActivate {
+                theme_id,
+                fill: fill
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(page_type, tree)| {
+                        Ok((PortalPageType::parse(&page_type)?, PageTree::parse(tree)?))
+                    })
+                    .collect::<Result<_, IamError>>()?,
+            },
+            RawOperation::PortalThemesDeactivate => Self::PortalThemesDeactivate,
         })
     }
 }
@@ -2941,25 +3121,32 @@ mod tests {
         }
     }
 
+    const THEME_ID: &str = "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a55";
+
     #[test]
-    fn spec_iam_portal_pages_2_the_three_operations_parse_in_their_newtypes() {
+    fn spec_iam_portal_pages_2_the_page_operations_parse_in_their_newtypes() {
         let tree = json!([{ "type": "box" }]);
+        let theme_id = Uuid::parse_str(THEME_ID).unwrap();
 
         assert_eq!(
-            template(json!({ "type": "portal_pages.list" })).unwrap(),
-            IamOperation::PortalPagesList
-        );
-        assert_eq!(
-            template(json!({ "type": "portal_pages.get", "page_type": "magic_link_request" }))
-                .unwrap(),
+            template(json!({
+                "type": "portal_pages.get", "theme_id": THEME_ID,
+                "page_type": "magic_link_request"
+            }))
+            .unwrap(),
             IamOperation::PortalPagesGet {
+                theme_id,
                 page_type: PortalPageType::MagicLinkRequest
             }
         );
         assert_eq!(
-            template(json!({ "type": "portal_pages.put", "page_type": "login", "tree": tree }))
-                .unwrap(),
+            template(json!({
+                "type": "portal_pages.put", "theme_id": THEME_ID,
+                "page_type": "login", "tree": tree
+            }))
+            .unwrap(),
             IamOperation::PortalPagesPut {
+                theme_id,
                 page_type: PortalPageType::Login,
                 tree: PageTree(tree)
             }
@@ -2967,16 +3154,129 @@ mod tests {
     }
 
     #[test]
+    fn spec_iam_portal_pages_2_a_page_operation_without_a_theme_is_rejected() {
+        for body in [
+            json!({ "type": "portal_pages.list" }),
+            json!({ "type": "portal_pages.get", "page_type": "login" }),
+            json!({ "type": "portal_pages.put", "page_type": "login", "tree": [] }),
+            json!({ "type": "portal_pages.get", "theme_id": "nope", "page_type": "login" }),
+        ] {
+            assert!(
+                matches!(template(body.clone()), Err(IamError::Rejected { .. })),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_themes_1_the_theme_operations_parse_in_their_newtypes() {
+        let theme_id = Uuid::parse_str(THEME_ID).unwrap();
+        let tokens = json!({ "colors": { "primaryButton": "#222222" } });
+        let tree = json!([{ "type": "box" }]);
+
+        assert_eq!(
+            template(json!({ "type": "portal_themes.list" })).unwrap(),
+            IamOperation::PortalThemesList
+        );
+        assert_eq!(
+            template(json!({
+                "type": "portal_themes.create", "name": " Noel ", "tokens": tokens,
+                "copy_of": THEME_ID
+            }))
+            .unwrap(),
+            IamOperation::PortalThemesCreate {
+                name: ThemeName("Noel".to_string()),
+                tokens: Some(ThemeTokens(tokens.clone())),
+                copy_of: Some(theme_id),
+            }
+        );
+        assert_eq!(
+            template(json!({
+                "type": "portal_themes.update", "theme_id": THEME_ID,
+                "tokens": tokens, "remove_dark_palette": true
+            }))
+            .unwrap(),
+            IamOperation::PortalThemesUpdate {
+                theme_id,
+                name: None,
+                tokens: Some(ThemeTokens(tokens)),
+                remove_dark_palette: true,
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "portal_themes.delete", "theme_id": THEME_ID })).unwrap(),
+            IamOperation::PortalThemesDelete { theme_id }
+        );
+        assert_eq!(
+            template(json!({
+                "type": "portal_themes.activate", "theme_id": THEME_ID,
+                "fill": { "login": tree }
+            }))
+            .unwrap(),
+            IamOperation::PortalThemesActivate {
+                theme_id,
+                fill: vec![(PortalPageType::Login, PageTree(tree))]
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "portal_themes.activate", "theme_id": THEME_ID })).unwrap(),
+            IamOperation::PortalThemesActivate {
+                theme_id,
+                fill: Vec::new()
+            }
+        );
+        assert_eq!(
+            template(json!({ "type": "portal_themes.deactivate" })).unwrap(),
+            IamOperation::PortalThemesDeactivate
+        );
+    }
+
+    #[test]
+    fn spec_themes_4_an_invalid_theme_body_is_rejected() {
+        for body in [
+            json!({ "type": "portal_themes.create", "name": "" }),
+            json!({ "type": "portal_themes.create", "name": "a".repeat(81) }),
+            json!({ "type": "portal_themes.create", "name": "N", "tokens": [] }),
+            json!({ "type": "portal_themes.create", "name": "N", "tokens": { "colors": 1 } }),
+            json!({ "type": "portal_themes.create", "name": "N", "tokens": { "x": {} } }),
+            json!({ "type": "portal_themes.update", "theme_id": THEME_ID }),
+            json!({
+                "type": "portal_themes.update", "theme_id": THEME_ID,
+                "tokens": { "darkColors": {} }, "remove_dark_palette": true
+            }),
+            json!({ "type": "portal_themes.activate", "theme_id": THEME_ID, "fill": { "x": [] } }),
+            json!({
+                "type": "portal_themes.activate", "theme_id": THEME_ID,
+                "fill": { "login": {} }
+            }),
+            json!({ "type": "portal_themes.delete" }),
+        ] {
+            assert!(
+                matches!(template(body.clone()), Err(IamError::Rejected { .. })),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
     fn spec_iam_portal_pages_2_an_invalid_body_is_rejected() {
         for body in [
-            json!({ "type": "portal_pages.get" }),
-            json!({ "type": "portal_pages.get", "page_type": "nope" }),
-            json!({ "type": "portal_pages.get", "page_type": "forgotPassword" }),
-            json!({ "type": "portal_pages.put", "page_type": "login" }),
-            json!({ "type": "portal_pages.put", "page_type": "login", "tree": {} }),
-            json!({ "type": "portal_pages.put", "page_type": "login", "tree": null }),
+            json!({ "type": "portal_pages.get", "theme_id": THEME_ID }),
+            json!({ "type": "portal_pages.get", "theme_id": THEME_ID, "page_type": "nope" }),
             json!({
-                "type": "portal_pages.put", "page_type": "login",
+                "type": "portal_pages.get", "theme_id": THEME_ID, "page_type": "forgotPassword"
+            }),
+            json!({ "type": "portal_pages.put", "theme_id": THEME_ID, "page_type": "login" }),
+            json!({
+                "type": "portal_pages.put", "theme_id": THEME_ID, "page_type": "login",
+                "tree": {}
+            }),
+            json!({
+                "type": "portal_pages.put", "theme_id": THEME_ID, "page_type": "login",
+                "tree": null
+            }),
+            json!({
+                "type": "portal_pages.put", "theme_id": THEME_ID, "page_type": "login",
                 "tree": ["a".repeat(MAX_PAGE_TREE_BYTES - 3)]
             }),
         ] {
@@ -2988,7 +3288,7 @@ mod tests {
         }
         assert!(
             template(json!({
-                "type": "portal_pages.put", "page_type": "login",
+                "type": "portal_pages.put", "theme_id": THEME_ID, "page_type": "login",
                 "tree": ["a".repeat(MAX_PAGE_TREE_BYTES - 4)]
             }))
             .is_ok()
@@ -3007,7 +3307,8 @@ mod tests {
     #[test]
     fn spec_iam_portal_pages_2_no_page_tree_reaches_a_log_line() {
         let body = json!({
-            "type": "portal_pages.put", "page_type": "login", "tree": [{ "k": "secretvalue" }]
+            "type": "portal_pages.put", "theme_id": THEME_ID, "page_type": "login",
+            "tree": [{ "k": "secretvalue" }]
         });
         let shown = format!("{:?}", template(body).unwrap());
         assert!(!shown.contains("secret"), "{shown}");
