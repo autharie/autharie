@@ -276,6 +276,7 @@ async fn run<C: Caller>(
             ferriskey_portal_page::run(caller, realm, operation).await
         }
         IamOperation::PortalThemesList
+        | IamOperation::PortalThemesGet { .. }
         | IamOperation::PortalThemesCreate { .. }
         | IamOperation::PortalThemesUpdate { .. }
         | IamOperation::PortalThemesDelete { .. }

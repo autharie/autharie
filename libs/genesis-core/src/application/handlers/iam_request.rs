@@ -380,6 +380,7 @@ mod tests {
                 "tree": []
             }),
             json!({ "type": "portal_themes.list" }),
+            json!({ "type": "portal_themes.get", "theme_id": REQUEST }),
             json!({ "type": "portal_themes.create", "name": "Noel" }),
             json!({ "type": "portal_themes.update", "theme_id": REQUEST, "name": "Noel" }),
             json!({ "type": "portal_themes.delete", "theme_id": REQUEST }),

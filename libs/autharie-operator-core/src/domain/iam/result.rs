@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApplicationSummary {
@@ -454,6 +454,32 @@ pub struct ThemeList {
     pub items: Vec<ThemeEntry>,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ThemePack {
+    pub id: String,
+    pub name: String,
+    pub tokens: Value,
+    pub live: bool,
+    pub customised_pages: Vec<String>,
+    pub pages: Map<String, Value>,
+    pub omitted_pages: Vec<String>,
+}
+
+impl fmt::Debug for ThemePack {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ThemePack")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("tokens", &"<redacted>")
+            .field("live", &self.live)
+            .field("customised_pages", &self.customised_pages)
+            .field("pages", &"<redacted>")
+            .field("omitted_pages", &self.omitted_pages)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ThemeRef {
     pub id: String,
@@ -514,6 +540,7 @@ pub enum IamResult {
     Page(Box<PageDetail>),
     PageRef(PageRef),
     Themes(ThemeList),
+    ThemePack(Box<ThemePack>),
     ThemeRef(ThemeRef),
     Done(Done),
 }
@@ -1203,6 +1230,28 @@ mod tests {
             })),
             json!({ "active_theme_id": null, "items": [] })
         );
+        let mut pages = Map::new();
+        pages.insert("login".to_string(), json!([{ "type": "secrettree" }]));
+        let pack = IamResult::ThemePack(Box::new(ThemePack {
+            id: "t1".to_string(),
+            name: "Noel".to_string(),
+            tokens: json!({ "colors": { "links": "secretcolour" } }),
+            live: false,
+            customised_pages: vec!["login".to_string(), "consent".to_string()],
+            pages,
+            omitted_pages: vec!["consent".to_string()],
+        }));
+        assert_eq!(
+            sealed(&pack),
+            json!({
+                "id": "t1", "name": "Noel",
+                "tokens": { "colors": { "links": "secretcolour" } },
+                "live": false, "customised_pages": ["login", "consent"],
+                "pages": { "login": [{ "type": "secrettree" }] },
+                "omitted_pages": ["consent"]
+            })
+        );
+        assert!(!format!("{pack:?} {pack:#?}").contains("secret"));
         assert_eq!(
             sealed(&IamResult::ThemeRef(ThemeRef {
                 id: "t1".to_string()

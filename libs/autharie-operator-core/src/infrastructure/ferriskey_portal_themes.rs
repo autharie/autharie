@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::domain::iam::result::{Done, IamResult, ThemeEntry, ThemeList, ThemeRef};
+use crate::domain::iam::result::{Done, IamResult, ThemeEntry, ThemeList, ThemePack, ThemeRef};
 use crate::domain::iam::{
     IamError, IamOperation, PageTree, PortalPageType, ThemeName, ThemeTokens,
 };
@@ -18,6 +18,7 @@ use crate::infrastructure::ferriskey_webhooks::{ApiFailure, ApiRequest};
 const MAX_THEMES: usize = 10;
 const LIST_LIMIT: u32 = 100;
 const MAX_LIST_PAGES: u32 = 20;
+const MAX_PACK_PAGES_BYTES: usize = 400 * 1024;
 const NO_BUILT_IN_ROUTE: &str = "This FerrisKey version cannot go back to its built-in pages.";
 const LIVE_THEME_KEPT: &str = "The live theme cannot be deleted.";
 const SECTIONS: [&str; 5] = ["colors", "darkColors", "fonts", "borders", "spacing"];
@@ -137,6 +138,39 @@ async fn list<C: Caller>(caller: &C, realm: &str) -> Result<ThemeList, IamError>
                 tokens: theme.config,
             })
             .collect(),
+    })
+}
+
+async fn get<C: Caller>(caller: &C, realm: &str, theme_id: Uuid) -> Result<ThemePack, IamError> {
+    let theme = read_theme(caller, realm, theme_id).await?;
+    let active = active_theme(caller, realm).await?;
+
+    let mut pages = Map::new();
+    let mut omitted_pages = Vec::new();
+    let mut customised_pages = Vec::new();
+    let mut size = 0;
+    for page_type in theme.customised_pages() {
+        customised_pages.push(page_type.as_str().to_string());
+        let tree = theme.tree(page_type).ok_or_else(malformed)?;
+        let weight = serde_json::to_vec(tree.as_value())
+            .map_err(|_| malformed())?
+            .len();
+        if omitted_pages.is_empty() && size + weight <= MAX_PACK_PAGES_BYTES {
+            size += weight;
+            pages.insert(page_type.as_str().to_string(), tree.as_value().clone());
+        } else {
+            omitted_pages.push(page_type.as_str().to_string());
+        }
+    }
+
+    Ok(ThemePack {
+        id: theme.id.hyphenated().to_string(),
+        name: theme.name,
+        tokens: theme.config,
+        live: active == Some(theme.id),
+        customised_pages,
+        pages,
+        omitted_pages,
     })
 }
 
@@ -390,6 +424,9 @@ pub(super) async fn run<C: Caller>(
 ) -> Result<IamResult, IamError> {
     match operation {
         IamOperation::PortalThemesList => list(caller, realm).await.map(IamResult::Themes),
+        IamOperation::PortalThemesGet { theme_id } => get(caller, realm, *theme_id)
+            .await
+            .map(|pack| IamResult::ThemePack(Box::new(pack))),
         IamOperation::PortalThemesCreate {
             name,
             tokens,
@@ -742,6 +779,217 @@ mod tests {
             fake.calls(),
             [pair("GET", "/themes"), pair("GET", "/active")]
         );
+    }
+
+    #[tokio::test]
+    async fn spec_themes_21_a_whole_theme_comes_back_in_one_request() {
+        let config = json!({ "colors": { "primaryButton": "#111111" } });
+        let register_tree = json!([{ "type": "box", "children": [] }]);
+        let fake = Fake::new(
+            vec![
+                theme(
+                    1,
+                    "Noel",
+                    config.clone(),
+                    &[("register", register_tree.clone()), ("login", login_tree())],
+                ),
+                theme(2, "Paques", json!({}), &[]),
+            ],
+            Some(1),
+        );
+
+        let answer = ask(
+            &fake,
+            json!({ "type": "portal_themes.get", "theme_id": id(1) }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            answer,
+            json!({
+                "id": id(1), "name": "Noel", "tokens": config, "live": true,
+                "customised_pages": ["login", "register"],
+                "pages": { "login": login_tree(), "register": register_tree },
+                "omitted_pages": []
+            })
+        );
+        assert_eq!(
+            fake.calls(),
+            [
+                pair("GET", &format!("/themes/{}", id(1))),
+                pair("GET", "/active")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_themes_21_a_theme_that_is_not_the_active_one_is_not_live() {
+        let fake = Fake::new(
+            vec![
+                theme(1, "Noel", json!({}), &[("login", login_tree())]),
+                theme(2, "Paques", json!({}), &[]),
+            ],
+            Some(2),
+        );
+
+        let answer = ask(
+            &fake,
+            json!({ "type": "portal_themes.get", "theme_id": id(1) }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(answer["live"], false);
+        assert_eq!(
+            ask(
+                &fake,
+                json!({ "type": "portal_themes.get", "theme_id": id(2) })
+            )
+            .await
+            .unwrap()["live"],
+            true
+        );
+
+        let none = Fake::new(vec![theme(1, "Noel", json!({}), &[])], None);
+        let answer = ask(
+            &none,
+            json!({ "type": "portal_themes.get", "theme_id": id(1) }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["live"], false);
+    }
+
+    #[tokio::test]
+    async fn spec_themes_21_a_theme_with_no_saved_page_has_empty_pages() {
+        let fake = Fake::new(vec![theme(1, "Noel", json!({}), &[])], None);
+
+        let answer = ask(
+            &fake,
+            json!({ "type": "portal_themes.get", "theme_id": id(1) }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            answer,
+            json!({
+                "id": id(1), "name": "Noel", "tokens": {}, "live": false,
+                "customised_pages": [], "pages": {}, "omitted_pages": []
+            })
+        );
+    }
+
+    fn heavy_tree(bytes: usize) -> Value {
+        let tree = json!([{ "type": "text", "text": "a".repeat(bytes) }]);
+        assert!(serde_json::to_vec(&tree).unwrap().len() > bytes);
+        tree
+    }
+
+    #[tokio::test]
+    async fn spec_themes_22_pages_over_the_budget_are_omitted_in_page_type_order() {
+        let small = json!([{ "type": "box" }]);
+        let fake = Fake::new(
+            vec![theme(
+                1,
+                "Noel",
+                json!({}),
+                &[
+                    ("login", heavy_tree(150_000)),
+                    ("register", heavy_tree(150_000)),
+                    ("totp", heavy_tree(150_000)),
+                    ("forgotPassword", small.clone()),
+                    ("consent", heavy_tree(10)),
+                ],
+            )],
+            None,
+        );
+
+        let answer = ask(
+            &fake,
+            json!({ "type": "portal_themes.get", "theme_id": id(1) }),
+        )
+        .await
+        .unwrap();
+
+        let kept = answer["pages"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(kept, ["login", "register"]);
+        assert_eq!(
+            answer["omitted_pages"],
+            json!(["totp", "forgot_password", "consent"])
+        );
+        assert_eq!(
+            answer["customised_pages"],
+            json!(["login", "register", "totp", "forgot_password", "consent"])
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_themes_22_the_budget_is_inclusive_and_a_later_small_page_never_skips_ahead() {
+        let fits = |bytes: usize| {
+            let tree = json!([{ "type": "text", "text": "a".repeat(bytes) }]);
+            let size = serde_json::to_vec(&tree).unwrap().len();
+            (tree, size)
+        };
+        let (first, first_size) = fits(200_000);
+        let (second, second_size) = fits(1);
+        let filler = MAX_PACK_PAGES_BYTES - first_size - second_size;
+        let (_, overhead) = fits(0);
+        let (third, third_size) = fits(filler - overhead);
+        assert_eq!(first_size + second_size + third_size, MAX_PACK_PAGES_BYTES);
+        let fake = Fake::new(
+            vec![theme(
+                1,
+                "Noel",
+                json!({}),
+                &[
+                    ("login", first),
+                    ("register", second),
+                    ("totp", third),
+                    ("forgotPassword", json!([{ "type": "box" }])),
+                ],
+            )],
+            None,
+        );
+
+        let answer = ask(
+            &fake,
+            json!({ "type": "portal_themes.get", "theme_id": id(1) }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            answer["pages"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["login", "register", "totp"]
+        );
+        assert_eq!(answer["omitted_pages"], json!(["forgot_password"]));
+    }
+
+    #[tokio::test]
+    async fn spec_themes_21_an_unknown_theme_is_rejected_as_not_found() {
+        let fake = Fake::new(Vec::new(), None);
+
+        let error = ask(
+            &fake,
+            json!({ "type": "portal_themes.get", "theme_id": id(9) }),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, IamError::rejected("The theme was not found."));
+        assert_eq!(fake.calls(), [pair("GET", &format!("/themes/{}", id(9)))]);
     }
 
     #[tokio::test]

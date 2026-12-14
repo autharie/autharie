@@ -1302,6 +1302,9 @@ pub enum IamOperation {
         tree: PageTree,
     },
     PortalThemesList,
+    PortalThemesGet {
+        theme_id: Uuid,
+    },
     PortalThemesCreate {
         name: ThemeName,
         tokens: Option<ThemeTokens>,
@@ -1549,6 +1552,8 @@ enum RawOperation {
     },
     #[serde(rename = "portal_themes.list")]
     PortalThemesList,
+    #[serde(rename = "portal_themes.get")]
+    PortalThemesGet { theme_id: Uuid },
     #[serde(rename = "portal_themes.create")]
     PortalThemesCreate {
         name: String,
@@ -1962,6 +1967,7 @@ impl TryFrom<&str> for IamOperation {
                 tree: PageTree::parse(tree)?,
             },
             RawOperation::PortalThemesList => Self::PortalThemesList,
+            RawOperation::PortalThemesGet { theme_id } => Self::PortalThemesGet { theme_id },
             RawOperation::PortalThemesCreate {
                 name,
                 tokens,
@@ -3179,6 +3185,10 @@ mod tests {
             IamOperation::PortalThemesList
         );
         assert_eq!(
+            template(json!({ "type": "portal_themes.get", "theme_id": THEME_ID })).unwrap(),
+            IamOperation::PortalThemesGet { theme_id }
+        );
+        assert_eq!(
             template(json!({
                 "type": "portal_themes.create", "name": " Noel ", "tokens": tokens,
                 "copy_of": THEME_ID
@@ -3250,6 +3260,8 @@ mod tests {
                 "fill": { "login": {} }
             }),
             json!({ "type": "portal_themes.delete" }),
+            json!({ "type": "portal_themes.get" }),
+            json!({ "type": "portal_themes.get", "theme_id": "nope" }),
         ] {
             assert!(
                 matches!(template(body.clone()), Err(IamError::Rejected { .. })),
