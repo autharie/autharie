@@ -31730,6 +31730,16 @@
               }
             ]
           },
+          "darkColors": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ThemeColors"
+              }
+            ]
+          },
           "fonts": {
             "oneOf": [
               {

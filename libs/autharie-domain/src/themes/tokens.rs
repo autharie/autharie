@@ -46,7 +46,7 @@ const SPACING_KEYS: [&str; 3] = ["widgetPadding", "fieldGap", "sectionGap"];
 
 const FONT_STYLE_KEYS: [&str; 5] = ["title", "subtitle", "body", "buttons", "inputLabels"];
 
-const ROOT_KEYS: [&str; 4] = ["colors", "fonts", "borders", "spacing"];
+const ROOT_KEYS: [&str; 5] = ["colors", "darkColors", "fonts", "borders", "spacing"];
 const FONT_KEYS: [&str; 8] = [
     "url",
     "baseSize",
@@ -249,6 +249,8 @@ pub struct ThemeTokens {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colors: Option<ThemeColors>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_colors: Option<ThemeColors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fonts: Option<ThemeFonts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<ThemeBorders>,
@@ -389,12 +391,12 @@ fn font_url(value: &Value, path: &str) -> Result<(), ThemeError> {
     Ok(())
 }
 
-fn colours(value: &Value) -> Result<(), ThemeError> {
-    let map = object(value, "colors")?;
-    only_known(map, "colors", &COLOUR_KEYS)?;
+fn colours(value: &Value, path: &str) -> Result<(), ThemeError> {
+    let map = object(value, path)?;
+    only_known(map, path, &COLOUR_KEYS)?;
 
     map.iter()
-        .try_for_each(|(key, value)| colour(value, &join("colors", key)))
+        .try_for_each(|(key, value)| colour(value, &join(path, key)))
 }
 
 fn borders(value: &Value) -> Result<(), ThemeError> {
@@ -482,7 +484,7 @@ impl ThemeTokens {
 
         for (key, section) in root {
             match key.as_str() {
-                "colors" => colours(section)?,
+                "colors" | "darkColors" => colours(section, key)?,
                 "fonts" => fonts(section)?,
                 "borders" => borders(section)?,
                 _ => spacing(section)?,
@@ -510,6 +512,7 @@ mod tests {
     fn full() -> Value {
         json!({
             "colors": COLOUR_KEYS.iter().map(|key| (key.to_string(), json!("#a1B2c3"))).collect::<Map<_, _>>(),
+            "darkColors": COLOUR_KEYS.iter().map(|key| (key.to_string(), json!("#0a1b2c"))).collect::<Map<_, _>>(),
             "fonts": {
                 "url": "https://fonts.example.com/inter.css?family=Inter:wght@400;600",
                 "baseSize": 16,
@@ -570,6 +573,7 @@ mod tests {
         };
 
         assert_eq!(keys("colors"), sorted(&COLOUR_KEYS));
+        assert_eq!(keys("darkColors"), sorted(&COLOUR_KEYS));
         assert_eq!(keys("spacing"), sorted(&SPACING_KEYS));
         assert_eq!(keys("fonts"), sorted(&FONT_KEYS));
         let border_keys: Vec<&str> = BORDER_SIZE_KEYS
@@ -580,8 +584,54 @@ mod tests {
         assert_eq!(keys("borders"), sorted(&border_keys));
         assert_eq!(
             sorted(&ROOT_KEYS),
-            vec!["borders", "colors", "fonts", "spacing"]
+            vec!["borders", "colors", "darkColors", "fonts", "spacing"]
         );
+    }
+
+    #[test]
+    fn dark_colours_are_accepted_and_survive_the_round_trip() {
+        let value = json!({
+            "colors": { "primaryButton": "#112233" },
+            "darkColors": { "primaryButton": "#445566", "pageBackground": "#000000" }
+        });
+        let tokens = ThemeTokens::parse(&value).expect("valid");
+
+        assert!(!tokens.is_empty());
+        let back = serde_json::to_value(&tokens).unwrap();
+        assert_eq!(back, value);
+        assert_eq!(ThemeTokens::parse(&back).unwrap(), tokens);
+
+        let only = json!({ "darkColors": { "error": "#ff0000" } });
+        assert_eq!(
+            serde_json::to_value(ThemeTokens::parse(&only).unwrap()).unwrap(),
+            only
+        );
+    }
+
+    #[test]
+    fn tokens_without_dark_colours_serialise_without_the_key() {
+        let tokens = ThemeTokens::parse(&json!({ "colors": { "links": "#112233" } })).unwrap();
+
+        let value = serde_json::to_value(&tokens).unwrap();
+        assert!(value.get("darkColors").is_none(), "{value}");
+    }
+
+    #[test]
+    fn a_bad_dark_colour_is_refused_and_named() {
+        let message = refused(json!({ "darkColors": { "primaryButton": "red" } }));
+        assert!(
+            message.starts_with("darkColors.primaryButton:"),
+            "{message}"
+        );
+        assert!(refused(json!({ "darkColors": { "links": 3 } })).starts_with("darkColors.links:"));
+        assert!(refused(json!({ "darkColors": [] })).starts_with("darkColors:"));
+    }
+
+    #[test]
+    fn an_unknown_dark_colour_key_is_refused() {
+        let message = refused(json!({ "darkColors": { "foo": "#112233" } }));
+        assert!(message.starts_with("darkColors.foo:"), "{message}");
+        assert!(message.contains("is not a theme token"), "{message}");
     }
 
     #[test]

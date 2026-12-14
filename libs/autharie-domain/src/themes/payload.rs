@@ -52,6 +52,23 @@ mod tests {
     }
 
     #[test]
+    fn an_activation_carries_the_dark_colours_in_the_config() {
+        let value = serde_json::to_value(payload(json!({
+            "colors": { "primaryButton": "#112233" },
+            "darkColors": { "primaryButton": "#445566" }
+        })))
+        .unwrap();
+
+        assert_eq!(
+            value["config"],
+            json!({
+                "colors": { "primaryButton": "#112233" },
+                "darkColors": { "primaryButton": "#445566" }
+            })
+        );
+    }
+
+    #[test]
     fn no_active_theme_is_empty_tokens_not_a_null() {
         let value = serde_json::to_value(payload(json!({}))).unwrap();
 
