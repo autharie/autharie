@@ -7,7 +7,9 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    errors::ApiError, handlers::deployments::deployment_view::DeploymentView, response::Response,
+    errors::ApiError,
+    handlers::deployments::deployment_view::{DeploymentView, view_of},
+    response::Response,
     state::AppState,
 };
 
@@ -68,7 +70,7 @@ pub async fn stop_deployment_handler(
         .await?;
 
     Ok(Response::OK(DeploymentPowerResponse {
-        data: DeploymentView::new(deployment, state.args.ovh.domain().as_deref()),
+        data: view_of(&state, deployment).await?,
     }))
 }
 
@@ -110,7 +112,7 @@ pub async fn start_deployment_handler(
         .await?;
 
     Ok(Response::OK(DeploymentPowerResponse {
-        data: DeploymentView::new(deployment, state.args.ovh.domain().as_deref()),
+        data: view_of(&state, deployment).await?,
     }))
 }
 

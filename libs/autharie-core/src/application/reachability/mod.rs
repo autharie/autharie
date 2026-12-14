@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use autharie_auth::Identity;
 use autharie_domain::deployments::{
-    DeploymentId,
+    Deployment, DeploymentId,
     reachability_history::{
         AvailabilityHistory, DeploymentDowntime, DeploymentUptime, ReachabilityCheck,
-        ReachabilityCheckRepository, history_service::AvailabilityHistoryServiceImpl,
+        ReachabilityCheckRepository, expected_to_answer,
+        history_service::AvailabilityHistoryServiceImpl, observed_after,
         service::ReachabilityServiceImpl,
     },
 };
@@ -70,6 +73,27 @@ impl AutharieService {
         )
         .history(identity, organisation_id, deployment_id, days)
         .await
+    }
+
+    /// Since when each of `deployments` has been unreachable. For deployments
+    /// the caller has already been allowed to see; no identity is checked here.
+    #[transactional(reachability_check)]
+    pub async fn unreachable_since(
+        &self,
+        deployments: &[Deployment],
+    ) -> Result<HashMap<DeploymentId, DateTime<Utc>>, CoreError> {
+        let expected: Vec<DeploymentId> = deployments
+            .iter()
+            .filter(|deployment| expected_to_answer(&deployment.status))
+            .map(|deployment| deployment.id)
+            .collect();
+        if expected.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        reachability_check_repository
+            .unreachable_since(&expected, observed_after(Utc::now()))
+            .await
     }
 
     #[transactional(reachability_check)]
