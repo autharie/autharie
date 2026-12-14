@@ -24026,6 +24026,14 @@
                   "null"
                 ],
                 "description": "The public hostname, from the same function DNS and the reachability\nprobe use. `null` when this installation has no DNS zone configured."
+              },
+              "unreachable_since": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "When the deployment stopped answering: the time of the first failed\ncheck of the run it is in, in UTC. `null` when it answers, when it is\nnot expected to (it is not running), when it has no check yet, or when\nits latest check is more than five minutes old."
               }
             }
           }

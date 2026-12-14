@@ -48,11 +48,15 @@ pub async fn list_deployments_handler(
         .await?;
 
     let zone = state.args.ovh.domain();
+    let unreachable_since = state.service.unreachable_since(&deployments).await?;
 
     Ok(Response::OK(ListDeploymentsResponse {
         data: deployments
             .into_iter()
-            .map(|deployment| DeploymentView::new(deployment, zone.as_deref()))
+            .map(|deployment| {
+                let since = unreachable_since.get(&deployment.id).copied();
+                DeploymentView::new(deployment, zone.as_deref(), since)
+            })
             .collect(),
     }))
 }

@@ -1,10 +1,13 @@
-use std::future::Future;
+use std::{collections::HashMap, future::Future};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{CoreError, deployments::DeploymentId};
+use crate::{
+    CoreError,
+    deployments::{DeploymentId, DeploymentStatus},
+};
 
 pub mod history_service;
 pub mod service;
@@ -99,6 +102,20 @@ pub fn downtime_intervals(checks: &[ReachabilityCheck]) -> Vec<DowntimeInterval>
 /// this is unobserved, so a control plane outage counts neither as uptime nor
 /// as downtime.
 pub const MAX_GAP: Duration = Duration::seconds(300);
+
+/// Whether a deployment in this status is expected to answer the probe. Only
+/// then does a failed check mean it is unreachable.
+pub fn expected_to_answer(status: &DeploymentStatus) -> bool {
+    matches!(
+        status,
+        DeploymentStatus::Successful | DeploymentStatus::UpgradeRequired
+    )
+}
+
+/// The oldest check still trusted to describe a deployment at `now`.
+pub fn observed_after(now: DateTime<Utc>) -> DateTime<Utc> {
+    now - MAX_GAP
+}
 
 /// Availability over `window` ending at `now`, from checks sorted by
 /// `checked_at` ascending.
@@ -256,6 +273,15 @@ pub trait ReachabilityCheckRepository: Send + Sync {
         since: NaiveDate,
     ) -> impl Future<Output = Result<Vec<DailyCheckCount>, CoreError>> + Send;
 
+    /// For each of `deployment_ids` whose latest check failed and was taken at
+    /// or after `observed_after`, the time of the first check of the run of
+    /// failed checks it ends. Other deployments are absent.
+    fn unreachable_since(
+        &self,
+        deployment_ids: &[DeploymentId],
+        observed_after: DateTime<Utc>,
+    ) -> impl Future<Output = Result<HashMap<DeploymentId, DateTime<Utc>>, CoreError>> + Send;
+
     fn purge_old_checks(
         &self,
         retention: chrono::Duration,
@@ -342,6 +368,32 @@ mod tests {
             checked_at: at(seconds),
             reachable,
         }
+    }
+
+    #[test]
+    fn only_successful_and_upgrade_required_are_expected_to_answer() {
+        use DeploymentStatus::*;
+        for status in [Successful, UpgradeRequired] {
+            assert!(expected_to_answer(&status));
+        }
+        for status in [
+            Pending,
+            Scheduling,
+            InProgress,
+            Failed,
+            Maintenance,
+            Upgrading,
+            Stopped,
+            Deleting,
+            Deleted,
+        ] {
+            assert!(!expected_to_answer(&status), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn the_cutoff_is_max_gap_before_now() {
+        assert_eq!(observed_after(at(1_000)), at(700));
     }
 
     #[test]

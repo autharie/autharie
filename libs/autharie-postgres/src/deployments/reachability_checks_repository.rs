@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, NaiveDate, Utc};
 
 use autharie_domain::{
@@ -122,6 +124,52 @@ impl ReachabilityCheckRepository for PostgresReachabilityChecksRepository<'_> {
                 checks,
                 failed,
             })
+            .collect())
+    }
+
+    async fn unreachable_since(
+        &self,
+        deployment_ids: &[DeploymentId],
+        observed_after: DateTime<Utc>,
+    ) -> Result<HashMap<DeploymentId, DateTime<Utc>>, CoreError> {
+        let ids: Vec<uuid::Uuid> = deployment_ids.iter().map(|id| id.0).collect();
+        let mut tx = self.tx.lock().await;
+
+        let rows: Vec<(uuid::Uuid, DateTime<Utc>)> = sqlx::query_as(
+            r#"
+            SELECT d.id,
+                   COALESCE(
+                     (SELECT MIN(f.checked_at)
+                        FROM deployment_reachability_checks f
+                       WHERE f.deployment_id = d.id
+                         AND NOT f.reachable
+                         AND f.checked_at > COALESCE(
+                               (SELECT MAX(g.checked_at)
+                                  FROM deployment_reachability_checks g
+                                 WHERE g.deployment_id = d.id AND g.reachable),
+                               '-infinity'::timestamptz)),
+                     last.checked_at) AS since
+              FROM unnest($1::uuid[]) AS d(id)
+              JOIN LATERAL (
+                    SELECT l.checked_at, l.reachable
+                      FROM deployment_reachability_checks l
+                     WHERE l.deployment_id = d.id
+                     ORDER BY l.checked_at DESC, l.id DESC
+                     LIMIT 1) last ON true
+             WHERE NOT last.reachable AND last.checked_at >= $2
+            "#,
+        )
+        .bind(&ids)
+        .bind(observed_after)
+        .fetch_all(&mut ***tx)
+        .await
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to resolve unreachable deployments: {e}"),
+        })?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(id, since)| (DeploymentId(id), since))
             .collect())
     }
 

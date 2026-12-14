@@ -240,3 +240,86 @@ async fn daily_counts_group_by_utc_day_and_leave_out_empty_days() {
     })
     .await;
 }
+
+async fn unreachable(
+    repository: &PostgresReachabilityChecksRepository<'_>,
+    ids: &[DeploymentId],
+    observed_after: DateTime<Utc>,
+) -> std::collections::HashMap<DeploymentId, DateTime<Utc>> {
+    repository
+        .unreachable_since(ids, observed_after)
+        .await
+        .expect("the query ran")
+}
+
+#[tokio::test]
+async fn unreachable_since_is_the_first_check_of_the_trailing_failed_run() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    scratch(&pool, async |tx| {
+        let dataplane = data_plane(&tx).await;
+        let after_ok = a_deployment(&tx, dataplane.id).await.id;
+        let around_ok = a_deployment(&tx, dataplane.id).await.id;
+        let repository = PostgresReachabilityChecksRepository::new(&tx);
+
+        let now = Utc::now().trunc_subsecs(6);
+        let at = |seconds: i64| now - Duration::seconds(seconds);
+
+        for c in [
+            check(after_ok, at(180), true),
+            check(after_ok, at(120), false),
+            check(after_ok, at(60), false),
+            check(around_ok, at(180), false),
+            check(around_ok, at(120), true),
+            check(around_ok, at(60), false),
+        ] {
+            repository.record_check(c).await?;
+        }
+
+        let found = unreachable(&repository, &[after_ok, around_ok], at(300)).await;
+
+        assert_eq!(found.get(&after_ok), Some(&at(120)));
+        assert_eq!(found.get(&around_ok), Some(&at(60)));
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unreachable_since_leaves_out_what_is_reachable_unchecked_or_stale() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    scratch(&pool, async |tx| {
+        let dataplane = data_plane(&tx).await;
+        let latest_ok = a_deployment(&tx, dataplane.id).await.id;
+        let unchecked = a_deployment(&tx, dataplane.id).await.id;
+        let stale = a_deployment(&tx, dataplane.id).await.id;
+        let down = a_deployment(&tx, dataplane.id).await.id;
+        let repository = PostgresReachabilityChecksRepository::new(&tx);
+
+        let now = Utc::now().trunc_subsecs(6);
+        let at = |seconds: i64| now - Duration::seconds(seconds);
+
+        for c in [
+            check(latest_ok, at(120), false),
+            check(latest_ok, at(60), true),
+            check(stale, at(400), false),
+            check(down, at(30), false),
+        ] {
+            repository.record_check(c).await?;
+        }
+
+        let ids = [latest_ok, unchecked, stale, down];
+        let found = unreachable(&repository, &ids, at(300)).await;
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found.get(&down), Some(&at(30)));
+        assert!(unreachable(&repository, &[], at(300)).await.is_empty());
+        Ok(())
+    })
+    .await;
+}
