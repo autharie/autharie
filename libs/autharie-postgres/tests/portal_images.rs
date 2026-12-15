@@ -21,7 +21,7 @@ use autharie_postgres::{
     dataplane::PostgresDataPlaneRepository, deployments::PostgresDeploymentRepository,
     portal_images::PostgresPortalImageRepository,
 };
-use chrono::{Duration, Utc};
+use chrono::{Duration, SubsecRound, Utc};
 use uuid::Uuid;
 
 mod support;
@@ -120,7 +120,7 @@ fn image(deployment: &Deployment, age_seconds: i64) -> PortalImage {
         key: PortalImageKey::generate(),
         format: ImageFormat::Png,
         size_bytes: 1024,
-        created_at: Utc::now() - Duration::seconds(age_seconds),
+        created_at: Utc::now().trunc_subsecs(6) - Duration::seconds(age_seconds),
     }
 }
 
