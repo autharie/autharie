@@ -487,7 +487,7 @@ pub struct PlatformClustersArgs {
         long = "platform-regions",
         env = "AUTHARIE_PLATFORM_REGIONS",
         value_delimiter = ',',
-        long_help = "The regions the platform builds Starter clusters in, comma separated. \
+        long_help = "The regions the platform builds clusters in, comma separated. \
                      The default region is always one of them"
     )]
     pub regions: Vec<String>,

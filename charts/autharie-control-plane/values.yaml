@@ -239,6 +239,9 @@ platformClusters:
   projectId: ""
   existingSecret: ""
   existingSecretSecretKeyKey: secret-key
+  # The Scaleway regions platform clusters are built in, besides
+  # `dataplane.defaultRegion`, which is always one of them.
+  regions: []
   # The Public Gateway type. The one with the smallest bandwidth when empty.
   gatewayType: ""
   limits:

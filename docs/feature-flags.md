@@ -80,3 +80,11 @@ The member endpoint is `feature-flags` rather than `features` because `GET /orga
 - Gate: the same as `offer_launch`, for a tier whose offer is Starter.
 - Off by default. Enable it for one organisation with an override, or for everyone by switching the default on.
 - Tests that create a deployment on a Starter tier enable it in their setup, for example by inserting `organisation_feature_flags (key = 'offer_starter', enabled = true)`.
+
+## `offer_dev`
+
+- Key: `offer_dev`.
+- Description: create deployments on the Dev offer (a one-node cluster of the deployment's own, no load balancer).
+- Gate: the same as `offer_launch`, for a tier whose offer is Dev.
+- Off by default. Enable it for one organisation with an override, or for everyone by switching the default on.
+- Tests that create a deployment on a Dev tier enable it in their setup, for example by inserting `organisation_feature_flags (key = 'offer_dev', enabled = true)`.
