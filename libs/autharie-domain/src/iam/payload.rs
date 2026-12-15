@@ -228,6 +228,8 @@ enum OperationPayload<'a> {
     },
     #[serde(rename = "portal_themes.list")]
     PortalThemesList,
+    #[serde(rename = "portal_themes.get")]
+    PortalThemesGet { theme_id: Uuid },
     #[serde(rename = "portal_themes.create")]
     PortalThemesCreate {
         name: &'a str,
@@ -560,6 +562,9 @@ impl<'a> OperationPayload<'a> {
                 tree: tree.as_value(),
             },
             IamOperation::PortalThemesList => Self::PortalThemesList,
+            IamOperation::PortalThemesGet { theme_id } => Self::PortalThemesGet {
+                theme_id: *theme_id,
+            },
             IamOperation::PortalThemesCreate {
                 name,
                 tokens,
@@ -1210,6 +1215,10 @@ mod tests {
             (
                 IamOperation::PortalThemesList,
                 json!({ "type": "portal_themes.list" }),
+            ),
+            (
+                IamOperation::PortalThemesGet { theme_id: id },
+                json!({ "type": "portal_themes.get", "theme_id": id }),
             ),
             (
                 IamOperation::portal_themes_create(" Noel ", None, None).unwrap(),

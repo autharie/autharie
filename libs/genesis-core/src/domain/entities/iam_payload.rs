@@ -133,6 +133,8 @@ enum Operation {
     PutPortalPage(PutPortalPage),
     #[serde(rename = "portal_themes.list")]
     ListPortalThemes(NoParameters),
+    #[serde(rename = "portal_themes.get")]
+    GetPortalTheme(PortalThemeRef),
     #[serde(rename = "portal_themes.create")]
     CreatePortalTheme(CreatePortalTheme),
     #[serde(rename = "portal_themes.update")]
@@ -1979,6 +1981,7 @@ mod tests {
                 "tree": [{ "type": "box", "children": [{ "type": "text" }] }]
             }),
             json!({ "type": "portal_themes.list" }),
+            json!({ "type": "portal_themes.get", "theme_id": THEME }),
             json!({ "type": "portal_themes.create", "name": "Noel" }),
             json!({
                 "type": "portal_themes.create", "name": "Paques", "copy_of": THEME,
@@ -2053,6 +2056,9 @@ mod tests {
                 "tree": ["a".repeat(MAX_PAGE_TREE - 3)]
             }),
             json!({ "type": "portal_themes.list", "theme_id": THEME }),
+            json!({ "type": "portal_themes.get" }),
+            json!({ "type": "portal_themes.get", "theme_id": "nope" }),
+            json!({ "type": "portal_themes.get", "theme_id": THEME, "page_type": "login" }),
             json!({ "type": "portal_themes.create" }),
             json!({ "type": "portal_themes.create", "name": "" }),
             json!({ "type": "portal_themes.create", "name": " Noel" }),

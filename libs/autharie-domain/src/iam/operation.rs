@@ -81,6 +81,7 @@ pub enum IamOperationKind {
     PortalPagesGet,
     PortalPagesPut,
     PortalThemesList,
+    PortalThemesGet,
     PortalThemesCreate,
     PortalThemesUpdate,
     PortalThemesDelete,
@@ -89,7 +90,7 @@ pub enum IamOperationKind {
 }
 
 impl IamOperationKind {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::ApplicationsList,
         Self::ApplicationsGet,
         Self::AdminAccessIssue,
@@ -128,6 +129,7 @@ impl IamOperationKind {
         Self::PortalPagesGet,
         Self::PortalPagesPut,
         Self::PortalThemesList,
+        Self::PortalThemesGet,
         Self::PortalThemesCreate,
         Self::PortalThemesUpdate,
         Self::PortalThemesDelete,
@@ -175,6 +177,7 @@ impl IamOperationKind {
             Self::PortalPagesGet => "portal_pages.get",
             Self::PortalPagesPut => "portal_pages.put",
             Self::PortalThemesList => "portal_themes.list",
+            Self::PortalThemesGet => "portal_themes.get",
             Self::PortalThemesCreate => "portal_themes.create",
             Self::PortalThemesUpdate => "portal_themes.update",
             Self::PortalThemesDelete => "portal_themes.delete",
@@ -223,6 +226,7 @@ impl IamOperationKind {
             "portal_pages.get" => Some(Self::PortalPagesGet),
             "portal_pages.put" => Some(Self::PortalPagesPut),
             "portal_themes.list" => Some(Self::PortalThemesList),
+            "portal_themes.get" => Some(Self::PortalThemesGet),
             "portal_themes.create" => Some(Self::PortalThemesCreate),
             "portal_themes.update" => Some(Self::PortalThemesUpdate),
             "portal_themes.delete" => Some(Self::PortalThemesDelete),
@@ -247,7 +251,8 @@ impl IamOperationKind {
             | Self::EmailTemplatesVariables
             | Self::EmailTemplatesExport
             | Self::PortalPagesGet
-            | Self::PortalThemesList => IamAccess::Read,
+            | Self::PortalThemesList
+            | Self::PortalThemesGet => IamAccess::Read,
             Self::AdminAccessIssue
             | Self::AdminUserIssue
             | Self::RealmsCreate
@@ -1496,6 +1501,9 @@ pub enum IamOperation {
         tree: PageTree,
     },
     PortalThemesList,
+    PortalThemesGet {
+        theme_id: Uuid,
+    },
     PortalThemesCreate {
         name: PortalThemeName,
         tokens: Option<PortalThemeTokens>,
@@ -1955,6 +1963,7 @@ impl IamOperation {
             Self::PortalPagesGet { .. } => IamOperationKind::PortalPagesGet,
             Self::PortalPagesPut { .. } => IamOperationKind::PortalPagesPut,
             Self::PortalThemesList => IamOperationKind::PortalThemesList,
+            Self::PortalThemesGet { .. } => IamOperationKind::PortalThemesGet,
             Self::PortalThemesCreate { .. } => IamOperationKind::PortalThemesCreate,
             Self::PortalThemesUpdate { .. } => IamOperationKind::PortalThemesUpdate,
             Self::PortalThemesDelete { .. } => IamOperationKind::PortalThemesDelete,
@@ -2112,6 +2121,7 @@ mod tests {
                 | IamOperationKind::PortalPagesGet
                 | IamOperationKind::PortalPagesPut
                 | IamOperationKind::PortalThemesList
+                | IamOperationKind::PortalThemesGet
                 | IamOperationKind::PortalThemesCreate
                 | IamOperationKind::PortalThemesUpdate
                 | IamOperationKind::PortalThemesDelete
@@ -3030,6 +3040,7 @@ mod tests {
             IamOperation::portal_pages_get(theme_id, "login").unwrap(),
             IamOperation::portal_pages_put(theme_id, "login", &tree).unwrap(),
             IamOperation::PortalThemesList,
+            IamOperation::PortalThemesGet { theme_id },
             IamOperation::portal_themes_create("Noel", None, None).unwrap(),
             IamOperation::portal_themes_update(theme_id, Some("Noel"), None, None).unwrap(),
             IamOperation::PortalThemesDelete { theme_id },
@@ -3040,6 +3051,7 @@ mod tests {
             ("portal_pages.get", IamAccess::Read),
             ("portal_pages.put", IamAccess::Write),
             ("portal_themes.list", IamAccess::Read),
+            ("portal_themes.get", IamAccess::Read),
             ("portal_themes.create", IamAccess::Write),
             ("portal_themes.update", IamAccess::Write),
             ("portal_themes.delete", IamAccess::Write),
