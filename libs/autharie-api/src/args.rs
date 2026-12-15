@@ -1334,6 +1334,13 @@ pub struct LogArgs {
         long_help = "Whether to log in JSON format"
     )]
     pub json: bool,
+    #[arg(
+        long = "otlp-endpoint",
+        env = "OTEL_EXPORTER_OTLP_ENDPOINT",
+        name = "OTEL_EXPORTER_OTLP_ENDPOINT",
+        long_help = "The OTLP gRPC endpoint traces and logs are exported to, such as http://collector:4317. Nothing is exported when it is unset"
+    )]
+    pub otlp_endpoint: Option<String>,
 }
 
 impl Default for LogArgs {
@@ -1341,6 +1348,7 @@ impl Default for LogArgs {
         Self {
             filter: "info".to_string(),
             json: false,
+            otlp_endpoint: None,
         }
     }
 }
@@ -1502,6 +1510,7 @@ mod tests {
         let log = LogArgs::default();
         assert_eq!(log.filter, "info");
         assert!(!log.json);
+        assert!(log.otlp_endpoint.is_none());
 
         let db = DatabaseArgs::default();
         assert_eq!(db.host, "localhost");

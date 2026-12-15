@@ -38,6 +38,10 @@ spec:
               value: {{ .Values.log.filter | quote }}
             - name: LOG_JSON
               value: {{ .Values.log.json | quote }}
+            {{- with .Values.log.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
             - name: AUTH_ISSUER
               value: {{ .Values.auth.issuer | quote }}
             {{- with .Values.auth.tokenIssuers }}

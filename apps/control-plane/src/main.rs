@@ -14,7 +14,6 @@ use autharie_api::{
     drill_signal::run_drill_signal_probe,
     get_addr,
     heartbeat_signal::run_heartbeat_signal_probe,
-    init_logger,
     keys::ensure_wrapping_key,
     objectstore::{archive_store, ensure_announcement_image_bucket, ensure_archive_bucket},
     purge::{purge_deleted_deployments, purge_expired_agent_credentials},
@@ -23,6 +22,7 @@ use autharie_api::{
     run_server,
     state::state,
     support_worker::run_support_outbox,
+    telemetry::init_telemetry,
     upgrade_deadline::fail_overdue_upgrades,
 };
 use clap::Parser;
@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
 
     let args = Arc::new(Args::parse());
-    init_logger(&args.log);
+    let _telemetry = init_telemetry(&args.log, "autharie-control-plane")?;
 
     info!("allowed origins: {:?}", args.server.allowed_origins);
 
