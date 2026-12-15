@@ -125,7 +125,7 @@ impl Offer {
             },
             Self::Dev => DeploymentResources {
                 cpu_millis: 500,
-                memory_mib: 1024,
+                memory_mib: 512,
                 storage_gib: 5,
             },
             Self::Sandbox => DeploymentResources {
@@ -812,6 +812,18 @@ mod tests {
         assert_eq!("dev".parse::<Offer>().unwrap(), Offer::Dev);
         assert!(!Offer::Dev.is_retired());
         assert!(!open(Offer::Dev, Plan::Enterprise, Some(true)));
+    }
+
+    #[test]
+    fn dev_sizes_its_database_to_fit_beside_the_stack_on_one_dev1_m_node() {
+        assert_eq!(
+            Offer::Dev.resources(),
+            DeploymentResources {
+                cpu_millis: 500,
+                memory_mib: 512,
+                storage_gib: 5,
+            }
+        );
     }
 
     #[test]
