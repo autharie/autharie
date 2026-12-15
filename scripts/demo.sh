@@ -89,6 +89,17 @@ export CUSTOMER_CLOUD_HERALD_ISSUER="${CUSTOMER_CLOUD_HERALD_ISSUER:-}"
 #
 # DEMO_PUBLISH_DNS=1 keeps whatever .env says, publishing included.
 DEMO_ZONE="${DEMO_ZONE:-autharie.local}"
+
+# A portal image is read by a customer's login page, and FerrisKey only lets a
+# page load images over https. The control plane listens in plain http on this
+# machine, so it is also given a name behind the cluster's gateway, which holds
+# the local certificate, and it builds the address of an image from that name.
+# Left alone when customer clouds are on: their clusters call this address, and
+# a name that only resolves on this machine is no use to them.
+CONTROL_PLANE_HOST="api.${DEMO_ZONE}"
+if [ "${CUSTOMER_CLOUD_ENABLED}" != "true" ] && [ -z "${CUSTOMER_CLOUD_CONTROL_PLANE_URL}" ]; then
+    export CUSTOMER_CLOUD_CONTROL_PLANE_URL="https://${CONTROL_PLANE_HOST}:${AUTHARIE_HTTPS_PORT}"
+fi
 DEMO_PUBLISH_DNS="${DEMO_PUBLISH_DNS:-0}"
 if [ "${DEMO_PUBLISH_DNS}" = "1" ]; then
     # Read through Compose, so .env and the environment combine exactly as they
@@ -424,6 +435,57 @@ helm upgrade --install "${RELEASE}" charts/autharie-dataplane \
     --set "agents.enabled=${AGENTS_ENABLED}" \
     --wait --timeout 5m 2>&1 | tail -4 || die "helm install failed"
 
+# The control plane behind the gateway, under its https name: a Service with no
+# selector, pointed at this machine by hand, since nothing in the cluster runs it.
+HOST_ADDRESS=$(kubectl -n kube-system get configmap coredns -o jsonpath='{.data.NodeHosts}' \
+    | awk '$2 == "host.k3d.internal" { print $1 }' | head -1)
+GATEWAY_NAME=$(kubectl -n "${NAMESPACE}" get gateway -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+if [ -n "${HOST_ADDRESS}" ] && [ -n "${GATEWAY_NAME}" ]; then
+    kubectl apply -f - >/dev/null <<ROUTE
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane-host
+  namespace: ${NAMESPACE}
+spec:
+  ports:
+    - name: http
+      port: ${AUTHARIE_API_PORT}
+      targetPort: ${AUTHARIE_API_PORT}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: control-plane-host
+  namespace: ${NAMESPACE}
+  labels:
+    kubernetes.io/service-name: control-plane-host
+addressType: IPv4
+ports:
+  - name: http
+    port: ${AUTHARIE_API_PORT}
+endpoints:
+  - addresses: ["${HOST_ADDRESS}"]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: control-plane-host
+  namespace: ${NAMESPACE}
+spec:
+  parentRefs:
+    - name: ${GATEWAY_NAME}
+  hostnames: ["${CONTROL_PLANE_HOST}"]
+  rules:
+    - backendRefs:
+        - name: control-plane-host
+          port: ${AUTHARIE_API_PORT}
+ROUTE
+    note "control plane also at https://${CONTROL_PLANE_HOST}:${AUTHARIE_HTTPS_PORT} (portal images)"
+else
+    note "no https name for the control plane: portal images will not show on a login page"
+fi
+
 # ------------------------------------------------------------------- new images
 
 if [ "${RESTART_AFTER_INSTALL:-0}" = "1" ]; then
@@ -508,6 +570,10 @@ $( [ "${status}" = "active" ] && printf '\033[1;32m✅ ready\033[0m' || printf '
    hostname resolve, then open it on port ${AUTHARIE_HTTPS_PORT}:
 
      sudo make local-hosts-apply
+
+   The same command makes ${CONTROL_PLANE_HOST} resolve. An image uploaded for a
+   portal page is read from https://${CONTROL_PLANE_HOST}:${AUTHARIE_HTTPS_PORT}, so without it
+   a login page shows no uploaded logo.
 
    A FerrisKey deployment is built from the newest FerrisKey release marked
    available. The catalogue starts empty, so to use an image built locally,
