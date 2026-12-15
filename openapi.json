@@ -9886,7 +9886,7 @@
           "branding"
         ],
         "summary": "upload an image for the portal pages of a deployment",
-        "description": "The body is the image itself, not a form. PNG, JPEG or WebP, at most 2 MB; which of the three is read from its first bytes and the `Content-Type` header is ignored, so an SVG or a text file is refused. A deployment holds at most 50 images. The answer's `url` is public and needs no token: it is what an `image` block of a page carries as its `src`. Needs the permission to change the deployment's email provider.",
+        "description": "The body is the image itself, not a form. PNG, JPEG, WebP or SVG, at most 2 MB; which one is read from the body and the `Content-Type` header is ignored, so a text file is refused. An SVG is one whose root element is `svg`; it is refused when it holds a `script` or `foreignObject` element, an attribute whose name starts with `on`, or a `javascript:` URL. That check is a second line of defence, not a sanitiser: the read answer carries a Content-Security-Policy. A deployment holds at most 50 images. The answer's `url` is public and needs no token: it is what an `image` block of a page carries as its `src`. Needs the permission to change the deployment's email provider.",
         "operationId": "upload_portal_image_handler",
         "parameters": [
           {
@@ -9982,7 +9982,7 @@
             }
           },
           "415": {
-            "description": "The image is not a PNG, a JPEG or a WebP",
+            "description": "The image is not a PNG, a JPEG, a WebP or an SVG, or the SVG holds active content",
             "content": {
               "application/json": {
                 "schema": {
@@ -18048,7 +18048,7 @@
           "branding"
         ],
         "summary": "read an image of a portal page",
-        "description": "Answers without a token, because an `<img>` on a sign-in page cannot send one: the key is the secret. It is 128 random bits, never the image's id, and changes on every upload, so the answer never changes and may be cached for good. The content type is the one read from the first bytes of the image. Answers 404 once the image is deleted.",
+        "description": "Answers without a token, because an `<img>` on a sign-in page cannot send one: the key is the secret. It is 128 random bits, never the image's id, and changes on every upload, so the answer never changes and may be cached for good. The content type is the one read from the body of the image. Every answer carries `nosniff` and a Content-Security-Policy that lets nothing run or load, so an SVG opened directly runs no script. Answers 404 once the image is deleted.",
         "operationId": "portal_image_handler",
         "parameters": [
           {
@@ -18077,6 +18077,12 @@
                 }
               },
               "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -28162,7 +28168,8 @@
         "enum": [
           "image/png",
           "image/jpeg",
-          "image/webp"
+          "image/webp",
+          "image/svg+xml"
         ]
       },
       "PortalImagesResponse": {

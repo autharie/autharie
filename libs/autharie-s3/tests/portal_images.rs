@@ -71,3 +71,27 @@ async fn an_image_is_read_back_byte_for_byte_and_gone_once_deleted() {
     assert_eq!(read.as_deref(), Some(image.as_slice()));
     assert_eq!(after, None);
 }
+
+#[tokio::test]
+async fn an_svg_is_read_back_byte_for_byte() {
+    let Some(config) = config() else {
+        return;
+    };
+    S3AnnouncementImageStore::new(config.clone())
+        .ensure_bucket()
+        .await
+        .expect("a bucket");
+    let store = S3PortalImageStore::new(config);
+    let key = PortalImageKey::generate();
+    let image = PortalImageBytes::try_from(
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>"
+            .to_vec(),
+    )
+    .unwrap();
+
+    store.put(&key, &image).await.expect("written");
+    let read = store.get(&key).await.expect("read");
+    store.delete(&key).await.expect("deleted");
+
+    assert_eq!(read.as_deref(), Some(image.as_slice()));
+}

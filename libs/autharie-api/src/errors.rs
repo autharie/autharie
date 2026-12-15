@@ -755,7 +755,9 @@ impl From<CoreError> for ApiError {
                     reason: value.to_string(),
                 }
             }
-            CoreError::PortalImage(PortalImageError::Unsupported) => {
+            CoreError::PortalImage(
+                PortalImageError::Unsupported | PortalImageError::ActiveContent,
+            ) => {
                 ApiError::UnsupportedMediaType {
                     reason: value.to_string(),
                 }
@@ -1168,6 +1170,10 @@ mod tests {
         );
         assert_eq!(
             status_of(PortalImageError::Unsupported),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            status_of(PortalImageError::ActiveContent),
             StatusCode::UNSUPPORTED_MEDIA_TYPE
         );
         assert_eq!(

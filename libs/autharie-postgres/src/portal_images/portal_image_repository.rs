@@ -1,8 +1,9 @@
 use autharie_domain::{
     CoreError,
     deployments::DeploymentId,
-    images::ImageFormat,
-    portal_images::{PortalImage, PortalImageId, PortalImageKey, ports::PortalImageRepository},
+    portal_images::{
+        PortalImage, PortalImageFormat, PortalImageId, PortalImageKey, ports::PortalImageRepository,
+    },
 };
 use autharie_macros::repository;
 use autharie_persistence::SharedTx;
@@ -13,7 +14,7 @@ type PortalImageRow = (Uuid, Uuid, String, String, i64, DateTime<Utc>);
 
 fn into_image(row: PortalImageRow) -> Result<PortalImage, CoreError> {
     let (id, deployment_id, object_key, content_type, size_bytes, created_at) = row;
-    let format = ImageFormat::from_content_type(&content_type).ok_or_else(|| {
+    let format = PortalImageFormat::from_content_type(&content_type).ok_or_else(|| {
         CoreError::InternalError(format!("unknown portal image type '{content_type}'"))
     })?;
 

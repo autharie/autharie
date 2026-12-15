@@ -261,12 +261,34 @@ fn error_of<T: std::fmt::Debug>(result: Result<T, CoreError>) -> PortalImageErro
 }
 
 #[tokio::test]
+async fn an_uploaded_svg_is_stored_and_read_back_while_one_with_a_script_stores_nothing() {
+    let fixture = Fixture::new();
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec();
+
+    let image = fixture.upload(svg.clone()).await.unwrap();
+    let refused = fixture
+        .upload(b"<svg><script>alert(1)</script></svg>".to_vec())
+        .await;
+
+    assert_eq!(image.format, PortalImageFormat::Svg);
+    assert_eq!(
+        read_portal_image(&fixture.objects, image.key.as_str())
+            .await
+            .unwrap()
+            .format(),
+        PortalImageFormat::Svg
+    );
+    assert_eq!(error_of(refused), PortalImageError::ActiveContent);
+    assert_eq!(fixture.objects.count(), 1);
+}
+
+#[tokio::test]
 async fn an_uploaded_png_is_stored_under_its_key_and_listed() {
     let fixture = Fixture::new();
 
     let image = fixture.upload(png(64)).await.unwrap();
 
-    assert_eq!(image.format, ImageFormat::Png);
+    assert_eq!(image.format, PortalImageFormat::Raster(ImageFormat::Png));
     assert_eq!(image.size_bytes, 64);
     assert_eq!(image.deployment_id, DeploymentId(DEPLOYMENT));
     assert_eq!(fixture.objects.count(), 1);
@@ -281,7 +303,8 @@ async fn an_uploaded_png_is_stored_under_its_key_and_listed() {
 }
 
 #[tokio::test]
-async fn a_body_over_two_megabytes_an_svg_and_a_text_file_are_refused_and_nothing_is_stored() {
+async fn a_body_over_two_megabytes_a_text_file_and_a_foreign_document_are_refused_and_nothing_is_stored()
+ {
     let fixture = Fixture::new();
 
     assert_eq!(
@@ -291,7 +314,7 @@ async fn a_body_over_two_megabytes_an_svg_and_a_text_file_are_refused_and_nothin
         }
     );
     for refused in [
-        b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
+        b"<html><svg></svg></html>".to_vec(),
         b"just some text".to_vec(),
     ] {
         assert_eq!(

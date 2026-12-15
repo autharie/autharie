@@ -51,6 +51,8 @@ async fn pool() -> Option<PgPool> {
     )
 }
 
+const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
 const VIEW_INSTANCES: i64 = 1 << 2;
 
 struct Env {
@@ -350,6 +352,7 @@ async fn an_uploaded_png_is_read_back_at_its_url_without_a_token() {
         "public, max-age=31536000, immutable"
     );
     assert_eq!(read.header("x-content-type-options"), "nosniff");
+    assert_eq!(read.header("content-security-policy"), CSP);
     assert_eq!(env.images.keys().len(), 1);
 
     let unknown = call(
@@ -365,7 +368,7 @@ async fn an_uploaded_png_is_read_back_at_its_url_without_a_token() {
 }
 
 #[tokio::test]
-async fn a_body_over_two_megabytes_an_svg_and_a_text_file_are_refused() {
+async fn a_body_over_two_megabytes_a_text_file_and_an_empty_body_are_refused() {
     let Some(pool) = pool().await else {
         return;
     };
@@ -373,16 +376,12 @@ async fn a_body_over_two_megabytes_an_svg_and_a_text_file_are_refused() {
 
     let too_big = env.upload(png(MAX_IMAGE_BYTES + 1)).await;
     let far_too_big = env.upload(png(2 * MAX_IMAGE_BYTES + 1)).await;
-    let svg = env
-        .upload(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec())
-        .await;
     let text = env.upload(b"just some text".to_vec()).await;
     let empty = env.upload(Vec::new()).await;
     let largest = env.upload(png(MAX_IMAGE_BYTES)).await;
 
     assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(far_too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(svg.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(text.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(empty.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(largest.status, StatusCode::CREATED);
@@ -581,5 +580,105 @@ async fn the_images_of_a_deployment_cannot_be_listed_through_another_organisatio
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
 
     rival.forget().await;
+    env.forget().await;
+}
+
+const SVG: &str = "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><rect width=\"4\" height=\"4\"/></svg>";
+
+#[tokio::test]
+async fn spec_pi_10_an_uploaded_svg_is_read_back_with_its_type_nosniff_and_the_csp() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let env = Env::new(pool).await;
+
+    let created = env.upload(SVG.as_bytes().to_vec()).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.json());
+    let created = created.json();
+    assert_eq!(created["content_type"], "image/svg+xml");
+    assert_eq!(created["size_bytes"], SVG.len());
+    let url = created["url"].as_str().expect("a url").to_string();
+
+    let public = Router::new()
+        .typed_get(portal_image_handler)
+        .with_state(env.app_state());
+    let read = call(&public, Method::GET, path_of(&url), Vec::new()).await;
+    let listed = env.listed(env.deployment).await;
+
+    assert_eq!(read.status, StatusCode::OK);
+    assert_eq!(read.body, SVG.as_bytes());
+    assert_eq!(read.header("content-type"), "image/svg+xml");
+    assert_eq!(read.header("x-content-type-options"), "nosniff");
+    assert_eq!(read.header("content-security-policy"), CSP);
+    assert_eq!(
+        read.header("cache-control"),
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["content_type"], "image/svg+xml");
+
+    env.forget().await;
+}
+
+#[tokio::test]
+async fn spec_pi_11_an_svg_with_active_content_or_another_root_is_refused_and_stores_nothing() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let env = Env::new(pool).await;
+
+    let mut answers = Vec::new();
+    for (body, active) in [
+        ("<svg><script>alert(1)</script></svg>", true),
+        ("<svg xmlns:svg=\"x\"><svg:SCRIPT/></svg>", true),
+        ("<svg onload=\"alert(1)\"></svg>", true),
+        ("<svg><rect ONCLICK=\"x\"/></svg>", true),
+        ("<svg><a xlink:href=\" JaVaScRiPt:alert(1)\"/></svg>", true),
+        ("<svg><foreignObject><div/></foreignObject></svg>", true),
+        ("<?xml version=\"1.0\"?><html><svg/></html>", false),
+        ("<svg><rect", false),
+    ] {
+        answers.push((body, active, env.upload(body.as_bytes().to_vec()).await));
+    }
+
+    for (body, active, reply) in &answers {
+        assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{body}");
+        assert_eq!(
+            reply.json().to_string().contains("active content"),
+            *active,
+            "{body}: {}",
+            reply.json()
+        );
+    }
+    assert!(env.listed(env.deployment).await.is_empty());
+    assert!(env.images.keys().is_empty());
+
+    env.forget().await;
+}
+
+#[tokio::test]
+async fn spec_pi_12_a_png_read_carries_the_content_security_policy_too() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let env = Env::new(pool).await;
+    let created = env.upload(png(64)).await.json();
+    let public = Router::new()
+        .typed_get(portal_image_handler)
+        .with_state(env.app_state());
+
+    let read = call(
+        &public,
+        Method::GET,
+        path_of(created["url"].as_str().unwrap()),
+        Vec::new(),
+    )
+    .await;
+
+    assert_eq!(read.status, StatusCode::OK);
+    assert_eq!(read.header("content-type"), "image/png");
+    assert_eq!(read.header("content-security-policy"), CSP);
+    assert_eq!(read.header("x-content-type-options"), "nosniff");
+
     env.forget().await;
 }
