@@ -85,9 +85,6 @@ pub mod support;
 pub mod quotas;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-pub mod themes;
-
-#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod upgrades;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -154,7 +151,6 @@ pub mod registry {
         pub struct Statement;
         pub struct Support;
         pub struct Subscription;
-        pub struct Theme;
         pub struct Tier;
         pub struct UpgradeRun;
         pub struct Estate;
@@ -232,7 +228,6 @@ mod registry_completeness {
         assert_registered::<domain::Signal>();
         assert_registered::<domain::Smtp>();
         assert_registered::<domain::Support>();
-        assert_registered::<domain::Theme>();
         assert_registered::<domain::UpgradeRun>();
         assert_registered::<domain::Role>();
         assert_registered::<domain::User>();

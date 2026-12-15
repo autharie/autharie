@@ -202,8 +202,8 @@ async fn a_failed_webhooks_relay_does_not_log_the_payload_either() {
 }
 
 #[tokio::test]
-async fn an_smtp_theme_or_iam_outcome_is_forwarded_verbatim_and_never_logged() {
-    for kind in ["smtp", "portal_theme", "iam"] {
+async fn an_smtp_or_iam_outcome_is_forwarded_verbatim_and_never_logged() {
+    for kind in ["smtp", "iam"] {
         let captured = Captured::default();
         let _logs = capture_logs(&captured);
         let deployment_id = Uuid::new_v4();

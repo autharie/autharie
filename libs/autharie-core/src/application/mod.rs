@@ -59,7 +59,6 @@ mod role;
 mod signals;
 pub mod smtp;
 mod support;
-pub mod themes;
 mod traces;
 mod upgrade;
 mod user;
