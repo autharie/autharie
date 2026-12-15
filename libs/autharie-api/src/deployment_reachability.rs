@@ -1,3 +1,4 @@
+use autharie_telemetry::{Peer, TracedSend};
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use autharie_core::signals::{Signal, SignalId, SignalKind, SignalSubject};
 use chrono::Utc;
 use reqwest::{Certificate, Client};
 use tokio::time::interval;
-use tracing::{error, info, warn};
+use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -121,7 +122,12 @@ fn build_client(
 }
 
 async fn check_deployment_reachable(client: &Client, url: &str) -> bool {
-    match client.get(url).timeout(HTTP_TIMEOUT).send().await {
+    match client
+        .get(url)
+        .timeout(HTTP_TIMEOUT)
+        .send_traced(Peer::External)
+        .await
+    {
         Ok(response) => response.status().is_success(),
         Err(_) => false,
     }
@@ -135,107 +141,112 @@ pub async fn run_deployment_reachability_probe(state: AppState, settings: ProbeS
     loop {
         ticker.tick().await;
 
-        let deployments = match state.service.list_all_live_deployments().await {
-            Ok(deployments) => deployments,
+        probe_deployments_once(&state, &settings).await;
+    }
+}
+
+#[instrument(name = "deployment_reachability_probe", skip_all, fields(otel.kind = "internal"))]
+async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
+    let deployments = match state.service.list_all_live_deployments().await {
+        Ok(deployments) => deployments,
+        Err(err) => {
+            error!(%err, "failed to list live deployments for reachability probe");
+            return;
+        }
+    };
+
+    let Some(zone) = state.args.ovh.domain() else {
+        return;
+    };
+
+    let hostnames: Vec<String> = deployments
+        .iter()
+        .map(|deployment| autharie_core::dns::hostname_for(&deployment.name.0, &zone))
+        .collect();
+
+    let addrs: Vec<SocketAddr> = match &settings.via {
+        Some(via) => match tokio::net::lookup_host((via.host(), via.port())).await {
+            Ok(addrs) => addrs.collect(),
             Err(err) => {
-                error!(%err, "failed to list live deployments for reachability probe");
-                continue;
+                // Skipped rather than recorded: the address the probe was
+                // told to use is missing, which says nothing about whether
+                // any deployment is up.
+                warn!(via = via.host(), %err, "cannot resolve the reachability probe address");
+                return;
             }
-        };
+        },
+        None => Vec::new(),
+    };
 
-        let Some(zone) = state.args.ovh.domain() else {
-            continue;
-        };
-
-        let hostnames: Vec<String> = deployments
+    let overrides: Vec<(&str, &[SocketAddr])> = if settings.via.is_some() {
+        hostnames
             .iter()
-            .map(|deployment| autharie_core::dns::hostname_for(&deployment.name.0, &zone))
-            .collect();
+            .map(|hostname| (hostname.as_str(), addrs.as_slice()))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
-        let addrs: Vec<SocketAddr> = match &settings.via {
-            Some(via) => match tokio::net::lookup_host((via.host(), via.port())).await {
-                Ok(addrs) => addrs.collect(),
-                Err(err) => {
-                    // Skipped rather than recorded: the address the probe was
-                    // told to use is missing, which says nothing about whether
-                    // any deployment is up.
-                    warn!(via = via.host(), %err, "cannot resolve the reachability probe address");
-                    continue;
-                }
-            },
-            None => Vec::new(),
+    let client = match build_client(settings.ca.as_ref(), &overrides) {
+        Ok(client) => client,
+        Err(err) => {
+            error!(%err, "failed to build the reachability probe client");
+            return;
+        }
+    };
+
+    for (deployment, hostname) in deployments.into_iter().zip(hostnames) {
+        let health_path = health_path_for_kind(&deployment.kind);
+        let url = ProbeTarget::new(&hostname, health_path, settings.via.as_ref()).url;
+
+        let now = Utc::now();
+        let dedup_key = format!("deployment-unreachable-{}", deployment.id.0);
+
+        let reachable = check_deployment_reachable(&client, &url).await;
+
+        let check = ReachabilityCheck {
+            deployment_id: deployment.id,
+            checked_at: now,
+            reachable,
         };
 
-        let overrides: Vec<(&str, &[SocketAddr])> = if settings.via.is_some() {
-            hostnames
-                .iter()
-                .map(|hostname| (hostname.as_str(), addrs.as_slice()))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        if let Err(err) = state.service.record_reachability_check(check).await {
+            error!(
+                deployment_id = %deployment.id,
+                %err,
+                "failed to record reachability check"
+            );
+        }
 
-        let client = match build_client(settings.ca.as_ref(), &overrides) {
-            Ok(client) => client,
-            Err(err) => {
-                error!(%err, "failed to build the reachability probe client");
-                continue;
-            }
-        };
-
-        for (deployment, hostname) in deployments.into_iter().zip(hostnames) {
-            let health_path = health_path_for_kind(&deployment.kind);
-            let url = ProbeTarget::new(&hostname, health_path, settings.via.as_ref()).url;
-
-            let now = Utc::now();
-            let dedup_key = format!("deployment-unreachable-{}", deployment.id.0);
-
-            let reachable = check_deployment_reachable(&client, &url).await;
-
-            let check = ReachabilityCheck {
-                deployment_id: deployment.id,
-                checked_at: now,
-                reachable,
-            };
-
-            if let Err(err) = state.service.record_reachability_check(check).await {
+        if reachable {
+            if let Err(err) = state.service.close_signal(&dedup_key, now).await {
                 error!(
                     deployment_id = %deployment.id,
                     %err,
-                    "failed to record reachability check"
+                    "failed to close deployment reachability signal"
                 );
             }
+        } else {
+            let message = format!(
+                "Deployment {} at {} did not respond to health check",
+                deployment.name.0, hostname
+            );
 
-            if reachable {
-                if let Err(err) = state.service.close_signal(&dedup_key, now).await {
-                    error!(
-                        deployment_id = %deployment.id,
-                        %err,
-                        "failed to close deployment reachability signal"
-                    );
-                }
-            } else {
-                let message = format!(
-                    "Deployment {} at {} did not respond to health check",
-                    deployment.name.0, hostname
+            let signal = Signal::open(
+                SignalId(Uuid::new_v4()),
+                SignalKind::DeploymentUnreachable,
+                SignalSubject::Deployment { id: deployment.id },
+                dedup_key,
+                message,
+                now,
+            );
+
+            if let Err(err) = state.service.write_signal(signal).await {
+                error!(
+                    deployment_id = %deployment.id,
+                    %err,
+                    "failed to write deployment reachability signal"
                 );
-
-                let signal = Signal::open(
-                    SignalId(Uuid::new_v4()),
-                    SignalKind::DeploymentUnreachable,
-                    SignalSubject::Deployment { id: deployment.id },
-                    dedup_key,
-                    message,
-                    now,
-                );
-
-                if let Err(err) = state.service.write_signal(signal).await {
-                    error!(
-                        deployment_id = %deployment.id,
-                        %err,
-                        "failed to write deployment reachability signal"
-                    );
-                }
             }
         }
     }

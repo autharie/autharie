@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use autharie_macros::traced_queries;
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -46,6 +47,7 @@ impl<'tx> PostgresRolloutEstateRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl RolloutEstateRepository for PostgresRolloutEstateRepository<'_> {
     async fn list_for_rollout(
         &self,

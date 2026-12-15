@@ -8,7 +8,7 @@ use autharie_domain::{
     role::RoleId,
     user::UserId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -63,6 +63,7 @@ impl<'tx> PostgresApiTokenRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl ApiTokenRepository for PostgresApiTokenRepository<'_> {
     async fn lock_organisation(&self, organisation_id: OrganisationId) -> Result<(), CoreError> {
         let mut tx = self.tx.lock().await;

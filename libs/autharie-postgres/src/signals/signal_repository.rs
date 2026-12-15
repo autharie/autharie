@@ -9,7 +9,7 @@ use autharie_domain::{
         ports::{SignalListPage, SignalRepository},
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(Clone, FromRow)]
@@ -89,6 +89,7 @@ impl<'tx> PostgresSignalRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl SignalRepository for PostgresSignalRepository<'_> {
     async fn write(&self, signal: Signal) -> Result<(), CoreError> {
         let (subject_kind, subject_dataplane_id, subject_deployment_id, subject_action_id) =

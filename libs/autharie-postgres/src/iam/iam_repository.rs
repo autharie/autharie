@@ -6,7 +6,7 @@ use autharie_domain::{
         ports::IamRepository,
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -95,6 +95,7 @@ impl<'tx> PostgresIamRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl IamRepository for PostgresIamRepository<'_> {
     async fn open(&self, request: &IamRequest, max_outstanding: usize) -> Result<bool, CoreError> {
         let max_outstanding = i64::try_from(max_outstanding)

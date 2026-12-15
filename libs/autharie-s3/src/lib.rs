@@ -35,7 +35,7 @@ use aws_sdk_s3::{
         LifecycleRule, LifecycleRuleFilter, ServerSideEncryption,
     },
 };
-use tracing::{info, warn};
+use tracing::{info, instrument, warn};
 
 /// Everything that differs between one S3 implementation and the next.
 #[derive(Debug, Clone)]
@@ -173,6 +173,7 @@ where
 }
 
 impl BackupStore for S3ObjectStore {
+    #[instrument(name = "s3.PutObject", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "PutObject"))]
     async fn put(
         &self,
         at: &ObjectLocation,
@@ -197,6 +198,7 @@ impl BackupStore for S3ObjectStore {
         Ok(())
     }
 
+    #[instrument(name = "s3.GetObject", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "GetObject"))]
     async fn get(&self, at: &ObjectLocation) -> Result<Option<Vec<u8>>, ObjectStoreError> {
         let path = at.as_path();
 
@@ -230,6 +232,7 @@ impl BackupStore for S3ObjectStore {
         Ok(Some(bytes.to_vec()))
     }
 
+    #[instrument(name = "s3.ListObjectsV2", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "ListObjectsV2"))]
     async fn list(&self, prefix: &ArchivePrefix) -> Result<Vec<ObjectLocation>, ObjectStoreError> {
         let path = prefix.as_path();
         let mut locations = Vec::new();
@@ -269,6 +272,7 @@ impl BackupStore for S3ObjectStore {
         Ok(locations)
     }
 
+    #[instrument(name = "s3.DeleteObject", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "DeleteObject"))]
     async fn delete(&self, at: &ObjectLocation) -> Result<(), ObjectStoreError> {
         let path = at.as_path();
 
@@ -285,6 +289,7 @@ impl BackupStore for S3ObjectStore {
 }
 
 impl DumpStore for S3ObjectStore {
+    #[instrument(name = "s3.ListObjectsV2", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "ListObjectsV2"))]
     async fn list_dumps(&self, deployment: &DeploymentId) -> Result<Vec<Dump>, ObjectStoreError> {
         let prefix = dump_prefix(deployment);
         let mut dumps = Vec::new();
@@ -317,6 +322,7 @@ impl DumpStore for S3ObjectStore {
 }
 
 impl BackupStoreAdmin for S3ObjectStore {
+    #[instrument(name = "s3.CreateBucket", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "CreateBucket"))]
     async fn ensure_bucket(&self, bucket: &BucketName) -> Result<(), ObjectStoreError> {
         self.create_bucket_if_absent(bucket).await?;
         self.apply_incomplete_upload_rule(bucket).await;

@@ -3,7 +3,7 @@ use std::time::Duration;
 use autharie_core::archive_retention::PurgeReport;
 use autharie_s3::S3ObjectStore;
 use tokio::time::interval;
-use tracing::{error, info};
+use tracing::{error, info, instrument};
 
 use crate::state::AppState;
 
@@ -44,42 +44,58 @@ pub async fn purge_deleted_deployments(state: AppState, archives: Option<S3Objec
     loop {
         ticker.tick().await;
 
-        // Purge deleted deployments if retention is configured
-        if deployment_retention > chrono::Duration::zero() {
-            match state
-                .service
-                .purge_deleted_deployments(archives.as_ref(), deployment_retention)
-                .await
-            {
-                Ok(report) => {
-                    if report != PurgeReport::default() {
-                        info!(
-                            purged = report.purged,
-                            objects = report.objects,
-                            "removed deployments past their retention"
-                        );
-                    }
-                    if report.failed > 0 {
-                        error!(
-                            failed = report.failed,
-                            "deployments past their retention could not be purged"
-                        );
-                    }
-                }
-                Err(err) => error!(%err, "failed to purge deleted deployments"),
-            }
-        }
+        purge_deleted_deployments_once(
+            &state,
+            archives.as_ref(),
+            deployment_retention,
+            check_retention,
+        )
+        .await;
+    }
+}
 
-        // Purge old reachability checks
+#[instrument(name = "purge_deleted_deployments", skip_all, fields(otel.kind = "internal"))]
+async fn purge_deleted_deployments_once(
+    state: &AppState,
+    archives: Option<&S3ObjectStore>,
+    deployment_retention: chrono::Duration,
+    check_retention: chrono::Duration,
+) {
+    // Purge deleted deployments if retention is configured
+    if deployment_retention > chrono::Duration::zero() {
         match state
             .service
-            .purge_old_reachability_checks(check_retention)
+            .purge_deleted_deployments(archives, deployment_retention)
             .await
         {
-            Ok(0) => {}
-            Ok(purged) => info!(purged, "removed reachability checks past their retention"),
-            Err(err) => error!(%err, "failed to purge reachability checks"),
+            Ok(report) => {
+                if report != PurgeReport::default() {
+                    info!(
+                        purged = report.purged,
+                        objects = report.objects,
+                        "removed deployments past their retention"
+                    );
+                }
+                if report.failed > 0 {
+                    error!(
+                        failed = report.failed,
+                        "deployments past their retention could not be purged"
+                    );
+                }
+            }
+            Err(err) => error!(%err, "failed to purge deleted deployments"),
         }
+    }
+
+    // Purge old reachability checks
+    match state
+        .service
+        .purge_old_reachability_checks(check_retention)
+        .await
+    {
+        Ok(0) => {}
+        Ok(purged) => info!(purged, "removed reachability checks past their retention"),
+        Err(err) => error!(%err, "failed to purge reachability checks"),
     }
 }
 
@@ -91,10 +107,15 @@ pub async fn purge_expired_agent_credentials(state: AppState) {
     loop {
         ticker.tick().await;
 
-        match state.service.purge_expired_agent_credentials().await {
-            Ok(0) => {}
-            Ok(purged) => info!(purged, "removed agent credentials past their lifetime"),
-            Err(err) => error!(%err, "failed to purge agent credentials"),
-        }
+        purge_expired_agent_credentials_once(&state).await;
+    }
+}
+
+#[instrument(name = "purge_expired_agent_credentials", skip_all, fields(otel.kind = "internal"))]
+async fn purge_expired_agent_credentials_once(state: &AppState) {
+    match state.service.purge_expired_agent_credentials().await {
+        Ok(0) => {}
+        Ok(purged) => info!(purged, "removed agent credentials past their lifetime"),
+        Err(err) => error!(%err, "failed to purge agent credentials"),
     }
 }

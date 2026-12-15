@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use autharie_core::backups::{drill_schedule::DrillTrigger, ports::BackupService};
 use tokio::time::interval;
-use tracing::{error, info};
+use tracing::{error, info, instrument};
 
 use crate::state::AppState;
 
@@ -28,26 +28,31 @@ pub async fn run_restore_drills(state: AppState) {
     loop {
         ticker.tick().await;
 
-        let due = match state.service.deployments_due_for_drill().await {
-            Ok(due) => due,
-            Err(err) => {
-                error!(%err, "failed to read which deployments are due for a drill");
-                continue;
-            }
-        };
+        run_restore_drills_once(&state).await;
+    }
+}
 
-        for deployment_id in due {
-            match state.service.trigger_drill(deployment_id).await {
-                Ok(DrillTrigger::Queued) => {
-                    info!(deployment = %deployment_id.0, "restore drill triggered")
-                }
-                Ok(DrillTrigger::AttemptedRecently) => {}
-                Err(err) => error!(
-                    %err,
-                    deployment = %deployment_id.0,
-                    "failed to trigger a restore drill"
-                ),
+#[instrument(name = "run_restore_drills", skip_all, fields(otel.kind = "internal"))]
+async fn run_restore_drills_once(state: &AppState) {
+    let due = match state.service.deployments_due_for_drill().await {
+        Ok(due) => due,
+        Err(err) => {
+            error!(%err, "failed to read which deployments are due for a drill");
+            return;
+        }
+    };
+
+    for deployment_id in due {
+        match state.service.trigger_drill(deployment_id).await {
+            Ok(DrillTrigger::Queued) => {
+                info!(deployment = %deployment_id.0, "restore drill triggered")
             }
+            Ok(DrillTrigger::AttemptedRecently) => {}
+            Err(err) => error!(
+                %err,
+                deployment = %deployment_id.0,
+                "failed to trigger a restore drill"
+            ),
         }
     }
 }

@@ -10,7 +10,7 @@ use autharie_domain::{
     },
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 /// Only the two columns that vary per row: `deployment_id` and `metric` are
@@ -36,6 +36,7 @@ impl<'tx> PostgresMetricsRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl MetricsWriteRepository for PostgresMetricsRepository<'_> {
     async fn record_bucket(&self, point: MetricPoint) -> Result<(), CoreError> {
         let metric = point.metric.to_string();
@@ -68,6 +69,7 @@ impl MetricsWriteRepository for PostgresMetricsRepository<'_> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl MetricsReadRepository for PostgresMetricsRepository<'_> {
     async fn series_for_deployment(
         &self,

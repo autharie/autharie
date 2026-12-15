@@ -3,7 +3,7 @@ use std::time::Duration;
 use autharie_core::backups::ports::BackupService;
 use chrono::Utc;
 use tokio::time::interval;
-use tracing::{error, info};
+use tracing::{error, info, instrument};
 
 use crate::state::AppState;
 
@@ -17,37 +17,42 @@ pub async fn run_backup_signal_probe(state: AppState) {
     loop {
         ticker.tick().await;
 
-        let now = Utc::now();
+        probe_backups_once(&state).await;
+    }
+}
 
-        match state.service.find_backup_signals(now).await {
-            Ok(signal_updates) => {
-                for signal_update in signal_updates {
-                    if let Some(signal) = signal_update.signal_to_open {
-                        if let Err(err) = state.service.write_signal(signal).await {
-                            error!(
-                                deployment_id = %signal_update.deployment_id,
-                                %err,
-                                "failed to write backup signal"
-                            );
-                        }
-                    } else if signal_update.should_close
-                        && let Err(err) = state
-                            .service
-                            .close_signal(&signal_update.dedup_key_prefix, now)
-                            .await
-                    {
+#[instrument(name = "backup_signal_probe", skip_all, fields(otel.kind = "internal"))]
+async fn probe_backups_once(state: &AppState) {
+    let now = Utc::now();
+
+    match state.service.find_backup_signals(now).await {
+        Ok(signal_updates) => {
+            for signal_update in signal_updates {
+                if let Some(signal) = signal_update.signal_to_open {
+                    if let Err(err) = state.service.write_signal(signal).await {
                         error!(
                             deployment_id = %signal_update.deployment_id,
                             %err,
-                            "failed to close backup signal"
+                            "failed to write backup signal"
                         );
                     }
+                } else if signal_update.should_close
+                    && let Err(err) = state
+                        .service
+                        .close_signal(&signal_update.dedup_key_prefix, now)
+                        .await
+                {
+                    error!(
+                        deployment_id = %signal_update.deployment_id,
+                        %err,
+                        "failed to close backup signal"
+                    );
                 }
             }
-            Err(err) => {
-                error!(%err, "failed to find backup signals");
-                continue;
-            }
+        }
+        Err(err) => {
+            error!(%err, "failed to find backup signals");
+            return;
         }
     }
 }

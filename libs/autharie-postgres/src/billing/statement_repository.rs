@@ -10,7 +10,7 @@ use autharie_domain::{
     deployments::DeploymentId,
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -160,6 +160,7 @@ impl PostgresStatementRepository<'_> {
     }
 }
 
+#[traced_queries]
 impl StatementRepository for PostgresStatementRepository<'_> {
     async fn insert(&self, statement: &Statement) -> Result<bool, CoreError> {
         let period = statement.period().to_string();

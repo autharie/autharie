@@ -16,7 +16,7 @@ use autharie_domain::{
     organisation::OrganisationId,
     version::Version,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -149,6 +149,7 @@ impl<'tx> PostgresBackupRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl BackupRepository for PostgresBackupRepository<'_> {
     async fn record(&self, backup: Backup) -> Result<(), CoreError> {
         let mut tx = self.tx.lock().await;

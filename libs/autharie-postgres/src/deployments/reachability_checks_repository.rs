@@ -9,7 +9,7 @@ use autharie_domain::{
         reachability_history::{DailyCheckCount, ReachabilityCheck, ReachabilityCheckRepository},
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -26,6 +26,7 @@ impl<'tx> PostgresReachabilityChecksRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl ReachabilityCheckRepository for PostgresReachabilityChecksRepository<'_> {
     async fn record_check(&self, check: ReachabilityCheck) -> Result<(), CoreError> {
         {

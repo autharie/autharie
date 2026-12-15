@@ -6,6 +6,7 @@
 //! with no dependency on herald-core for the same reason the logs adapter
 //! has none.
 
+use autharie_telemetry::{Peer, TracedSend};
 use std::time::Duration;
 
 use autharie_core::{
@@ -69,7 +70,7 @@ impl QuickwitTraceSearchIndex {
             .client
             .post(self.search_url(organisation_id))
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|err| {
                 CoreError::InternalError(format!("failed to search the trace index: {err}"))

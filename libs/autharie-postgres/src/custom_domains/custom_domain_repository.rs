@@ -9,7 +9,7 @@ use autharie_domain::{
     },
     deployments::DeploymentId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 const NAME_INDEX: &str = "idx_custom_domains_name";
@@ -66,6 +66,7 @@ impl<'tx> PostgresCustomDomainRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl CustomDomainRepository for PostgresCustomDomainRepository<'_> {
     async fn insert(&self, domain: &CustomDomain) -> Result<(), CoreError> {
         let inserted = {

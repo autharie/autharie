@@ -1,3 +1,4 @@
+use autharie_telemetry::{Peer, TracedSend};
 use std::collections::HashMap;
 
 use autharie_core::{
@@ -124,7 +125,7 @@ impl WebhookDeliveryIndex for QuickwitLogSearchIndex {
             .client
             .post(self.search_url(organisation_id))
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|err| {
                 CoreError::InternalError(format!("failed to search the delivery index: {err}"))

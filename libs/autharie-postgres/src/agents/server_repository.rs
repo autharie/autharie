@@ -7,6 +7,7 @@ use autharie_domain::{
     },
     deployments::DeploymentId,
 };
+use autharie_macros::traced_queries;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
@@ -66,6 +67,7 @@ fn discovery_column(discovery: Option<&Discovery>) -> Result<Option<Value>, Core
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl AgentServerRepository for PostgresAgentRepository<'_> {
     async fn list_servers(
         &self,

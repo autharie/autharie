@@ -25,6 +25,7 @@ use autharie_domain::{
         value_objects::DataPlaneId,
     },
 };
+use autharie_telemetry::{Peer, TracedSend};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -70,7 +71,7 @@ impl RealmAdmin {
                 ("username", self.admin_username.as_str()),
                 ("password", self.admin_password.as_str()),
             ])
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| format!("could not reach the identity provider in the realm: {e}"))?;
 
@@ -147,7 +148,7 @@ impl FerrisKeyHeraldIdentities {
                 self.realm.base_url, self.realm.realm
             ))
             .bearer_auth(token)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| Self::failed("list the realm's clients", e))?;
 
@@ -181,7 +182,7 @@ impl FerrisKeyHeraldIdentities {
                 self.realm.base_url, self.realm.realm
             ))
             .bearer_auth(token)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| Self::failed("remove a client", e))?;
 
@@ -212,7 +213,7 @@ impl FerrisKeyHeraldIdentities {
                 self.realm.base_url, self.realm.realm
             ))
             .bearer_auth(token)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| Self::failed("list the realm's users", e))?;
 
@@ -277,7 +278,7 @@ impl HeraldIdentityProvisioner for FerrisKeyHeraldIdentities {
                 // somebody: nothing here should be able to take a password.
                 "direct_access_grants_enabled": false,
             }))
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| Self::failed("create a client", e))?;
 

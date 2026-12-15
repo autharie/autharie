@@ -5,7 +5,7 @@ use autharie_domain::{
         value_objects::DataPlaneId,
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::Utc;
 
@@ -38,6 +38,7 @@ impl<'tx> PostgresClusterInventory<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl ClusterInventory for PostgresClusterInventory<'_> {
     async fn record(
         &self,

@@ -7,7 +7,7 @@ use autharie_domain::{
     backups::dumps::{DumpName, DumpRestore, DumpRestoreRepository, DumpRestoreStatus},
     deployments::DeploymentId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 const ONE_IN_FLIGHT: &str = "dump_restores_one_in_flight";
@@ -55,6 +55,7 @@ impl<'tx> PostgresDumpRestoreRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl DumpRestoreRepository for PostgresDumpRestoreRepository<'_> {
     async fn request(
         &self,

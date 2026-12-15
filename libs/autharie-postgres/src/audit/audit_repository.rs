@@ -8,7 +8,7 @@ use autharie_domain::audit::{
     AuditTarget, AuditTargetKind, ports::AuditRepository,
 };
 use autharie_domain::organisation::OrganisationId;
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -73,6 +73,7 @@ impl<'tx> PostgresAuditRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl AuditRepository for PostgresAuditRepository<'_> {
     async fn append(&self, entry: AuditEntry) -> Result<(), CoreError> {
         let (actor_type, actor_user_id, actor_client_id) = actor_to_row(&entry.actor);

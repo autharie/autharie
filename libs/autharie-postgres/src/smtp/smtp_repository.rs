@@ -8,7 +8,7 @@ use autharie_domain::{
         SmtpSettings, SmtpState, SmtpUsername, StoredSmtp, ports::SmtpRepository,
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -119,6 +119,7 @@ impl<'tx> PostgresSmtpRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl SmtpRepository for PostgresSmtpRepository<'_> {
     async fn next_revision(
         &self,

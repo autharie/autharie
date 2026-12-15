@@ -540,6 +540,7 @@ dependencies = [
  "autharie-ovh",
  "autharie-s3",
  "autharie-stripe",
+ "autharie-telemetry",
  "autharie-transit",
  "axum",
  "axum-extra",
@@ -581,6 +582,7 @@ dependencies = [
 name = "autharie-auth"
 version = "0.1.0"
 dependencies = [
+ "autharie-telemetry",
  "base64 0.22.1",
  "chrono",
  "httpmock",
@@ -623,6 +625,7 @@ dependencies = [
  "autharie-postgres",
  "autharie-s3",
  "autharie-scaleway",
+ "autharie-telemetry",
  "autharie-transit",
  "chrono",
  "futures",
@@ -806,6 +809,7 @@ name = "autharie-ovh"
 version = "0.1.0"
 dependencies = [
  "autharie-domain",
+ "autharie-telemetry",
  "httpmock",
  "reqwest 0.12.28",
  "serde",
@@ -871,6 +875,7 @@ name = "autharie-scaleway"
 version = "0.1.0"
 dependencies = [
  "autharie-domain",
+ "autharie-telemetry",
  "chrono",
  "httpmock",
  "reqwest 0.12.28",
@@ -888,6 +893,7 @@ name = "autharie-stripe"
 version = "0.1.0"
 dependencies = [
  "autharie-domain",
+ "autharie-telemetry",
  "chrono",
  "hex",
  "hmac 0.12.1",
@@ -903,10 +909,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "autharie-telemetry"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "reqwest 0.12.28",
+ "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "autharie-transit"
 version = "0.1.0"
 dependencies = [
  "autharie-domain",
+ "autharie-telemetry",
  "base64 0.22.1",
  "reqwest 0.12.28",
  "serde",

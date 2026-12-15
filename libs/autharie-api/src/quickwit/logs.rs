@@ -7,6 +7,7 @@
 //! shape. The two happen to speak to the same Quickwit, over the same HTTP
 //! API, and nothing beyond that is shared.
 
+use autharie_telemetry::{Peer, TracedSend};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -78,7 +79,7 @@ impl QuickwitLogSearchIndex {
             .client
             .post(self.search_url(organisation_id))
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|err| {
                 CoreError::InternalError(format!("failed to group the log index: {err}"))
@@ -133,7 +134,7 @@ impl QuickwitLogSearchIndex {
             .client
             .post(self.search_url(organisation_id))
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|err| {
                 CoreError::InternalError(format!("failed to fetch a signature's sample: {err}"))
@@ -394,7 +395,7 @@ impl LogSearchIndex for QuickwitLogSearchIndex {
             .client
             .post(self.search_url(organisation_id))
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|err| {
                 CoreError::InternalError(format!("failed to search the log index: {err}"))

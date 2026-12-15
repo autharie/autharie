@@ -6,7 +6,7 @@ use autharie_domain::{
     },
     deployments::DeploymentId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -122,6 +122,7 @@ impl<'tx> PostgresAgentRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl AgentRepository for PostgresAgentRepository<'_> {
     async fn settings(
         &self,

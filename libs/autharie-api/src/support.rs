@@ -1,3 +1,4 @@
+use autharie_telemetry::{Peer, TracedSend};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use autharie_egress::{EgressError, GuardedClient, Settings, read_capped};
@@ -96,7 +97,7 @@ impl SupportRuntime {
             .header(DELIVERY_HEADER, delivery.to_string())
             .header(SIGNATURE_HEADER, signature(&self.secret, timestamp, body))
             .body(body.to_vec())
-            .send()
+            .send_traced(Peer::External)
             .await
             .map_err(|error| EgressError::classify(&error))?;
         let status = response.status();

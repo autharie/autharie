@@ -17,7 +17,7 @@ use autharie_domain::{
     organisation::OrganisationId,
     user::UserId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(Deserialize)]
@@ -294,6 +294,7 @@ fn page(
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl AnnouncementRepository for PostgresAnnouncementRepository<'_> {
     async fn insert(&self, announcement: &Announcement) -> Result<(), CoreError> {
         {

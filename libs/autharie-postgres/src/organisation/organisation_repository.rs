@@ -18,7 +18,7 @@ use autharie_domain::{
     role::{Role, RoleId},
     user::UserId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 /// Database row representation for organisations table
@@ -107,6 +107,7 @@ impl<'tx> PostgresOrganisationRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl OrganisationRepository for PostgresOrganisationRepository<'_> {
     async fn lock_instance_count(&self, id: &OrganisationId) -> Result<(), CoreError> {
         let mut tx = self.tx.lock().await;
@@ -716,6 +717,7 @@ impl OrganisationRepository for PostgresOrganisationRepository<'_> {
 /// The same struct answers both: an invitation lives in the organisation's
 /// own transaction, and giving it a second repository type would mean two
 /// handles on one unit of work.
+#[traced_queries]
 impl InvitationRepository for PostgresOrganisationRepository<'_> {
     async fn save_invitation(
         &self,

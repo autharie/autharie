@@ -25,7 +25,7 @@ use autharie_domain::{
     organisation::OrganisationId,
     version::Version,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 const FLEET_CAP_LOCK: &str = "platform-fleet-cap";
@@ -184,6 +184,7 @@ impl<'tx> PostgresDataPlaneRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
     async fn find_by_id(&self, id: &DataPlaneId) -> Result<Option<DataPlane>, CoreError> {
         let row = {
@@ -1097,6 +1098,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl DataPlaneFailures for PostgresDataPlaneRepository<'_> {
     async fn mark_failed(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
         let mut tx = self.tx.lock().await;

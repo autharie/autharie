@@ -13,7 +13,7 @@ use autharie_core::{
 };
 use autharie_transit::TransitKeyProvider;
 use tokio::time::{MissedTickBehavior, interval};
-use tracing::{error, info};
+use tracing::{error, info, instrument};
 
 pub async fn run_customer_cluster_worker(args: Arc<Args>, state: AppState) {
     if !args.cluster_worker_active() {
@@ -49,11 +49,7 @@ async fn provision_loop(worker: &Worker, every: Duration) {
     loop {
         ticker.tick().await;
 
-        match worker.provision_pending().await {
-            Ok(report) if report == ProvisionReport::default() => {}
-            Ok(report) => info!(?report, "provisioning customer clusters finished a pass"),
-            Err(err) => error!(%err, "failed to provision customer clusters"),
-        }
+        provision_customer_clusters_once(worker).await;
     }
 }
 
@@ -63,11 +59,7 @@ async fn reshape_loop(worker: &Worker, every: Duration) {
     loop {
         ticker.tick().await;
 
-        match worker.reshape_pending().await {
-            Ok(report) if report == ReshapeReport::default() => {}
-            Ok(report) => info!(?report, "reshaping platform clusters finished a pass"),
-            Err(err) => error!(%err, "failed to reshape platform clusters"),
-        }
+        reshape_platform_clusters_once(worker).await;
     }
 }
 
@@ -77,11 +69,34 @@ async fn teardown_loop(worker: &Worker, every: Duration) {
     loop {
         ticker.tick().await;
 
-        match worker.teardown_released().await {
-            Ok(report) if report == TeardownReport::default() => {}
-            Ok(report) => info!(?report, "releasing customer clusters finished a pass"),
-            Err(err) => error!(%err, "failed to release customer clusters"),
-        }
+        release_customer_clusters_once(worker).await;
+    }
+}
+
+#[instrument(name = "provision_customer_clusters", skip_all, fields(otel.kind = "internal"))]
+async fn provision_customer_clusters_once(worker: &Worker) {
+    match worker.provision_pending().await {
+        Ok(report) if report == ProvisionReport::default() => {}
+        Ok(report) => info!(?report, "provisioning customer clusters finished a pass"),
+        Err(err) => error!(%err, "failed to provision customer clusters"),
+    }
+}
+
+#[instrument(name = "reshape_platform_clusters", skip_all, fields(otel.kind = "internal"))]
+async fn reshape_platform_clusters_once(worker: &Worker) {
+    match worker.reshape_pending().await {
+        Ok(report) if report == ReshapeReport::default() => {}
+        Ok(report) => info!(?report, "reshaping platform clusters finished a pass"),
+        Err(err) => error!(%err, "failed to reshape platform clusters"),
+    }
+}
+
+#[instrument(name = "release_customer_clusters", skip_all, fields(otel.kind = "internal"))]
+async fn release_customer_clusters_once(worker: &Worker) {
+    match worker.teardown_released().await {
+        Ok(report) if report == TeardownReport::default() => {}
+        Ok(report) => info!(?report, "releasing customer clusters finished a pass"),
+        Err(err) => error!(%err, "failed to release customer clusters"),
     }
 }
 

@@ -14,7 +14,7 @@ use autharie_domain::{
     organisation::{OrganisationId, value_objects::Plan},
     version::Version,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -172,6 +172,7 @@ impl<'tx> PostgresReleaseRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl ReleaseRepository for PostgresReleaseRepository<'_> {
     async fn insert(&self, release: Release) -> Result<(), CoreError> {
         let kind = release.id.kind.to_string();

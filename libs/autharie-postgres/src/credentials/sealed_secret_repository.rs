@@ -7,7 +7,7 @@ use autharie_domain::{
     },
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use uuid::Uuid;
 
@@ -66,6 +66,7 @@ impl<'tx> PostgresSealedSecretRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl SealedSecretRepository for PostgresSealedSecretRepository<'_> {
     async fn insert(&self, credential: &SealedCredential) -> Result<(), CoreError> {
         let key_version = i32::try_from(credential.sealed.key.version.value()).map_err(|_| {

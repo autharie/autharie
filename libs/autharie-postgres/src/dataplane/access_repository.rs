@@ -6,7 +6,7 @@ use autharie_domain::{
     },
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use uuid::Uuid;
 
@@ -30,6 +30,7 @@ fn failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> CoreError {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl DataPlaneAccessRepository for PostgresDataPlaneAccessRepository<'_> {
     async fn allowed(&self, dataplane_id: &DataPlaneId) -> Result<Vec<OrganisationId>, CoreError> {
         let mut tx = self.tx.lock().await;

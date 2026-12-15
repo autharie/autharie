@@ -7,7 +7,7 @@ use autharie_domain::{
     },
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use uuid::Uuid;
 
@@ -130,6 +130,7 @@ impl TryFrom<AccountRow> for BillingAccount {
     }
 }
 
+#[traced_queries]
 impl BillingAccountRepository for PostgresBillingAccountRepository<'_> {
     async fn find(
         &self,
