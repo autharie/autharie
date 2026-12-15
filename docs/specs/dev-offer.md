@@ -41,7 +41,7 @@ Decisions taken on 2026-12-13:
 
 `offers`, `features`, `dataplane` (domain):
 
-- `Offer::Dev`, between `Launch` and `Sandbox` in `ALL`. `mode` dedicated, `blueprint` `Some(Dev)`, `topology` single, `database` managed, `access` `Flag(Feature::OfferDev)`, `resources` 500 millicores, 1024 MiB, 5 GiB.
+- `Offer::Dev`, between `Launch` and `Sandbox` in `ALL`. `mode` dedicated, `blueprint` `Some(Dev)`, `topology` single, `database` managed, `access` `Flag(Feature::OfferDev)`, `resources` 500 millicores, 512 MiB, 5 GiB. The database gets these as requests and twice the memory as its limit; at 1024 MiB its `initdb` pod did not fit on the `DEV1-M` beside the data plane stack (2026-12-15).
 - `Feature::OfferDev` (`offer_dev`).
 - `ClusterBlueprint::Dev` (`dev`). `PlatformShapes` gains `dev`.
 - `ResourceKind::SecurityGroup` (`security_group`).
