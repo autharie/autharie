@@ -426,16 +426,41 @@ pub struct TemplateRef {
     pub id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PageEntry {
-    pub page_type: String,
-    pub customised: bool,
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ThemeEntry {
+    pub id: String,
+    pub name: String,
+    pub tokens: Value,
+    pub live: bool,
+    pub customised_pages: Vec<String>,
+}
+
+impl fmt::Debug for ThemeEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ThemeEntry")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("tokens", &"<redacted>")
+            .field("live", &self.live)
+            .field("customised_pages", &self.customised_pages)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PageList {
-    pub items: Vec<PageEntry>,
+pub struct ThemeList {
+    pub active_theme_id: Option<String>,
+    pub items: Vec<ThemeEntry>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ThemeRef {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Done {}
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct PageDetail {
@@ -486,9 +511,11 @@ pub enum IamResult {
     Variables(Variables),
     Exported(Exported),
     TemplateRef(TemplateRef),
-    Pages(PageList),
     Page(Box<PageDetail>),
     PageRef(PageRef),
+    Themes(ThemeList),
+    ThemeRef(ThemeRef),
+    Done(Done),
 }
 
 impl IamResult {
@@ -1126,24 +1153,6 @@ mod tests {
 
     #[test]
     fn spec_iam_portal_pages_4_the_page_results_carry_exactly_the_contract_shapes() {
-        assert_eq!(
-            sealed(&IamResult::Pages(PageList {
-                items: vec![
-                    PageEntry {
-                        page_type: "login".to_string(),
-                        customised: true
-                    },
-                    PageEntry {
-                        page_type: "register".to_string(),
-                        customised: false
-                    }
-                ]
-            })),
-            json!({ "items": [
-                { "page_type": "login", "customised": true },
-                { "page_type": "register", "customised": false }
-            ] })
-        );
         let detail = IamResult::Page(Box::new(PageDetail {
             page_type: "login".to_string(),
             tree: json!([{ "k": "secretvalue" }]),
@@ -1159,5 +1168,47 @@ mod tests {
             })),
             json!({ "page_type": "login" })
         );
+    }
+
+    #[test]
+    fn spec_themes_1_the_theme_results_carry_exactly_the_contract_shapes() {
+        let entry = ThemeEntry {
+            id: "t1".to_string(),
+            name: "Noel".to_string(),
+            tokens: json!({ "colors": { "links": "secretcolour" } }),
+            live: true,
+            customised_pages: vec!["login".to_string(), "forgot_password".to_string()],
+        };
+        let list = IamResult::Themes(ThemeList {
+            active_theme_id: Some("t1".to_string()),
+            items: vec![entry],
+        });
+
+        assert_eq!(
+            sealed(&list),
+            json!({
+                "active_theme_id": "t1",
+                "items": [{
+                    "id": "t1", "name": "Noel",
+                    "tokens": { "colors": { "links": "secretcolour" } },
+                    "live": true, "customised_pages": ["login", "forgot_password"]
+                }]
+            })
+        );
+        assert!(!format!("{list:?} {list:#?}").contains("secret"));
+        assert_eq!(
+            sealed(&IamResult::Themes(ThemeList {
+                active_theme_id: None,
+                items: Vec::new()
+            })),
+            json!({ "active_theme_id": null, "items": [] })
+        );
+        assert_eq!(
+            sealed(&IamResult::ThemeRef(ThemeRef {
+                id: "t1".to_string()
+            })),
+            json!({ "id": "t1" })
+        );
+        assert_eq!(sealed(&IamResult::Done(Done {})), json!({}));
     }
 }

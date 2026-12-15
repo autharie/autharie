@@ -16,6 +16,7 @@ pub mod ferriskey_iam;
 pub mod ferriskey_organisation;
 pub mod ferriskey_portal_page;
 pub mod ferriskey_portal_theme;
+pub mod ferriskey_portal_themes;
 pub mod ferriskey_realm;
 pub mod ferriskey_role;
 pub mod ferriskey_smtp;

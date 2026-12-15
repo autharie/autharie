@@ -374,9 +374,20 @@ mod tests {
                 "structure": { "children": [] }
             }),
             json!({ "type": "email_templates.delete", "id": REQUEST }),
-            json!({ "type": "portal_pages.list" }),
-            json!({ "type": "portal_pages.get", "page_type": "login" }),
-            json!({ "type": "portal_pages.put", "page_type": "login", "tree": [] }),
+            json!({ "type": "portal_pages.get", "theme_id": REQUEST, "page_type": "login" }),
+            json!({
+                "type": "portal_pages.put", "theme_id": REQUEST, "page_type": "login",
+                "tree": []
+            }),
+            json!({ "type": "portal_themes.list" }),
+            json!({ "type": "portal_themes.create", "name": "Noel" }),
+            json!({ "type": "portal_themes.update", "theme_id": REQUEST, "name": "Noel" }),
+            json!({ "type": "portal_themes.delete", "theme_id": REQUEST }),
+            json!({
+                "type": "portal_themes.activate", "theme_id": REQUEST,
+                "fill": { "login": [] }
+            }),
+            json!({ "type": "portal_themes.deactivate" }),
         ] {
             let port = Arc::new(FakeInstance::default());
             let mut good = payload("2026-10-24T12:05:00Z");
@@ -402,8 +413,13 @@ mod tests {
             }),
             json!({ "type": "email_templates.export", "id": REQUEST, "format": "pdf" }),
             json!({ "type": "email_templates.delete", "id": "nope" }),
-            json!({ "type": "portal_pages.put", "page_type": "login", "tree": {} }),
-            json!({ "type": "portal_pages.get", "page_type": "nope" }),
+            json!({
+                "type": "portal_pages.put", "theme_id": REQUEST, "page_type": "login",
+                "tree": {}
+            }),
+            json!({ "type": "portal_pages.get", "theme_id": REQUEST, "page_type": "nope" }),
+            json!({ "type": "portal_pages.get", "page_type": "login" }),
+            json!({ "type": "portal_themes.create", "name": "" }),
         ] {
             let port = Arc::new(FakeInstance::default());
             let mut bad = payload("2026-10-24T12:05:00Z");

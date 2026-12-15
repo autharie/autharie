@@ -3,39 +3,63 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::domain::agents::AgentsError;
-use crate::domain::iam::result::{IamResult, PageDetail, PageEntry, PageList, PageRef};
+use crate::domain::iam::result::{IamResult, PageDetail, PageRef};
 use crate::domain::iam::{IamError, IamOperation, PageTree, PortalPageType};
 
 use crate::infrastructure::ferriskey_agents::{Caller, failure, segment};
-use crate::infrastructure::ferriskey_webhooks::ApiRequest;
+use crate::infrastructure::ferriskey_webhooks::{ApiFailure, ApiRequest};
+
+const THEME_NOT_FOUND: &str = "The theme was not found.";
 
 fn into_error(error: AgentsError) -> IamError {
     match error {
         AgentsError::Retry { message } => IamError::Retry { message },
         AgentsError::Rejected { message } => IamError::Rejected { message },
-        AgentsError::NotFound => IamError::rejected("the realm or the portal theme was not found"),
+        AgentsError::NotFound => IamError::rejected("the realm was not found"),
     }
 }
 
-fn malformed() -> IamError {
+pub(super) fn theme_failure(error: ApiFailure) -> IamError {
+    match error {
+        ApiFailure::Rejected { status: 404, .. } => IamError::rejected(THEME_NOT_FOUND),
+        other => into_error(failure(other)),
+    }
+}
+
+pub(super) fn malformed() -> IamError {
     IamError::rejected("FerrisKey answered a portal theme in a shape the operator does not know")
 }
 
-async fn send<C: Caller>(caller: &C, request: ApiRequest) -> Result<Value, IamError> {
+pub(super) async fn send<C: Caller>(caller: &C, request: ApiRequest) -> Result<Value, IamError> {
     caller
         .call(&request)
         .await
         .map_err(|error| into_error(failure(error)))
 }
 
-fn portal_path(realm: &str) -> Result<String, IamError> {
+pub(super) async fn send_to_theme<C: Caller>(
+    caller: &C,
+    request: ApiRequest,
+) -> Result<Value, IamError> {
+    caller.call(&request).await.map_err(theme_failure)
+}
+
+pub(super) fn portal_path(realm: &str) -> Result<String, IamError> {
     Ok(format!(
         "/realms/{}/portal",
         segment(realm).map_err(into_error)?
     ))
 }
 
-fn node(body: &Value) -> &Value {
+pub(super) fn theme_path(realm: &str, theme_id: Uuid) -> Result<String, IamError> {
+    Ok(format!(
+        "{}/themes/{}",
+        portal_path(realm)?,
+        theme_id.hyphenated()
+    ))
+}
+
+pub(super) fn node(body: &Value) -> &Value {
     if body["data"].is_object() {
         &body["data"]
     } else {
@@ -43,131 +67,58 @@ fn node(body: &Value) -> &Value {
     }
 }
 
-fn theme_id_of(id: &str) -> Result<Uuid, IamError> {
-    Uuid::parse_str(id).map_err(|_| malformed())
+pub(super) fn page_path(
+    realm: &str,
+    theme_id: Uuid,
+    page_type: PortalPageType,
+) -> Result<String, IamError> {
+    Ok(format!(
+        "{}/pages/{}",
+        theme_path(realm, theme_id)?,
+        page_type.as_str()
+    ))
 }
 
-async fn first_theme<C: Caller>(caller: &C, realm: &str) -> Result<Uuid, IamError> {
-    let theme_path = format!("{}/theme", portal_path(realm)?);
-    let stored = send(caller, ApiRequest::new(Method::GET, theme_path.clone())).await?;
-    let tokens = node(&stored);
-    if !tokens.is_object() {
-        return Err(malformed());
-    }
-    let created = send(
-        caller,
-        ApiRequest::new(Method::PUT, theme_path).body(json!({ "config": tokens })),
-    )
-    .await?;
-
-    theme_id_of(node(&created)["id"].as_str().ok_or_else(malformed)?)
-}
-
-struct Active {
-    theme_id: Option<Uuid>,
-    tree: Value,
-}
-
-async fn active<C: Caller>(
+pub(super) async fn put_page<C: Caller>(
     caller: &C,
     realm: &str,
+    theme_id: Uuid,
     page_type: PortalPageType,
-) -> Result<Active, IamError> {
-    let body = send(
+    tree: &PageTree,
+) -> Result<Value, IamError> {
+    send_to_theme(
         caller,
-        ApiRequest::new(Method::GET, format!("{}/active", portal_path(realm)?))
-            .query("page_type", page_type.as_str()),
+        ApiRequest::new(Method::PUT, page_path(realm, theme_id, page_type)?)
+            .body(json!({ "tree": tree.as_value() })),
     )
-    .await?;
-    let found = node(&body);
-    let theme_id = match found.get("theme_id") {
-        Some(Value::Null) => None,
-        Some(Value::String(id)) => Some(theme_id_of(id)?),
-        _ => return Err(malformed()),
-    };
-
-    Ok(Active {
-        theme_id,
-        tree: if found["page_tree"].is_array() {
-            found["page_tree"].clone()
-        } else {
-            json!([])
-        },
-    })
+    .await
 }
 
 async fn get<C: Caller>(
     caller: &C,
     realm: &str,
+    theme_id: Uuid,
     page_type: PortalPageType,
 ) -> Result<PageDetail, IamError> {
+    let body = send_to_theme(
+        caller,
+        ApiRequest::new(Method::GET, theme_path(realm, theme_id)?),
+    )
+    .await?;
+    let pages = &node(&body)["pages"];
+    if !pages.is_object() {
+        return Err(malformed());
+    }
+    let tree = &pages[page_type.theme_key()];
+
     Ok(PageDetail {
         page_type: page_type.as_str().to_string(),
-        tree: active(caller, realm, page_type).await?.tree,
+        tree: if tree.is_array() {
+            tree.clone()
+        } else {
+            json!([])
+        },
     })
-}
-
-async fn list<C: Caller>(caller: &C, realm: &str) -> Result<PageList, IamError> {
-    let theme_id = active(caller, realm, PortalPageType::Login).await?.theme_id;
-    let theme = match theme_id {
-        Some(id) => {
-            let body = send(
-                caller,
-                ApiRequest::new(
-                    Method::GET,
-                    format!("{}/themes/{}", portal_path(realm)?, id.hyphenated()),
-                ),
-            )
-            .await?;
-            let found = node(&body);
-            if !found["pages"].is_object() {
-                return Err(malformed());
-            }
-            Some(found["pages"].clone())
-        }
-        None => None,
-    };
-
-    Ok(PageList {
-        items: PortalPageType::ALL
-            .into_iter()
-            .map(|page_type| PageEntry {
-                page_type: page_type.as_str().to_string(),
-                customised: theme.as_ref().is_some_and(|pages| {
-                    pages[page_type.theme_key()]
-                        .as_array()
-                        .is_some_and(|tree| !tree.is_empty())
-                }),
-            })
-            .collect(),
-    })
-}
-
-async fn put<C: Caller>(
-    caller: &C,
-    realm: &str,
-    page_type: PortalPageType,
-    tree: &PageTree,
-) -> Result<(), IamError> {
-    let theme_id = match active(caller, realm, page_type).await?.theme_id {
-        Some(id) => id,
-        None => first_theme(caller, realm).await?,
-    };
-    send(
-        caller,
-        ApiRequest::new(
-            Method::PUT,
-            format!(
-                "{}/themes/{}/pages/{}",
-                portal_path(realm)?,
-                theme_id.hyphenated(),
-                page_type.as_str()
-            ),
-        )
-        .body(json!({ "tree": tree.as_value() })),
-    )
-    .await
-    .map(|_| ())
 }
 
 pub(super) async fn run<C: Caller>(
@@ -176,12 +127,18 @@ pub(super) async fn run<C: Caller>(
     operation: &IamOperation,
 ) -> Result<IamResult, IamError> {
     match operation {
-        IamOperation::PortalPagesList => list(caller, realm).await.map(IamResult::Pages),
-        IamOperation::PortalPagesGet { page_type } => get(caller, realm, *page_type)
+        IamOperation::PortalPagesGet {
+            theme_id,
+            page_type,
+        } => get(caller, realm, *theme_id, *page_type)
             .await
             .map(|detail| IamResult::Page(Box::new(detail))),
-        IamOperation::PortalPagesPut { page_type, tree } => {
-            put(caller, realm, *page_type, tree).await?;
+        IamOperation::PortalPagesPut {
+            theme_id,
+            page_type,
+            tree,
+        } => {
+            put_page(caller, realm, *theme_id, *page_type, tree).await?;
             Ok(IamResult::PageRef(PageRef {
                 page_type: page_type.as_str().to_string(),
             }))
@@ -197,38 +154,29 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::infrastructure::ferriskey_webhooks::ApiFailure;
 
     const THEME: &str = "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a55";
+    const OTHER: &str = "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a66";
 
-    type Logged = (Method, String, Vec<(&'static str, String)>, Option<Value>);
+    type Logged = (Method, String, Option<Value>);
 
     struct Fake {
         log: Mutex<Vec<Logged>>,
-        theme: Mutex<Option<&'static str>>,
         pages: Value,
-        tokens: Value,
         wrapped: bool,
         failure: Option<ApiFailure>,
         failing_put: Option<ApiFailure>,
     }
 
     impl Fake {
-        fn new() -> Self {
+        fn new(pages: Value) -> Self {
             Self {
                 log: Mutex::new(Vec::new()),
-                theme: Mutex::new(None),
-                pages: json!({}),
-                tokens: json!({ "colors": { "primaryButton": "#112233" } }),
+                pages,
                 wrapped: false,
                 failure: None,
                 failing_put: None,
             }
-        }
-
-        fn with_theme(self, pages: Value) -> Self {
-            *self.theme.lock().unwrap() = Some(THEME);
-            Self { pages, ..self }
         }
 
         fn wrapping(mut self) -> Self {
@@ -251,7 +199,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(method, path, _, _)| {
+                .map(|(method, path, _)| {
                     (
                         method.to_string(),
                         path.trim_start_matches("/realms/acme").to_string(),
@@ -260,21 +208,12 @@ mod tests {
                 .collect()
         }
 
-        fn queries(&self) -> Vec<Vec<(&'static str, String)>> {
-            self.log
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|call| call.2.clone())
-                .collect()
-        }
-
         fn bodies(&self) -> Vec<Option<Value>> {
             self.log
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|call| call.3.clone())
+                .map(|call| call.2.clone())
                 .collect()
         }
     }
@@ -284,52 +223,19 @@ mod tests {
             self.log.lock().unwrap().push((
                 request.method.clone(),
                 request.path.clone(),
-                request.query.clone(),
                 request.body.clone(),
             ));
             if let Some(failure) = &self.failure {
                 return Err(failure.clone());
             }
             let path = request.path.trim_start_matches("/realms/acme");
-            let theme = *self.theme.lock().unwrap();
-            if path == "/portal/active" {
-                let asked = request
-                    .query
-                    .iter()
-                    .find(|(key, _)| *key == "page_type")
-                    .map(|(_, value)| value.as_str())
-                    .unwrap_or_default();
-                let key = PortalPageType::ALL
-                    .into_iter()
-                    .find(|page| page.as_str() == asked)
-                    .map(PortalPageType::theme_key)
-                    .unwrap_or_default();
-                let tree = if theme.is_some() && self.pages[key].is_array() {
-                    self.pages[key].clone()
-                } else if theme.is_some() {
-                    Value::Null
-                } else {
-                    json!([])
-                };
-                let answer = json!({
-                    "theme_id": theme, "design_tokens": {}, "layout_id": null,
-                    "page_tree": tree
-                });
-                return Ok(if self.wrapped {
-                    json!({ "data": answer })
-                } else {
-                    answer
-                });
-            }
-            if path == "/portal/theme" && request.method == Method::GET {
-                return Ok(json!({ "data": self.tokens }));
-            }
-            if path == "/portal/theme" && request.method == Method::PUT {
-                *self.theme.lock().unwrap() = Some(THEME);
-                return Ok(json!({ "data": { "id": THEME } }));
-            }
             if path == format!("/portal/themes/{THEME}") && request.method == Method::GET {
-                return Ok(json!({ "data": { "id": THEME, "pages": self.pages } }));
+                let theme = json!({ "id": THEME, "pages": self.pages });
+                return Ok(if self.wrapped {
+                    json!({ "data": theme })
+                } else {
+                    theme
+                });
             }
             if path.starts_with(&format!("/portal/themes/{THEME}/pages/"))
                 && request.method == Method::PUT
@@ -358,23 +264,20 @@ mod tests {
         (method.to_string(), path.to_string())
     }
 
+    fn get(page_type: &str) -> IamOperation {
+        op(json!({ "type": "portal_pages.get", "theme_id": THEME, "page_type": page_type }))
+    }
+
     #[tokio::test]
-    async fn spec_iam_portal_pages_4_a_get_answers_the_tree_of_the_active_theme() {
+    async fn spec_iam_portal_pages_4_a_get_answers_the_tree_of_the_named_theme() {
         let tree = json!([{ "type": "box", "children": [] }]);
-        let fake = Fake::new().with_theme(json!({ "forgotPassword": tree }));
+        let fake = Fake::new(json!({ "forgotPassword": tree }));
 
-        let result = run(
-            &fake,
-            "acme",
-            &op(json!({ "type": "portal_pages.get", "page_type": "forgot_password" })),
-        )
-        .await
-        .unwrap();
+        let result = run(&fake, "acme", &get("forgot_password")).await.unwrap();
 
-        assert_eq!(fake.calls(), [pair("GET", "/portal/active")]);
         assert_eq!(
-            fake.queries()[0],
-            [("page_type", "forgot_password".to_string())]
+            fake.calls(),
+            [pair("GET", &format!("/portal/themes/{THEME}"))]
         );
         assert_eq!(
             out(&result),
@@ -384,13 +287,11 @@ mod tests {
 
     #[tokio::test]
     async fn spec_iam_portal_pages_4_a_get_answers_an_empty_array_when_there_is_no_tree() {
-        let body = op(json!({ "type": "portal_pages.get", "page_type": "login" }));
-        let null_tree = Fake::new().with_theme(json!({ "login": null }));
-        let no_theme = Fake::new();
+        for pages in [json!({ "login": null }), json!({}), json!({ "login": {} })] {
+            let fake = Fake::new(pages);
 
-        for fake in [&null_tree, &no_theme] {
             assert_eq!(
-                out(&run(fake, "acme", &body).await.unwrap()),
+                out(&run(&fake, "acme", &get("login")).await.unwrap()),
                 json!({ "page_type": "login", "tree": [] })
             );
         }
@@ -399,150 +300,75 @@ mod tests {
     #[tokio::test]
     async fn spec_iam_portal_pages_4_a_get_reads_an_answer_wrapped_in_data() {
         let tree = json!([{ "type": "box" }]);
-        let fake = Fake::new().with_theme(json!({ "login": tree })).wrapping();
+        let fake = Fake::new(json!({ "login": tree })).wrapping();
 
-        let result = run(
-            &fake,
-            "acme",
-            &op(json!({ "type": "portal_pages.get", "page_type": "login" })),
-        )
-        .await
-        .unwrap();
+        let result = run(&fake, "acme", &get("login")).await.unwrap();
 
         assert_eq!(out(&result)["tree"], tree);
     }
 
     #[tokio::test]
-    async fn spec_iam_portal_pages_4_a_list_without_an_active_theme_makes_one_call() {
-        let fake = Fake::new();
-
-        let result = run(&fake, "acme", &op(json!({ "type": "portal_pages.list" })))
-            .await
-            .unwrap();
-
-        assert_eq!(fake.calls(), [pair("GET", "/portal/active")]);
-        assert_eq!(fake.queries()[0], [("page_type", "login".to_string())]);
-        let answer = out(&result);
-        let items = answer["items"].as_array().unwrap();
-        assert_eq!(items.len(), 14);
-        for (item, page) in items.iter().zip(PortalPageType::ALL) {
-            assert_eq!(
-                item,
-                &json!({ "page_type": page.as_str(), "customised": false })
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn spec_iam_portal_pages_4_a_list_reads_the_camel_case_pages_of_the_theme() {
-        let fake = Fake::new().with_theme(json!({
-            "login": [{ "type": "box" }],
-            "register": [],
-            "forgotPassword": [{ "type": "box" }],
-            "magicLinkRequest": [{ "type": "box" }],
-            "totpSetup": null,
-            "accountChooser": {},
-            "forgot_password": [{ "type": "wrong" }]
-        }));
-
-        let result = run(&fake, "acme", &op(json!({ "type": "portal_pages.list" })))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            fake.calls(),
-            [
-                pair("GET", "/portal/active"),
-                pair("GET", &format!("/portal/themes/{THEME}"))
-            ]
-        );
-        let customised = out(&result)["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|item| item["customised"] == true)
-            .map(|item| item["page_type"].as_str().unwrap().to_string())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            customised,
-            ["login", "forgot_password", "magic_link_request"]
-        );
-    }
-
-    #[tokio::test]
-    async fn spec_iam_portal_pages_5_a_put_on_a_realm_with_a_theme_never_puts_the_theme() {
+    async fn spec_themes_13_a_put_goes_to_the_named_theme_and_to_nothing_else() {
         let tree = json!([{ "type": "box", "children": [] }]);
-        let fake = Fake::new().with_theme(json!({}));
+        let fake = Fake::new(json!({}));
 
         let result = run(
             &fake,
             "acme",
-            &op(json!({ "type": "portal_pages.put", "page_type": "totp_setup", "tree": tree })),
+            &op(json!({
+                "type": "portal_pages.put", "theme_id": THEME, "page_type": "totp_setup",
+                "tree": tree
+            })),
         )
         .await
         .unwrap();
 
         assert_eq!(
             fake.calls(),
-            [
-                pair("GET", "/portal/active"),
-                pair("PUT", &format!("/portal/themes/{THEME}/pages/totp_setup"))
-            ]
+            [pair(
+                "PUT",
+                &format!("/portal/themes/{THEME}/pages/totp_setup")
+            )]
         );
-        assert_eq!(fake.bodies(), [None, Some(json!({ "tree": tree }))]);
+        assert_eq!(fake.bodies(), [Some(json!({ "tree": tree }))]);
         assert_eq!(out(&result), json!({ "page_type": "totp_setup" }));
     }
 
     #[tokio::test]
-    async fn spec_iam_portal_pages_5_a_put_on_a_realm_without_a_theme_creates_one_first() {
-        let tree = json!([{ "type": "box" }]);
-        let fake = Fake::new();
+    async fn spec_themes_13_a_put_on_another_theme_never_touches_the_first() {
+        let fake = Fake::new(json!({}));
 
-        let result = run(
+        let error = run(
             &fake,
             "acme",
-            &op(json!({ "type": "portal_pages.put", "page_type": "login", "tree": tree })),
+            &op(json!({
+                "type": "portal_pages.put", "theme_id": OTHER, "page_type": "login",
+                "tree": []
+            })),
         )
         .await
-        .unwrap();
+        .unwrap_err();
 
+        assert_eq!(error, IamError::rejected("The theme was not found."));
         assert_eq!(
             fake.calls(),
-            [
-                pair("GET", "/portal/active"),
-                pair("GET", "/portal/theme"),
-                pair("PUT", "/portal/theme"),
-                pair("PUT", &format!("/portal/themes/{THEME}/pages/login"))
-            ]
+            [pair("PUT", &format!("/portal/themes/{OTHER}/pages/login"))]
         );
-        assert_eq!(
-            fake.bodies(),
-            [
-                None,
-                None,
-                Some(json!({ "config": { "colors": { "primaryButton": "#112233" } } })),
-                Some(json!({ "tree": tree }))
-            ]
-        );
-        assert_eq!(out(&result), json!({ "page_type": "login" }));
     }
 
     #[tokio::test]
     async fn spec_iam_portal_pages_4_a_ferriskey_refusal_comes_back_with_its_message() {
-        let body = op(json!({ "type": "portal_pages.put", "page_type": "login", "tree": [] }));
-        let unprocessable =
-            Fake::new()
-                .with_theme(json!({}))
-                .failing_page_put(ApiFailure::Rejected {
-                    status: 422,
-                    message: "the page needs a submit button".to_string(),
-                });
-        let bad = Fake::new()
-            .with_theme(json!({}))
-            .failing_page_put(ApiFailure::Rejected {
-                status: 400,
-                message: "unsafe style value".to_string(),
-            });
+        let body = op(json!({
+            "type": "portal_pages.put", "theme_id": THEME, "page_type": "login", "tree": []
+        }));
+        let unprocessable = Fake::new(json!({})).failing_page_put(ApiFailure::Rejected {
+            status: 422,
+            message: "the page needs a submit button".to_string(),
+        });
+        let bad = Fake::new(json!({})).failing_page_put(ApiFailure::Rejected {
+            status: 400,
+            message: "unsafe style value".to_string(),
+        });
 
         assert_eq!(
             run(&unprocessable, "acme", &body).await.unwrap_err(),
@@ -556,17 +382,17 @@ mod tests {
 
     #[tokio::test]
     async fn spec_iam_portal_pages_4_a_failure_keeps_its_meaning() {
-        let body = op(json!({ "type": "portal_pages.get", "page_type": "login" }));
-        let not_found = Fake::new().failing(ApiFailure::Rejected {
+        let body = get("login");
+        let not_found = Fake::new(json!({})).failing(ApiFailure::Rejected {
             status: 404,
             message: "gone".to_string(),
         });
-        let down = Fake::new().failing(ApiFailure::Retry("FerrisKey is down".to_string()));
-        let denied = Fake::new().failing(ApiFailure::Unauthorized);
+        let down = Fake::new(json!({})).failing(ApiFailure::Retry("FerrisKey is down".to_string()));
+        let denied = Fake::new(json!({})).failing(ApiFailure::Unauthorized);
 
         assert_eq!(
             run(&not_found, "acme", &body).await.unwrap_err(),
-            IamError::rejected("the realm or the portal theme was not found")
+            IamError::rejected("The theme was not found.")
         );
         assert_eq!(
             run(&down, "acme", &body).await.unwrap_err(),
@@ -579,18 +405,16 @@ mod tests {
 
     #[tokio::test]
     async fn spec_iam_portal_pages_4_a_realm_that_is_not_a_segment_makes_no_call() {
-        let fake = Fake::new();
+        let fake = Fake::new(json!({}));
 
-        let error = run(&fake, "a/b", &op(json!({ "type": "portal_pages.list" })))
-            .await
-            .unwrap_err();
+        let error = run(&fake, "a/b", &get("login")).await.unwrap_err();
 
         assert!(!error.is_retry());
         assert!(fake.calls().is_empty());
     }
 
     #[tokio::test]
-    async fn spec_iam_portal_pages_4_an_answer_without_a_theme_id_is_rejected() {
+    async fn spec_iam_portal_pages_4_an_answer_without_pages_is_rejected() {
         struct Odd(Value);
 
         impl Caller for Odd {
@@ -601,18 +425,14 @@ mod tests {
         }
 
         for answer in [
-            json!({ "theme_id": 3 }),
+            json!({ "pages": 3 }),
             json!({}),
             json!({ "data": [] }),
-            json!({ "theme": { "theme_id": null } }),
+            json!({ "data": { "pages": null } }),
         ] {
-            let error = run(
-                &Odd(answer.clone()),
-                "acme",
-                &op(json!({ "type": "portal_pages.put", "page_type": "login", "tree": [] })),
-            )
-            .await
-            .unwrap_err();
+            let error = run(&Odd(answer.clone()), "acme", &get("login"))
+                .await
+                .unwrap_err();
 
             assert!(!error.is_retry(), "{answer}");
         }
