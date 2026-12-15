@@ -17,7 +17,7 @@ use crate::{
     },
     infrastructure::{
         announcement_images::AnnouncementImages, credentials::CloudProviders,
-        logs::InProcessLogRelay, platform_catalog::PlatformCatalog,
+        logs::InProcessLogRelay, platform_catalog::PlatformCatalog, portal_images::PortalImages,
     },
 };
 
@@ -52,6 +52,7 @@ mod network_access;
 mod offers;
 mod organisation;
 mod platform;
+mod portal_images;
 mod quotas;
 mod reachability;
 mod revenue;
@@ -112,6 +113,8 @@ pub struct AutharieService {
 
     announcement_images: AnnouncementImages,
 
+    portal_images: PortalImages,
+
     domain_resolver: HickoryDomainResolver,
 }
 
@@ -161,6 +164,7 @@ impl AutharieService {
             credential_keys: None,
             platform_labels: Vec::new(),
             announcement_images: AnnouncementImages::default(),
+            portal_images: PortalImages::default(),
             domain_resolver: HickoryDomainResolver::new(),
         }
     }
@@ -197,6 +201,15 @@ impl AutharieService {
 
     pub(crate) fn announcement_images(&self) -> &AnnouncementImages {
         &self.announcement_images
+    }
+
+    pub fn with_portal_images(mut self, images: PortalImages) -> Self {
+        self.portal_images = images;
+        self
+    }
+
+    pub(crate) fn portal_images(&self) -> &PortalImages {
+        &self.portal_images
     }
 
     pub(crate) fn domain_resolver(&self) -> &HickoryDomainResolver {

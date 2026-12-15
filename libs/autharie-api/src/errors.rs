@@ -14,6 +14,7 @@ use autharie_core::{
     },
     exit_surveys::ExitSurveyError,
     iam::IamError,
+    portal_images::PortalImageError,
     revenue::RevenueError,
     smtp::SmtpError,
     support::SupportError,
@@ -746,6 +747,27 @@ impl From<CoreError> for ApiError {
                     reason: value.to_string(),
                 }
             }
+            CoreError::PortalImage(PortalImageError::NotFound) => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::PortalImage(PortalImageError::TooLarge { .. }) => {
+                ApiError::PayloadTooLarge {
+                    reason: value.to_string(),
+                }
+            }
+            CoreError::PortalImage(PortalImageError::Unsupported) => {
+                ApiError::UnsupportedMediaType {
+                    reason: value.to_string(),
+                }
+            }
+            CoreError::PortalImage(PortalImageError::LimitReached { .. }) => ApiError::Conflict {
+                reason: value.to_string(),
+            },
+            CoreError::PortalImage(PortalImageError::Unavailable) => {
+                ApiError::ServiceUnavailable {
+                    reason: value.to_string(),
+                }
+            }
             CoreError::Announcement(AnnouncementError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
@@ -1128,6 +1150,32 @@ mod tests {
         );
         assert_eq!(
             status_of(AnnouncementError::ImagesUnavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn a_portal_image_is_refused_like_an_announcement_image() {
+        let status_of = |error: PortalImageError| {
+            ApiError::from(CoreError::PortalImage(error))
+                .into_response()
+                .status()
+        };
+        assert_eq!(status_of(PortalImageError::NotFound), StatusCode::NOT_FOUND);
+        assert_eq!(
+            status_of(PortalImageError::TooLarge { max: 2_097_152 }),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            status_of(PortalImageError::Unsupported),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            status_of(PortalImageError::LimitReached { max: 50 }),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status_of(PortalImageError::Unavailable),
             StatusCode::SERVICE_UNAVAILABLE
         );
     }

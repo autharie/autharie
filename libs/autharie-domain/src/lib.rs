@@ -22,11 +22,13 @@ pub mod exit_surveys;
 pub mod features;
 pub mod iam;
 pub mod iam_settings;
+pub mod images;
 pub mod logs;
 pub mod metrics;
 pub mod offers;
 pub mod organisation;
 pub mod platform;
+pub mod portal_images;
 pub mod quotas;
 pub mod revenue;
 pub mod role;
@@ -325,6 +327,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     ApiToken(#[from] crate::api_tokens::ApiTokenError),
+
+    #[error(transparent)]
+    PortalImage(#[from] crate::portal_images::PortalImageError),
 
     #[error(transparent)]
     CustomDomain(#[from] crate::custom_domains::CustomDomainError),

@@ -12,6 +12,7 @@ pub use infrastructure::herald_identity::{FerrisKeyHeraldIdentities, RealmAdmin}
 
 pub use infrastructure::announcement_images::{AnnouncementImages, MemoryAnnouncementImages};
 pub use infrastructure::backup_store::MemoryBackupStore;
+pub use infrastructure::portal_images::{MemoryPortalImages, PortalImages};
 
 pub use infrastructure::credentials::{
     CREDENTIALS_KEY, CloudProviders, EnvelopeCredentialStore, EnvelopeVault, FixedCloudProvider,

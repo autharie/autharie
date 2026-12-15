@@ -17,6 +17,7 @@ use crate::handlers::{
     organisations::OrganisationApiDoc,
     permissions::PermissionsApiDoc,
     platform::PlatformApiDoc,
+    portal_images::PortalImageApiDoc,
     regions::RegionApiDoc,
     releases::ReleaseApiDoc,
     roles::RoleApiDoc,
@@ -55,6 +56,7 @@ use crate::handlers::{
         (path = "/users", api = UserApiDoc),
         (path = "/announcements", api = AnnouncementApiDoc),
         (path = "/announcement-images", api = AnnouncementImageApiDoc),
+        (path = "/portal-images", api = PortalImageApiDoc),
         (path = "/dataplanes", api = DataPlaneApiDoc),
         (path = "/cloud-providers", api = CloudProviderApiDoc),
         (path = "/regions", api = RegionApiDoc),
@@ -173,8 +175,8 @@ fn served_paths() -> Vec<&'static str> {
 
     use crate::handlers::{
         actions, announcements, audit, billing, cloud_credentials, dataplanes, deployments,
-        invitations, logs, members, metrics, organisations, permissions, platform, releases, roles,
-        support, traces, users,
+        invitations, logs, members, metrics, organisations, permissions, platform, portal_images,
+        releases, roles, support, traces, users,
     };
 
     vec![
@@ -235,6 +237,9 @@ fn served_paths() -> Vec<&'static str> {
         <deployments::iam::IamRequestRoute as TypedPath>::PATH,
         <deployments::auth_pages::AuthPagesRoute as TypedPath>::PATH,
         <deployments::auth_pages::AuthPageRoute as TypedPath>::PATH,
+        <deployments::portal_images::PortalImagesRoute as TypedPath>::PATH,
+        <deployments::portal_images::PortalImageRoute as TypedPath>::PATH,
+        <portal_images::PortalImageReadRoute as TypedPath>::PATH,
         <cloud_credentials::register_credential::CloudCredentialsRoute as TypedPath>::PATH,
         <cloud_credentials::delete_credential::CloudCredentialRoute as TypedPath>::PATH,
         <cloud_credentials::list_offers::ProviderOffersRoute as TypedPath>::PATH,

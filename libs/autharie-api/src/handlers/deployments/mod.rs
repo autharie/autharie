@@ -1,4 +1,4 @@
-use axum::{Router, middleware::from_fn_with_state};
+use axum::{Router, extract::DefaultBodyLimit, middleware::from_fn_with_state};
 use axum_extra::routing::RouterExt;
 use utoipa::OpenApi;
 
@@ -71,6 +71,11 @@ use crate::{
             __path_get_network_access_handler, __path_set_network_access_handler,
             get_network_access_handler, set_network_access_handler,
         },
+        portal_images::{
+            __path_delete_portal_image_handler, __path_list_portal_images_handler,
+            __path_upload_portal_image_handler, PORTAL_IMAGE_BODY_LIMIT,
+            delete_portal_image_handler, list_portal_images_handler, upload_portal_image_handler,
+        },
         power::{
             __path_start_deployment_handler, __path_stop_deployment_handler,
             start_deployment_handler, stop_deployment_handler,
@@ -125,6 +130,7 @@ pub mod iam;
 pub mod iam_settings;
 pub mod list_deployments;
 pub mod network_access;
+pub mod portal_images;
 pub mod power;
 pub mod quotas;
 pub mod read_logs;
@@ -213,6 +219,9 @@ pub mod webhooks;
         list_auth_pages_handler,
         put_auth_page_handler,
         delete_auth_page_handler,
+        upload_portal_image_handler,
+        list_portal_images_handler,
+        delete_portal_image_handler,
     ),
     tags(
         (name = "deployments", description = "Deployment management endpoints scoped to organisations.")
@@ -222,6 +231,10 @@ pub struct DeploymentApiDoc;
 
 fn deployment_handlers() -> Router<AppState> {
     Router::new()
+        .typed_post(upload_portal_image_handler)
+        .layer(DefaultBodyLimit::max(PORTAL_IMAGE_BODY_LIMIT))
+        .typed_get(list_portal_images_handler)
+        .typed_delete(delete_portal_image_handler)
         .typed_get(list_deployments_handler)
         .typed_post(create_deployment_handler)
         .typed_post(upgrade_deployment_handler)
@@ -351,6 +364,39 @@ mod tests {
 
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_portal_image_upload_is_cut_past_four_megabytes_and_nothing_else_is() {
+        use super::PORTAL_IMAGE_BODY_LIMIT;
+        use crate::test_helpers::user_identity;
+
+        let router = deployment_handlers()
+            .layer(axum::Extension(user_identity("user")))
+            .with_state(app_state());
+        let upload = |length: usize| {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/organisations/{0}/deployments/{0}/portal-images",
+                    Uuid::nil()
+                ))
+                .body(Body::from(vec![0u8; length]))
+                .unwrap()
+        };
+
+        let cut = router
+            .clone()
+            .oneshot(upload(PORTAL_IMAGE_BODY_LIMIT + 1))
+            .await
+            .unwrap();
+        let let_through = router
+            .oneshot(upload(PORTAL_IMAGE_BODY_LIMIT))
+            .await
+            .unwrap();
+
+        assert_eq!(cut.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_ne!(let_through.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
