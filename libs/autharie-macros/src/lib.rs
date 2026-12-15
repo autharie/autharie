@@ -17,9 +17,9 @@
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
-    Ident, ItemFn, ItemStruct, Token,
+    Ident, ImplItem, ItemFn, ItemImpl, ItemStruct, LitStr, Token, Type,
     parse::{Parse, ParseStream},
-    parse_macro_input,
+    parse_macro_input, parse_quote,
     punctuated::Punctuated,
 };
 
@@ -128,9 +128,11 @@ pub fn transactional(args: TokenStream, input: TokenStream) -> TokenStream {
     });
 
     let body_stmts = &block.stmts;
+    let span_name = LitStr::new(&sig.ident.to_string(), sig.ident.span());
 
     quote! {
         #(#attrs)*
+        #[::tracing::instrument(name = #span_name, skip_all, fields(otel.kind = "internal"))]
         #vis #sig {
             ::autharie_persistence::with_tx(
                 self.pool(),
@@ -144,6 +146,83 @@ pub fn transactional(args: TokenStream, input: TokenStream) -> TokenStream {
         }
     }
     .into()
+}
+
+/// Gives every async method of a repository impl a client span, named
+/// `{repository}.{method}` and tagged as a PostgreSQL operation.
+///
+/// The repository part is the implementing type with its `Postgres` prefix and
+/// `Repository` suffix dropped, in snake_case: `PostgresDataPlaneRepository`
+/// gives `data_plane`. Arguments are not recorded.
+///
+/// # Example
+///
+/// ```ignore
+/// #[traced_queries]
+/// impl OrganisationRepository for PostgresOrganisationRepository<'_> {
+///     async fn find_by_id(&self, id: &OrganisationId) -> Result<Option<Organisation>, CoreError> {
+///         /* span "organisation.find_by_id" */
+///     }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn traced_queries(_args: TokenStream, input: TokenStream) -> TokenStream {
+    let mut item = parse_macro_input!(input as ItemImpl);
+    let repository = repository_name(&item.self_ty);
+
+    for impl_item in &mut item.items {
+        let ImplItem::Fn(method) = impl_item else {
+            continue;
+        };
+        if method.sig.asyncness.is_none() {
+            continue;
+        }
+        let operation = method.sig.ident.to_string();
+        let span = method.sig.ident.span();
+        let name = LitStr::new(&format!("{repository}.{operation}"), span);
+        let operation = LitStr::new(&operation, span);
+        method.attrs.push(parse_quote! {
+            #[::tracing::instrument(
+                name = #name,
+                skip_all,
+                fields(
+                    otel.kind = "client",
+                    db.system.name = "postgresql",
+                    db.operation.name = #operation,
+                )
+            )]
+        });
+    }
+
+    quote!(#item).into()
+}
+
+fn repository_name(self_ty: &Type) -> String {
+    let Type::Path(path) = self_ty else {
+        return "repository".to_string();
+    };
+    let Some(segment) = path.path.segments.last() else {
+        return "repository".to_string();
+    };
+    let ident = segment.ident.to_string();
+    let trimmed = ident.strip_prefix("Postgres").unwrap_or(&ident);
+    let trimmed = trimmed.strip_suffix("Repository").unwrap_or(trimmed);
+    snake_case(if trimmed.is_empty() { &ident } else { trimmed })
+}
+
+fn snake_case(pascal: &str) -> String {
+    let mut out = String::with_capacity(pascal.len() + 4);
+    for (index, c) in pascal.chars().enumerate() {
+        if c.is_uppercase() {
+            if index > 0 {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 struct RepositoryAttrs {
@@ -227,7 +306,19 @@ fn pascal_case(snake: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::pascal_case;
+    use super::{pascal_case, repository_name};
+    use syn::Type;
+
+    #[test]
+    fn a_repository_span_is_named_after_its_type() {
+        let name = |ty: &str| repository_name(&syn::parse_str::<Type>(ty).unwrap());
+        assert_eq!(name("PostgresOrganisationRepository<'_>"), "organisation");
+        assert_eq!(name("PostgresDataPlaneRepository<'tx>"), "data_plane");
+        assert_eq!(name("PostgresClusterInventory<'_>"), "cluster_inventory");
+        assert_eq!(name("crate::PostgresUserRepository<'_>"), "user");
+        assert_eq!(name("PostgresRepository"), "postgres_repository");
+        assert_eq!(name("&'a str"), "repository");
+    }
 
     #[test]
     fn pascal_case_maps_snake_case_domain_names() {

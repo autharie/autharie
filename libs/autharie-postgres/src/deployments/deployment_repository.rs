@@ -19,7 +19,7 @@ use autharie_domain::{
     user::UserId,
     version::Version,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 use super::distribution_columns;
@@ -306,6 +306,7 @@ impl<'tx> PostgresDeploymentRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl DeploymentRepository for PostgresDeploymentRepository<'_> {
     async fn list_purgeable(&self, before: DateTime<Utc>) -> Result<Vec<ArchivePrefix>, CoreError> {
         let rows = {

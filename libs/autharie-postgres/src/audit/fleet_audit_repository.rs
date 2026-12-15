@@ -12,7 +12,7 @@ use autharie_domain::audit::{
     },
 };
 use autharie_domain::dataplane::value_objects::DataPlaneId;
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -81,6 +81,7 @@ impl<'tx> PostgresFleetAuditRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
     async fn append(&self, entry: FleetAuditEntry) -> Result<(), CoreError> {
         let (actor_type, actor_subject, actor_client_id) = actor_to_row(&entry.actor);

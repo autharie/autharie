@@ -6,7 +6,7 @@ use autharie_core::{
 };
 use chrono::{DateTime, Utc};
 use tokio::time::interval;
-use tracing::{error, info, warn};
+use tracing::{error, info, instrument, warn};
 
 use crate::{state::AppState, support::SupportRuntime};
 
@@ -23,11 +23,7 @@ pub async fn run_support_outbox(state: AppState) {
     loop {
         ticker.tick().await;
 
-        match tick(&state, Utc::now()).await {
-            Ok(0) => {}
-            Ok(handled) => info!(handled, "handled support events"),
-            Err(err) => error!(%err, "failed to deliver support events"),
-        }
+        deliver_support_events_once(&state).await;
     }
 }
 
@@ -75,5 +71,14 @@ async fn deliver_one<S: SupportService>(
                 .mark_event_failed(entry, &failure.to_string(), now)
                 .await
         }
+    }
+}
+
+#[instrument(name = "support_outbox_delivery", skip_all, fields(otel.kind = "internal"))]
+async fn deliver_support_events_once(state: &AppState) {
+    match tick(state, Utc::now()).await {
+        Ok(0) => {}
+        Ok(handled) => info!(handled, "handled support events"),
+        Err(err) => error!(%err, "failed to deliver support events"),
     }
 }

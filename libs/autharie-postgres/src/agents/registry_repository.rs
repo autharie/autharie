@@ -10,6 +10,7 @@ use autharie_domain::{
     },
     deployments::DeploymentId,
 };
+use autharie_macros::traced_queries;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
@@ -68,6 +69,7 @@ fn position(index: usize) -> Result<i32, CoreError> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl AgentRegistryRepository for PostgresAgentRepository<'_> {
     async fn access(&self, deployment_id: DeploymentId) -> Result<AccessLists, CoreError> {
         let row = {

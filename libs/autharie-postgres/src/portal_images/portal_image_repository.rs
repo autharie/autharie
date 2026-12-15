@@ -5,7 +5,7 @@ use autharie_domain::{
         PortalImage, PortalImageFormat, PortalImageId, PortalImageKey, ports::PortalImageRepository,
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -48,6 +48,7 @@ impl<'tx> PostgresPortalImageRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl PortalImageRepository for PostgresPortalImageRepository<'_> {
     async fn list(&self, deployment_id: DeploymentId) -> Result<Vec<PortalImage>, CoreError> {
         let rows: Vec<PortalImageRow> = {

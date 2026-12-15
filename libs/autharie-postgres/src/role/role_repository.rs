@@ -7,7 +7,7 @@ use autharie_domain::{
     organisation::OrganisationId,
     role::{Role, RoleId, ports::RoleRepository},
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -47,6 +47,7 @@ impl<'tx> PostgresRoleRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl RoleRepository for PostgresRoleRepository<'_> {
     async fn insert(&self, role: Role) -> Result<(), CoreError> {
         {

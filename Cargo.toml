@@ -25,6 +25,7 @@ members = [
     "libs/autharie-s3",
     "libs/autharie-scaleway",
     "libs/autharie-stripe",
+    "libs/autharie-telemetry",
     "libs/autharie-transit",
     "libs/genesis-core",
     "libs/herald-core",

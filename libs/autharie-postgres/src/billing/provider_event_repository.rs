@@ -2,7 +2,7 @@ use autharie_domain::{
     CoreError,
     billing::{ProviderEventId, ports::ProviderEventLog},
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 
@@ -21,6 +21,7 @@ impl<'tx> PostgresProviderEventRepository<'tx> {
     }
 }
 
+#[traced_queries]
 impl ProviderEventLog for PostgresProviderEventRepository<'_> {
     async fn record(
         &self,

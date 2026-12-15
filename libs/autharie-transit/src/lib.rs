@@ -7,6 +7,7 @@
 //! shaped against a stand-in has to be redesigned at the first real manager,
 //! which is precisely when nobody has time for it.
 
+use autharie_telemetry::{Peer, TracedSend};
 use std::time::Duration;
 
 use autharie_domain::backups::{
@@ -120,7 +121,7 @@ impl TransitKeyProvider {
             .post(self.url(path))
             .header("X-Vault-Token", &self.config.token)
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|error| KeyError::ProviderUnavailable {
                 reason: error.to_string(),

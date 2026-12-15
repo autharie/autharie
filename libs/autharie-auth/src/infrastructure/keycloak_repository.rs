@@ -1,3 +1,4 @@
+use autharie_telemetry::{Peer, TracedSend};
 use std::sync::Arc;
 
 use crate::domain::{
@@ -43,7 +44,7 @@ impl KeycloakAuthRepository {
         let resp = self
             .http
             .get(url)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| AuthError::Network {
                 message: e.to_string(),

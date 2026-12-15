@@ -6,6 +6,7 @@ authors.workspace = true
 edition.workspace = true
 
 [dependencies]
+autharie-telemetry = { path = "../autharie-telemetry" }
 autharie-macros = { path = "../autharie-macros" }
 autharie-auth = { path = "../autharie-auth" }
 autharie-domain = { path = "../autharie-domain" }

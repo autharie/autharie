@@ -7,6 +7,7 @@
 //! a release is offered the moment its images are pushed, and a version that
 //! was never pushed is never offered.
 
+use autharie_telemetry::{Peer, TracedSend};
 use std::{
     collections::BTreeSet,
     sync::Mutex,
@@ -137,7 +138,7 @@ impl DataplaneReleases {
             request = request.bearer_auth(token);
         }
         request
-            .send()
+            .send_traced(Peer::External)
             .await
             .map_err(|error| RegistryUnavailable(error.to_string()))
     }
@@ -170,7 +171,7 @@ impl DataplaneReleases {
         let response = self
             .client
             .get(url)
-            .send()
+            .send_traced(Peer::External)
             .await
             .map_err(|error| RegistryUnavailable(error.to_string()))?;
         if !response.status().is_success() {

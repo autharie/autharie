@@ -1,3 +1,4 @@
+use autharie_telemetry::{Peer, TracedSend};
 use std::collections::BTreeMap;
 
 use autharie_core::{
@@ -215,7 +216,7 @@ impl AgentActivityIndex for QuickwitLogSearchIndex {
             .client
             .post(self.search_url(organisation_id))
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|err| {
                 CoreError::InternalError(format!("failed to read the agents' activity: {err}"))
@@ -276,7 +277,7 @@ impl AgentDecisionIndex for QuickwitLogSearchIndex {
             .client
             .post(self.search_url(organisation_id))
             .json(&body)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|err| {
                 CoreError::InternalError(format!("failed to search the decision index: {err}"))

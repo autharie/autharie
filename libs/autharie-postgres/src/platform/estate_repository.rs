@@ -16,7 +16,7 @@ use autharie_domain::{
     user::UserId,
     version::Version,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
@@ -183,6 +183,7 @@ impl<'tx> PostgresEstateRepository<'tx> {
     }
 }
 
+#[traced_queries]
 impl EstateRepository for PostgresEstateRepository<'_> {
     async fn list_deployments(&self, query: &EstateQuery) -> Result<EstatePage, CoreError> {
         // One more than asked for. A page exactly `limit` long is not evidence

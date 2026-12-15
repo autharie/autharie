@@ -10,7 +10,7 @@ use autharie_domain::{
         ports::{QuotaChange, QuotaRepository},
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use uuid::Uuid;
 
@@ -27,6 +27,7 @@ impl<'tx> PostgresQuotaRepository<'tx> {
     }
 }
 
+#[traced_queries]
 impl QuotaRepository for PostgresQuotaRepository<'_> {
     async fn overrides(
         &self,

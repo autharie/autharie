@@ -12,7 +12,7 @@ use autharie_domain::action::{
 };
 use autharie_domain::dataplane::value_objects::DataPlaneId;
 use autharie_domain::deployments::DeploymentId;
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -105,6 +105,7 @@ impl<'tx> PostgresActionRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl ActionRepository for PostgresActionRepository<'_> {
     #[cfg_attr(coverage_nightly, coverage(off))]
     async fn append(&self, action: Action) -> Result<(), CoreError> {

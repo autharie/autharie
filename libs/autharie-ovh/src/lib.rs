@@ -10,6 +10,7 @@
 //! it measured on the first call it ever made.
 
 use autharie_domain::dns::{DnsError, DnsProvider, is_reserved_label};
+use autharie_telemetry::{Peer, TracedSend};
 use reqwest::{Client, Method, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -129,7 +130,7 @@ impl OvhDnsProvider {
         let response = self
             .client
             .get(self.url("auth/time"))
-            .send()
+            .send_traced(Peer::External)
             .await
             .map_err(|error| DnsError::ProviderUnavailable {
                 reason: error.to_string(),
@@ -204,7 +205,7 @@ impl OvhDnsProvider {
         }
 
         request
-            .send()
+            .send_traced(Peer::External)
             .await
             .map_err(|error| DnsError::ProviderUnavailable {
                 reason: error.to_string(),

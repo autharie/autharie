@@ -5,7 +5,7 @@ use autharie_domain::{
     organisation::OrganisationId,
     revenue::{FailedPayment, Figures, OfferRevenue, SubscriptionRow, ports::RevenueRepository},
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 fn count(value: i64) -> u64 {
@@ -32,6 +32,7 @@ impl<'tx> PostgresRevenueRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl RevenueRepository for PostgresRevenueRepository<'_> {
     async fn snapshot(&self) -> Result<(), CoreError> {
         let mut tx = self.tx.lock().await;

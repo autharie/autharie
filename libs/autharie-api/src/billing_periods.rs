@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 use tokio::time::interval;
-use tracing::{error, info};
+use tracing::{error, info, instrument};
 
-use crate::state::AppState;
+use crate::{billing::BillingRuntime, state::AppState};
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -21,21 +21,26 @@ pub async fn close_billing_periods(state: AppState) {
     loop {
         ticker.tick().await;
 
-        match state
-            .service
-            .run_billing(&runtime.provider, runtime.first_period, Utc::now())
-            .await
-        {
-            Ok(run) if run.closed + run.sent + run.stopped + run.failed == 0 => {}
-            Ok(run) => info!(
-                closed = run.closed,
-                sent = run.sent,
-                stopped = run.stopped,
-                failed = run.failed,
-                "billing run finished"
-            ),
-            Err(error) => error!(%error, "billing run failed"),
-        }
+        close_billing_periods_once(&state, runtime).await;
+    }
+}
+
+#[instrument(name = "close_billing_periods", skip_all, fields(otel.kind = "internal"))]
+async fn close_billing_periods_once(state: &AppState, runtime: &BillingRuntime) {
+    match state
+        .service
+        .run_billing(&runtime.provider, runtime.first_period, Utc::now())
+        .await
+    {
+        Ok(run) if run.closed + run.sent + run.stopped + run.failed == 0 => {}
+        Ok(run) => info!(
+            closed = run.closed,
+            sent = run.sent,
+            stopped = run.stopped,
+            failed = run.failed,
+            "billing run finished"
+        ),
+        Err(error) => error!(%error, "billing run failed"),
     }
 }
 

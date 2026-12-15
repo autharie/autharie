@@ -1,4 +1,5 @@
 use autharie_domain::dataplane::credential::{CredentialError, SecretString};
+use autharie_telemetry::{Peer, TracedSend};
 use reqwest::{
     Client, RequestBuilder, Response,
     header::{HeaderName, HeaderValue},
@@ -147,7 +148,7 @@ impl<'a> Session<'a> {
 
     async fn execute(&self, request: RequestBuilder) -> Result<Response, ApiError> {
         let response = request
-            .send()
+            .send_traced(Peer::External)
             .await
             .map_err(|error| ApiError::Transport(error.without_url().to_string()))?;
 

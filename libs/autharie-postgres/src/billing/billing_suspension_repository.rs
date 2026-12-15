@@ -6,7 +6,7 @@ use autharie_domain::{
     deployments::DeploymentId,
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -54,6 +54,7 @@ impl From<SuspensionRow> for BillingSuspension {
     }
 }
 
+#[traced_queries]
 impl BillingSuspensionRepository for PostgresBillingSuspensionRepository<'_> {
     async fn insert(&self, suspension: &BillingSuspension) -> Result<(), CoreError> {
         let stopped: Vec<Uuid> = suspension.stopped.iter().map(|id| id.0).collect();

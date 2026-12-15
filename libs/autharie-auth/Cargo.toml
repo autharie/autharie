@@ -5,6 +5,7 @@ authors.workspace = true
 edition.workspace = true
 
 [dependencies]
+autharie-telemetry = { path = "../autharie-telemetry" }
 # `sync` only: the JWKS cache needs an async-aware RwLock, since the fetch it
 # guards is awaited while the lock is held.
 tokio = { version = "1", default-features = false, features = ["sync"] }

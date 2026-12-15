@@ -6,7 +6,7 @@ use autharie_domain::{
     CoreError,
     user::{User, UserId, ports::UserRepository},
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -47,6 +47,7 @@ impl<'tx> PostgresUserRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl UserRepository for PostgresUserRepository<'_> {
     async fn upsert_by_email(&self, user: &User) -> Result<User, CoreError> {
         let now = Utc::now();

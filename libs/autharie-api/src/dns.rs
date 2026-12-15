@@ -18,7 +18,7 @@ use autharie_core::{
 };
 use autharie_ovh::OvhDnsProvider;
 use tokio::time::interval;
-use tracing::{error, info, warn};
+use tracing::{error, info, instrument, warn};
 
 use crate::state::AppState;
 
@@ -112,20 +112,25 @@ pub async fn reconcile_dns_records(state: AppState) {
     loop {
         ticker.tick().await;
 
-        let targets = match state.service.dns_targets().await {
-            Ok(targets) => targets,
-            Err(error) => {
-                error!(%error, "could not list this installation's DNS targets");
-                continue;
-            }
-        };
+        reconcile_dns_records_once(&state, &provider).await;
+    }
+}
 
-        for (deployment, address) in targets {
-            let hostname = hostname_for(&deployment.name.0, provider.zone());
+#[instrument(name = "reconcile_dns_records", skip_all, fields(otel.kind = "internal"))]
+async fn reconcile_dns_records_once(state: &AppState, provider: &OvhDnsProvider) {
+    let targets = match state.service.dns_targets().await {
+        Ok(targets) => targets,
+        Err(error) => {
+            error!(%error, "could not list this installation's DNS targets");
+            return;
+        }
+    };
 
-            if let Err(error) = provider.upsert_record(&hostname, &address).await {
-                warn!(%hostname, %error, "could not publish a DNS record during reconciliation");
-            }
+    for (deployment, address) in targets {
+        let hostname = hostname_for(&deployment.name.0, provider.zone());
+
+        if let Err(error) = provider.upsert_record(&hostname, &address).await {
+            warn!(%hostname, %error, "could not publish a DNS record during reconciliation");
         }
     }
 }

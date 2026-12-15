@@ -9,7 +9,7 @@ use autharie_domain::{
         WebhookState, WebhookSync, ports::WebhookRepository,
     },
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -237,6 +237,7 @@ impl<'tx> PostgresWebhookRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl WebhookRepository for PostgresWebhookRepository<'_> {
     async fn next_revision(&self, deployment_id: DeploymentId) -> Result<u64, CoreError> {
         let revision = {

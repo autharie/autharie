@@ -12,7 +12,7 @@ use autharie_domain::{
     user::UserId,
     version::{Version, VersionChange},
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -151,6 +151,7 @@ impl<'tx> PostgresUpgradeRunRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl UpgradeRunRepository for PostgresUpgradeRunRepository<'_> {
     async fn insert(&self, run: UpgradeRun) -> Result<(), CoreError> {
         let (trigger_kind, triggered_by) = trigger_to_row(&run.trigger);

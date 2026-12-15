@@ -10,7 +10,7 @@ use autharie_domain::{
     offers::Offer,
     organisation::features::IamFeature,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 use super::columns::{failed, invalid, parsed};
@@ -109,6 +109,7 @@ impl TryFrom<TierRow> for Tier {
     }
 }
 
+#[traced_queries]
 impl TierRepository for PostgresTierRepository<'_> {
     async fn list(&self) -> Result<Vec<Tier>, CoreError> {
         let rows = {

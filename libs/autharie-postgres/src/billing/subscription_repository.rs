@@ -10,7 +10,7 @@ use autharie_domain::{
     offers::Offer,
     organisation::{OrganisationId, features::IamFeature},
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -77,6 +77,7 @@ impl TryFrom<SubscriptionRow> for Subscription {
     }
 }
 
+#[traced_queries]
 impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
     async fn open(&self, subscription: &Subscription) -> Result<(), CoreError> {
         let terms = subscription.terms();

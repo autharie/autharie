@@ -1,3 +1,4 @@
+use autharie_telemetry::{Peer, TracedSend};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -137,12 +138,17 @@ impl FerrisKeyRepository {
     async fn fetch_jwks(&self) -> Result<Jwks, AuthError> {
         let url = format!("{}/protocol/openid-connect/certs", self.issuer);
 
-        let resp = self.http.get(url).send().await.map_err(|e| {
-            warn!("failed to fetch jwks: {}", e);
-            AuthError::Network {
-                message: e.to_string(),
-            }
-        })?;
+        let resp = self
+            .http
+            .get(url)
+            .send_traced(Peer::Internal)
+            .await
+            .map_err(|e| {
+                warn!("failed to fetch jwks: {}", e);
+                AuthError::Network {
+                    message: e.to_string(),
+                }
+            })?;
 
         if resp.status().is_client_error() || resp.status().is_server_error() {
             warn!("failed to fetch jwks: {}", resp.status());

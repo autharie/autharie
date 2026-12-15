@@ -2,6 +2,7 @@ use autharie_domain::{
     CoreError,
     organisation::ports::{PlatformRealm, PlatformUserId},
 };
+use autharie_telemetry::{Peer, TracedSend};
 use reqwest::Client;
 use serde::Deserialize;
 
@@ -100,7 +101,7 @@ impl PlatformRealm for FerrisKeyPlatformRealm {
             .get(self.realm_url("users"))
             .query(&[("email", email), ("limit", "100")])
             .bearer_auth(token)
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| Self::unavailable("look an account up", e))?;
 
@@ -136,7 +137,7 @@ impl PlatformRealm for FerrisKeyPlatformRealm {
                 "email": email,
                 "email_verified": false,
             }))
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| Self::unavailable("create an account", e))?;
 
@@ -157,7 +158,7 @@ impl PlatformRealm for FerrisKeyPlatformRealm {
             .http
             .post(self.realm_url("login-actions/forgot-password"))
             .json(&serde_json::json!({ "email": email }))
-            .send()
+            .send_traced(Peer::Internal)
             .await
             .map_err(|e| Self::unavailable("request the set-password email", e))?;
 

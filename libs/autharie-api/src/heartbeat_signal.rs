@@ -5,7 +5,7 @@ use autharie_core::dataplane::value_objects::DataPlaneLiveness;
 use autharie_core::signals::{Signal, SignalId, SignalKind, SignalSubject};
 use chrono::Utc;
 use tokio::time::interval;
-use tracing::{error, info};
+use tracing::{error, info, instrument};
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -20,62 +20,67 @@ pub async fn run_heartbeat_signal_probe(state: AppState) {
     loop {
         ticker.tick().await;
 
-        let window = state.service.heartbeat_window();
-        let now = Utc::now();
+        probe_heartbeats_once(&state).await;
+    }
+}
 
-        let dataplanes = match state.service.list_all_dataplanes().await {
-            Ok(dataplanes) => dataplanes,
-            Err(err) => {
-                error!(%err, "failed to list data planes for heartbeat signal probe");
-                continue;
-            }
-        };
+#[instrument(name = "heartbeat_signal_probe", skip_all, fields(otel.kind = "internal"))]
+async fn probe_heartbeats_once(state: &AppState) {
+    let window = state.service.heartbeat_window();
+    let now = Utc::now();
 
-        for dataplane in dataplanes {
-            let liveness = dataplane.liveness(now, window);
+    let dataplanes = match state.service.list_all_dataplanes().await {
+        Ok(dataplanes) => dataplanes,
+        Err(err) => {
+            error!(%err, "failed to list data planes for heartbeat signal probe");
+            return;
+        }
+    };
 
-            match liveness {
-                DataPlaneLiveness::Unreachable => {
-                    let dedup_key = format!("dataplane-heartbeat-stale-{}", dataplane.id.0);
+    for dataplane in dataplanes {
+        let liveness = dataplane.liveness(now, window);
 
-                    let last_seen_duration = dataplane
-                        .last_seen_at
-                        .map(|lst| now - lst)
-                        .unwrap_or_default();
+        match liveness {
+            DataPlaneLiveness::Unreachable => {
+                let dedup_key = format!("dataplane-heartbeat-stale-{}", dataplane.id.0);
 
-                    let message = format!(
-                        "Data plane {} has not reported a heartbeat for {} seconds",
-                        dataplane.id.0,
-                        last_seen_duration.num_seconds()
+                let last_seen_duration = dataplane
+                    .last_seen_at
+                    .map(|lst| now - lst)
+                    .unwrap_or_default();
+
+                let message = format!(
+                    "Data plane {} has not reported a heartbeat for {} seconds",
+                    dataplane.id.0,
+                    last_seen_duration.num_seconds()
+                );
+
+                let signal = Signal::open(
+                    SignalId(Uuid::new_v4()),
+                    SignalKind::DataplaneHeartbeatStale,
+                    SignalSubject::Dataplane { id: dataplane.id },
+                    dedup_key,
+                    message,
+                    now,
+                );
+
+                if let Err(err) = state.service.write_signal(signal).await {
+                    error!(
+                        dataplane_id = %dataplane.id.0,
+                        %err,
+                        "failed to write heartbeat stale signal"
                     );
-
-                    let signal = Signal::open(
-                        SignalId(Uuid::new_v4()),
-                        SignalKind::DataplaneHeartbeatStale,
-                        SignalSubject::Dataplane { id: dataplane.id },
-                        dedup_key,
-                        message,
-                        now,
-                    );
-
-                    if let Err(err) = state.service.write_signal(signal).await {
-                        error!(
-                            dataplane_id = %dataplane.id.0,
-                            %err,
-                            "failed to write heartbeat stale signal"
-                        );
-                    }
                 }
-                DataPlaneLiveness::Reachable | DataPlaneLiveness::NeverSeen => {
-                    let dedup_key = format!("dataplane-heartbeat-stale-{}", dataplane.id.0);
+            }
+            DataPlaneLiveness::Reachable | DataPlaneLiveness::NeverSeen => {
+                let dedup_key = format!("dataplane-heartbeat-stale-{}", dataplane.id.0);
 
-                    if let Err(err) = state.service.close_signal(&dedup_key, now).await {
-                        error!(
-                            dataplane_id = %dataplane.id.0,
-                            %err,
-                            "failed to close heartbeat stale signal"
-                        );
-                    }
+                if let Err(err) = state.service.close_signal(&dedup_key, now).await {
+                    error!(
+                        dataplane_id = %dataplane.id.0,
+                        %err,
+                        "failed to close heartbeat stale signal"
+                    );
                 }
             }
         }

@@ -15,7 +15,7 @@ use autharie_domain::{
     },
     user::UserId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[derive(FromRow)]
@@ -140,6 +140,7 @@ fn parse_cursor(cursor: Option<&TicketCursor>) -> Result<Option<(DateTime<Utc>, 
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl SupportRepository for PostgresSupportRepository<'_> {
     async fn next_reference(&self) -> Result<TicketReference, CoreError> {
         let mut tx = self.tx.lock().await;

@@ -1,3 +1,4 @@
+use autharie_telemetry::{Peer, execute};
 use std::{net::IpAddr, time::Duration};
 
 use autharie_domain::billing::BillingError;
@@ -217,9 +218,7 @@ impl Client {
         template: &str,
         request: Request,
     ) -> Result<T, BillingError> {
-        let response = self
-            .http
-            .execute(request)
+        let response = execute(&self.http, request, Peer::External)
             .await
             .map_err(|error| transport(method, template, &error))?;
 

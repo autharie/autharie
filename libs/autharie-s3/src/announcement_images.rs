@@ -4,6 +4,7 @@ use autharie_domain::{
     backups::ObjectStoreError,
 };
 use aws_sdk_s3::{error::SdkError, primitives::ByteStream};
+use tracing::instrument;
 
 use crate::{ObjectStoreConfig, S3ObjectStore, classify, encrypt};
 
@@ -95,6 +96,7 @@ impl S3AnnouncementImageStore {
 }
 
 impl AnnouncementImageStore for S3AnnouncementImageStore {
+    #[instrument(name = "s3.PutObject", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "PutObject"))]
     async fn put(&self, key: &ImageKey, image: &ImageBytes) -> Result<(), CoreError> {
         self.put_object(
             key.as_str(),
@@ -104,10 +106,12 @@ impl AnnouncementImageStore for S3AnnouncementImageStore {
         .await
     }
 
+    #[instrument(name = "s3.GetObject", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "GetObject"))]
     async fn get(&self, key: &ImageKey) -> Result<Option<Vec<u8>>, CoreError> {
         self.get_object(key.as_str()).await
     }
 
+    #[instrument(name = "s3.DeleteObject", skip_all, fields(otel.kind = "client", rpc.system = "aws-api", rpc.service = "S3", rpc.method = "DeleteObject"))]
     async fn delete(&self, key: &ImageKey) -> Result<(), CoreError> {
         self.delete_object(key.as_str()).await
     }

@@ -9,7 +9,7 @@ use autharie_domain::{
     deployments::DeploymentId,
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono_tz::Tz;
 
@@ -81,6 +81,7 @@ impl<'tx> PostgresBackupScheduleRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl BackupScheduleRepository for PostgresBackupScheduleRepository<'_> {
     async fn save(&self, schedule: BackupSchedule) -> Result<(), CoreError> {
         let cadence = serde_json::to_value(&schedule.cadence).map_err(|error| {

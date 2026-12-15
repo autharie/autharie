@@ -6,7 +6,7 @@ use autharie_domain::{
     deployments::DeploymentId,
     themes::ThemeRealm,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 
@@ -55,6 +55,7 @@ impl<'tx> PostgresAuthPageRepository<'tx> {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+#[traced_queries]
 impl AuthPageRepository for PostgresAuthPageRepository<'_> {
     async fn list(
         &self,

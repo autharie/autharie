@@ -8,7 +8,7 @@ use autharie_domain::{
     },
     organisation::OrganisationId,
 };
-use autharie_macros::repository;
+use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -24,6 +24,7 @@ impl<'tx> PostgresOfferOverrideRepository<'tx> {
     }
 }
 
+#[traced_queries]
 impl OfferOverrideRepository for PostgresOfferOverrideRepository<'_> {
     async fn overrides(
         &self,
