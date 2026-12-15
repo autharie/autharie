@@ -1,16 +1,20 @@
+use std::time::Duration;
+
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{
-        HeaderValue, Method,
+        HeaderMap, HeaderValue, Method,
         header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION},
     },
     middleware::Next,
     response::{IntoResponse, Response},
     routing::get,
 };
+use opentelemetry::{global, propagation::Extractor};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
-use tracing::info_span;
+use tracing::{Span, field::Empty, info_span};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 use utoipa::OpenApi;
 use utoipa_scalar::{Scalar, Servable};
 use utoipa_swagger_ui::SwaggerUi;
@@ -62,11 +66,56 @@ async fn handler() -> &'static str {
     "Autharie API is running"
 }
 
-pub fn router(state: AppState) -> Result<Router, ApiError> {
-    let trace_layer = TraceLayer::new_for_http().make_span_with(|request: &Request| {
-        let uri: String = request.uri().to_string();
-        info_span!("http_request", method = ?request.method(), uri)
+struct HeaderExtractor<'a>(&'a HeaderMap);
+
+impl Extractor for HeaderExtractor<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).and_then(|value| value.to_str().ok())
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        self.0.keys().map(|key| key.as_str()).collect()
+    }
+}
+
+fn request_span(request: &Request) -> Span {
+    let method = request.method().as_str();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or("unmatched", MatchedPath::as_str);
+
+    let span = info_span!(
+        "http_request",
+        otel.name = format!("{method} {route}"),
+        otel.kind = "server",
+        otel.status_code = Empty,
+        http.request.method = method,
+        http.route = route,
+        url.path = request.uri().path(),
+        http.response.status_code = Empty,
+    );
+
+    let parent = global::get_text_map_propagator(|propagator| {
+        propagator.extract(&HeaderExtractor(request.headers()))
     });
+    let _ = span.set_parent(parent);
+
+    span
+}
+
+fn record_response<B>(response: &axum::http::Response<B>, _latency: Duration, span: &Span) {
+    let status = response.status();
+    span.record("http.response.status_code", status.as_u16());
+    if status.is_server_error() {
+        span.record("otel.status_code", "ERROR");
+    }
+}
+
+pub fn router(state: AppState) -> Result<Router, ApiError> {
+    let trace_layer = TraceLayer::new_for_http()
+        .make_span_with(request_span)
+        .on_response(record_response);
 
     let openapi = ApiDoc::openapi();
 
@@ -102,7 +151,6 @@ pub fn router(state: AppState) -> Result<Router, ApiError> {
         .allow_credentials(true);
 
     let router = Router::new()
-        .route("/", get(handler))
         .merge(Scalar::with_url("/scalar", openapi.clone()))
         .merge(SwaggerUi::new("/swagger").url("/api-docs/openapi.json", openapi.clone()))
         .merge(organisation_routes(state.clone()))
@@ -128,6 +176,7 @@ pub fn router(state: AppState) -> Result<Router, ApiError> {
         .merge(platform_routes(state.clone()))
         .merge(billing_routes(state.clone()))
         .layer(trace_layer)
+        .route("/", get(handler))
         .layer(cors)
         .with_state(state);
 
@@ -181,6 +230,66 @@ mod tests {
         assert!(
             matches!(err, crate::errors::ApiError::InternalServerError { ref reason } if reason.contains("http://exa\nmple.com")),
             "unexpected error: {err:?}"
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct SpanRecorder(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    struct RouteVisitor<'a>(&'a mut Option<String>);
+
+    impl tracing::field::Visit for RouteVisitor<'_> {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "http.route" {
+                *self.0 = Some(value.to_string());
+            }
+        }
+
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SpanRecorder {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _: &tracing::span::Id,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if attrs.metadata().name() == "http_request" {
+                let mut route = None;
+                attrs.record(&mut RouteVisitor(&mut route));
+                self.0.lock().unwrap().push(route.unwrap_or_default());
+            }
+        }
+    }
+
+    async fn traced_routes(path: &str) -> Vec<String> {
+        use tower::ServiceExt;
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let recorder = SpanRecorder::default();
+        let subscriber = tracing_subscriber::registry().with(recorder.clone());
+        let app = router(app_state()).unwrap();
+
+        app.oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+
+        recorder.0.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn health_check_is_not_traced() {
+        assert!(traced_routes("/").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_requests_are_traced_by_route() {
+        assert_eq!(
+            traced_routes("/api-docs/openapi.json").await,
+            vec!["/api-docs/openapi.json".to_string()]
         );
     }
 

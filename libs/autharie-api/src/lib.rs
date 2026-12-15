@@ -16,12 +16,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use tracing::{error, info, warn};
-use tracing_subscriber::EnvFilter;
 
-use crate::{
-    args::LogArgs,
-    errors::{ApiError, ApiErrorResponse},
-};
+use crate::errors::{ApiError, ApiErrorResponse};
 
 pub mod acting;
 pub mod action_stuck_signal;
@@ -51,6 +47,7 @@ pub mod router;
 pub mod state;
 pub mod support;
 pub mod support_worker;
+pub mod telemetry;
 
 pub mod token_scope;
 pub mod upgrade_deadline;
@@ -94,22 +91,6 @@ pub(crate) mod test_helpers {
             name: None,
             roles: vec![],
         })
-    }
-}
-
-pub fn init_logger(args: &LogArgs) {
-    let filter = EnvFilter::try_new(&args.filter).unwrap_or_else(|err| {
-        eprint!("invalid log filter: {err}");
-        eprint!("using default log filter: info");
-        EnvFilter::new("info")
-    });
-    let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr);
-    if args.json {
-        subscriber.json().init();
-    } else {
-        subscriber.init();
     }
 }
 

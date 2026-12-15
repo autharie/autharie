@@ -56,6 +56,10 @@ auth:
 log:
   filter: info
   json: true
+  # The OTLP gRPC endpoint traces and logs are exported to, such as
+  # `http://collector:4317`. Empty exports nothing. The health check on `/` is
+  # never traced.
+  otlpEndpoint: ""
 
 # The database the control plane's own state lives in.
 #
