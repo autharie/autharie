@@ -162,6 +162,10 @@ spec:
                 secretKeyRef:
                   name: {{ required "platformClusters.existingSecret is required when platformClusters.enabled" .Values.platformClusters.existingSecret }}
                   key: {{ .Values.platformClusters.existingSecretSecretKeyKey }}
+            {{- with .Values.platformClusters.regions }}
+            - name: AUTHARIE_PLATFORM_REGIONS
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- with .Values.platformClusters.gatewayType }}
             - name: AUTHARIE_PLATFORM_GATEWAY_TYPE
               value: {{ . | quote }}
