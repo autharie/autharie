@@ -200,6 +200,11 @@ operator:
       memory: 128Mi
     limits:
       memory: 256Mi
+  # Requests and limits of every FerrisKey API container this operator
+  # creates. Empty leaves them BestEffort, which suits a data plane packing many
+  # small deployments. A cluster built for one deployment sets them so the API
+  # keeps its share of the node under load.
+  ferriskeyApiResources: {}
 
 # The CloudNativePG cluster every free deployment's database lives on (ADR
 # 0006). A free deployment is a FerrisKey of its own, but a cluster of its own
