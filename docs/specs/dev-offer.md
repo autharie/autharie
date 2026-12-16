@@ -61,7 +61,9 @@ Scaleway provisioner, Dev blueprint:
 
 Teardown order: pool, cluster, security group, then the existing kinds.
 
-Bootstrap values for a Dev build: `gateway.service.type: ClusterIP`, `gateway.hostPorts: true`, `herald.reportGatewayAddress: false`, `sharedDatabase.enabled: false`. The shared database serves only free deployments, which never land on a Dev cluster; its 256 MiB request left a Dev database at 512 MiB unschedulable on the `DEV1-M` (2026-12-16).
+Bootstrap values for a Dev build: `gateway.service.type: ClusterIP`, `gateway.hostPorts: true`, `herald.reportGatewayAddress: false`, `sharedDatabase.enabled: false`, `agents.enabled: true`. The shared database serves only free deployments, which never land on a Dev cluster; its 256 MiB request left a Dev database at 512 MiB unschedulable on the `DEV1-M` (2026-12-16).
+
+The Dev offer includes the MCP gateway (decided 2026-12-16): agents, MCP servers and policies are part of what a Dev customer buys, capped by the existing per-deployment quotas (3 MCP servers, 20 policies). The gateway and the FerrisKey MCP server request 25m and 32 MiB each, which fits in what the node has left (about 224 MiB of requests). Starter and Launch builds keep agents off for now. The data plane chart runs every component with one image tag, so `autharie/mcp` must be tagged with the same version as the chart the control plane installs, or the two pods stay in `ImagePullBackOff`.
 
 Bootstrap values for every platform build (Starter, Launch, Dev): `gateway.tls.secretName: autharie-wildcard-tls`, `gateway.tls.managed: true`. Herald writes the platform certificate the heartbeat carries into that Secret, as on the freemium data plane, which was installed with these values by hand. Without them a built cluster had no HTTPS listener (found on the first Dev build, 2026-12-16). The Gateway is not `Programmed` until Herald writes the Secret, a few seconds after its first heartbeat.
 
@@ -91,6 +93,7 @@ Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBluep
 - `@spec-devoff-9` Scenario: bootstrap values of a Dev build. Then `sharedDatabase.enabled` is false; a Starter build does not set it.
 - `@spec-devoff-10` Scenario: bootstrap values of a Starter, Launch or Dev build. Then `gateway.tls.secretName` is `autharie-wildcard-tls` and `gateway.tls.managed` is true; a customer cloud build has no `gateway` values.
 - `@spec-devoff-11` Scenario: chart render of a Dev build. Then Herald has `GATEWAY_TLS_SECRET_NAME` and `AUTHARIE_GATEWAY_NAMESPACE` but no `AUTHARIE_GATEWAY_NAME`: it writes the managed certificate and reports no address.
+- `@spec-devoff-12` Scenario: bootstrap values of a Dev build. Then `agents.enabled` is true; a Starter, Launch or customer cloud build does not set `agents`.
 
 ## Risks
 

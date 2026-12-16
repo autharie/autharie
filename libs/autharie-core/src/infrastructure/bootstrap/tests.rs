@@ -616,6 +616,14 @@ async fn a_dev_build_has_no_shared_database() {
     assert_eq!(values["sharedDatabase"]["enabled"], false);
 }
 
+/// @spec-devoff-12
+#[tokio::test]
+async fn a_dev_build_runs_the_mcp_gateway() {
+    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+
+    assert_eq!(values["agents"]["enabled"], true);
+}
+
 /// @spec-devoff-7
 #[tokio::test]
 async fn no_other_build_gets_the_dev_gateway_values() {
@@ -630,6 +638,7 @@ async fn no_other_build_gets_the_dev_gateway_values() {
         assert!(values["gateway"].get("hostPorts").is_none(), "{values}");
         assert!(values.get("herald").is_none(), "{values}");
         assert!(values.get("sharedDatabase").is_none(), "{values}");
+        assert!(values.get("agents").is_none(), "{values}");
     }
 }
 
@@ -812,4 +821,14 @@ fn the_dev_values_render_host_ports_and_a_herald_without_gateway_variables() {
         dev.matches("AUTHARIE_GATEWAY_NAMESPACE\n").count(),
         starter.matches("AUTHARIE_GATEWAY_NAMESPACE\n").count(),
     );
+    // @spec-devoff-12: the Dev cluster runs the MCP gateway and the FerrisKey
+    // MCP server, and Herald knows where the gateway runs.
+    for name in [
+        "name: mcp-gateway\n",
+        "MCP_GATEWAY_NAMESPACE",
+        "autharie-ferriskey-mcp:",
+    ] {
+        assert!(dev.contains(name), "{name} missing from {dev}");
+        assert!(!starter.contains(name), "{name} in {starter}");
+    }
 }
