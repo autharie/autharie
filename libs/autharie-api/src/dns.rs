@@ -11,9 +11,9 @@
 //! failed request.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Mutex, OnceLock, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use autharie_core::{
@@ -140,10 +140,17 @@ async fn reconcile_dns_records_once(state: &AppState, provider: &OvhDnsProvider)
     }
 }
 
+/// How long a plane whose records could not all be published waits before a
+/// heartbeat tries again. Heartbeats come every few seconds, and a plane that
+/// never gets an address (a customer cluster) would otherwise list every DNS
+/// target on each one.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct Publication {
     done: HashSet<DataPlaneId>,
     in_flight: HashSet<DataPlaneId>,
+    last_attempt: HashMap<DataPlaneId, Instant>,
 }
 
 /// Which data planes have had all their records published by this process.
@@ -155,12 +162,24 @@ impl PublishedPlanes {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `true` when the caller should publish this plane now: it is neither
-    /// done nor already being published by a concurrent heartbeat.
-    fn claim(&self, dataplane_id: DataPlaneId) -> bool {
+    /// `true` when the caller should publish this plane now: it is not done,
+    /// not being published by a concurrent heartbeat, and its last attempt is
+    /// at least [`RETRY_AFTER`] old.
+    fn claim(&self, dataplane_id: DataPlaneId, now: Instant) -> bool {
         let mut state = self.lock();
 
-        !state.done.contains(&dataplane_id) && state.in_flight.insert(dataplane_id)
+        if state.done.contains(&dataplane_id) || state.in_flight.contains(&dataplane_id) {
+            return false;
+        }
+        if let Some(last) = state.last_attempt.get(&dataplane_id)
+            && now.saturating_duration_since(*last) < RETRY_AFTER
+        {
+            return false;
+        }
+
+        state.in_flight.insert(dataplane_id);
+        state.last_attempt.insert(dataplane_id, now);
+        true
     }
 
     fn finish(&self, dataplane_id: DataPlaneId, complete: bool) {
@@ -170,6 +189,7 @@ impl PublishedPlanes {
 
         if complete {
             state.done.insert(dataplane_id);
+            state.last_attempt.remove(&dataplane_id);
         }
     }
 }
@@ -181,7 +201,7 @@ static PUBLISHED: OnceLock<PublishedPlanes> = OnceLock::new();
 pub fn publish_on_heartbeat(state: &AppState, dataplane_id: DataPlaneId) {
     let published = PUBLISHED.get_or_init(Default::default);
 
-    if !published.claim(dataplane_id) {
+    if !published.claim(dataplane_id, Instant::now()) {
         return;
     }
 
@@ -279,8 +299,9 @@ mod tests {
         dns: &FakeDns,
         id: DataPlaneId,
         targets: &[(String, String)],
+        at: Instant,
     ) {
-        if published.claim(id) {
+        if published.claim(id, at) {
             let complete = publish_targets(dns, targets).await;
             published.finish(id, complete);
         }
@@ -300,7 +321,7 @@ mod tests {
             ("blog".to_string(), "203.0.113.10".to_string()),
         ];
 
-        heartbeat(&published, &dns, plane(), &targets).await;
+        heartbeat(&published, &dns, plane(), &targets, Instant::now()).await;
 
         assert_eq!(dns.upserts.lock().unwrap().len(), 2);
     }
@@ -312,8 +333,10 @@ mod tests {
         let dns = FakeDns::default();
         let id = plane();
 
-        heartbeat(&published, &dns, id, &one_target()).await;
-        heartbeat(&published, &dns, id, &one_target()).await;
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &one_target(), start).await;
+        heartbeat(&published, &dns, id, &one_target(), start + RETRY_AFTER).await;
 
         assert_eq!(dns.upserts.lock().unwrap().len(), 1);
     }
@@ -325,10 +348,12 @@ mod tests {
         let dns = FakeDns::default();
         let id = plane();
 
-        heartbeat(&published, &dns, id, &[]).await;
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &[], start).await;
         assert!(dns.upserts.lock().unwrap().is_empty());
 
-        heartbeat(&published, &dns, id, &one_target()).await;
+        heartbeat(&published, &dns, id, &one_target(), start + RETRY_AFTER).await;
         assert_eq!(dns.upserts.lock().unwrap().len(), 1);
     }
 
@@ -342,10 +367,33 @@ mod tests {
         };
         let id = plane();
 
-        heartbeat(&published, &dns, id, &one_target()).await;
-        heartbeat(&published, &dns, id, &one_target()).await;
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &one_target(), start).await;
+        heartbeat(&published, &dns, id, &one_target(), start + RETRY_AFTER).await;
 
         assert_eq!(dns.upserts.lock().unwrap().len(), 2);
+    }
+
+    /// @spec-firstmin-3
+    #[tokio::test]
+    async fn a_plane_that_failed_waits_before_trying_again() {
+        let published = PublishedPlanes::default();
+        let dns = FakeDns::default();
+        let id = plane();
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &[], start).await;
+        heartbeat(
+            &published,
+            &dns,
+            id,
+            &one_target(),
+            start + Duration::from_secs(3),
+        )
+        .await;
+
+        assert!(dns.upserts.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -353,7 +401,9 @@ mod tests {
         let published = PublishedPlanes::default();
         let id = plane();
 
-        assert!(published.claim(id));
-        assert!(!published.claim(id));
+        let now = Instant::now();
+
+        assert!(published.claim(id, now));
+        assert!(!published.claim(id, now + RETRY_AFTER));
     }
 }
