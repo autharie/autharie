@@ -207,6 +207,7 @@ pub(crate) fn values(
             values["gateway"]["hostPorts"] = json!(true);
             values["herald"] = json!({ "reportGatewayAddress": false });
             values["sharedDatabase"] = json!({ "enabled": false });
+            values["agents"] = json!({ "enabled": true });
         }
     }
 
