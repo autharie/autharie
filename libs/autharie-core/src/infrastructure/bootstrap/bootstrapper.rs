@@ -27,6 +27,9 @@ const KUBECONFIG_FILE: &str = "kubeconfig";
 const VALUES_FILE: &str = "values.json";
 const MIN_REDACTED_PART: usize = 8;
 const PASSWORD_PART: usize = 32;
+/// The Secret Herald writes the platform certificate into, the name the
+/// freemium data plane was installed with.
+const PLATFORM_TLS_SECRET: &str = "autharie-wildcard-tls";
 
 pub struct HelmBootstrapper<I, B, R = TokioHelmRunner> {
     identities: I,
@@ -193,13 +196,18 @@ pub(crate) fn values(
         });
     }
 
-    if target == BootstrapTarget::Platform(ClusterBlueprint::Dev) {
-        values["gateway"] = json!({
-            "service": { "type": "ClusterIP" },
-            "hostPorts": true,
+    if let BootstrapTarget::Platform(blueprint) = target {
+        values["gateway"]["tls"] = json!({
+            "secretName": PLATFORM_TLS_SECRET,
+            "managed": true,
         });
-        values["herald"] = json!({ "reportGatewayAddress": false });
-        values["sharedDatabase"] = json!({ "enabled": false });
+
+        if blueprint == ClusterBlueprint::Dev {
+            values["gateway"]["service"] = json!({ "type": "ClusterIP" });
+            values["gateway"]["hostPorts"] = json!(true);
+            values["herald"] = json!({ "reportGatewayAddress": false });
+            values["sharedDatabase"] = json!({ "enabled": false });
+        }
     }
 
     if let Some(registry) = &config.image_registry {

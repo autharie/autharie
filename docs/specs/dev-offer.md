@@ -63,6 +63,8 @@ Teardown order: pool, cluster, security group, then the existing kinds.
 
 Bootstrap values for a Dev build: `gateway.service.type: ClusterIP`, `gateway.hostPorts: true`, `herald.reportGatewayAddress: false`, `sharedDatabase.enabled: false`. The shared database serves only free deployments, which never land on a Dev cluster; its 256 MiB request left a Dev database at 512 MiB unschedulable on the `DEV1-M` (2026-12-16).
 
+Bootstrap values for every platform build (Starter, Launch, Dev): `gateway.tls.secretName: autharie-wildcard-tls`, `gateway.tls.managed: true`. Herald writes the platform certificate the heartbeat carries into that Secret, as on the freemium data plane, which was installed with these values by hand. Without them a built cluster had no HTTPS listener (found on the first Dev build, 2026-12-16). The Gateway is not `Programmed` until Herald writes the Secret, a few seconds after its first heartbeat.
+
 Data plane chart:
 
 - `gateway.hostPorts` (default false): the `EnvoyProxy` patches the Envoy deployment so container ports 10080 and 10443 take host ports 80 and 443, with a rolling update of `maxSurge: 0`, `maxUnavailable: 1` (two pods cannot hold the same host port on one node).
@@ -87,6 +89,7 @@ Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBluep
 - `@spec-devoff-7` Scenario: bootstrap values of a Dev build. Then `gateway.service.type` is `ClusterIP`, `gateway.hostPorts` is true, `herald.reportGatewayAddress` is false; a Starter build has none of these.
 - `@spec-devoff-8` Scenario: `helm template` with `gateway.hostPorts=true`. Then the `EnvoyProxy` carries the host port patch; with `herald.reportGatewayAddress=false`, Herald has no gateway variables.
 - `@spec-devoff-9` Scenario: bootstrap values of a Dev build. Then `sharedDatabase.enabled` is false; a Starter build does not set it.
+- `@spec-devoff-10` Scenario: bootstrap values of a Starter, Launch or Dev build. Then `gateway.tls.secretName` is `autharie-wildcard-tls` and `gateway.tls.managed` is true; a customer cloud build has no `gateway` values.
 
 ## Risks
 
