@@ -802,4 +802,14 @@ fn the_dev_values_render_host_ports_and_a_herald_without_gateway_variables() {
     let starter = render(BootstrapTarget::Platform(ClusterBlueprint::Starter));
     assert!(!starter.contains("hostPort"), "{starter}");
     assert_eq!(starter.matches("AUTHARIE_GATEWAY_NAME\n").count(), 2);
+
+    // @spec-devoff-11: Herald still learns where to write the managed
+    // certificate on a cluster that does not report its address.
+    for render in [&dev, &starter] {
+        assert!(render.contains("GATEWAY_TLS_SECRET_NAME"), "{render}");
+    }
+    assert_eq!(
+        dev.matches("AUTHARIE_GATEWAY_NAMESPACE\n").count(),
+        starter.matches("AUTHARIE_GATEWAY_NAMESPACE\n").count(),
+    );
 }
