@@ -582,6 +582,14 @@ async fn a_dev_build_gets_a_cluster_ip_gateway_on_host_ports_and_no_reported_add
     assert_eq!(values["herald"]["reportGatewayAddress"], false);
 }
 
+/// @spec-devoff-9
+#[tokio::test]
+async fn a_dev_build_has_no_shared_database() {
+    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+
+    assert_eq!(values["sharedDatabase"]["enabled"], false);
+}
+
 /// @spec-devoff-7
 #[tokio::test]
 async fn no_other_build_gets_the_dev_gateway_values() {
@@ -594,6 +602,7 @@ async fn no_other_build_gets_the_dev_gateway_values() {
 
         assert!(values.get("gateway").is_none(), "{values}");
         assert!(values.get("herald").is_none(), "{values}");
+        assert!(values.get("sharedDatabase").is_none(), "{values}");
     }
 }
 

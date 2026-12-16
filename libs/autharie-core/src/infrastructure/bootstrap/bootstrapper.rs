@@ -199,6 +199,7 @@ pub(crate) fn values(
             "hostPorts": true,
         });
         values["herald"] = json!({ "reportGatewayAddress": false });
+        values["sharedDatabase"] = json!({ "enabled": false });
     }
 
     if let Some(registry) = &config.image_registry {

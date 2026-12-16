@@ -61,7 +61,7 @@ Scaleway provisioner, Dev blueprint:
 
 Teardown order: pool, cluster, security group, then the existing kinds.
 
-Bootstrap values for a Dev build: `gateway.service.type: ClusterIP`, `gateway.hostPorts: true`, `herald.reportGatewayAddress: false`.
+Bootstrap values for a Dev build: `gateway.service.type: ClusterIP`, `gateway.hostPorts: true`, `herald.reportGatewayAddress: false`, `sharedDatabase.enabled: false`. The shared database serves only free deployments, which never land on a Dev cluster; its 256 MiB request left a Dev database at 512 MiB unschedulable on the `DEV1-M` (2026-12-16).
 
 Data plane chart:
 
@@ -86,6 +86,7 @@ Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBluep
 - `@spec-devoff-6` Scenario: a reshape of a Dev cluster. Then the new pool has the security group and public IPs.
 - `@spec-devoff-7` Scenario: bootstrap values of a Dev build. Then `gateway.service.type` is `ClusterIP`, `gateway.hostPorts` is true, `herald.reportGatewayAddress` is false; a Starter build has none of these.
 - `@spec-devoff-8` Scenario: `helm template` with `gateway.hostPorts=true`. Then the `EnvoyProxy` carries the host port patch; with `herald.reportGatewayAddress=false`, Herald has no gateway variables.
+- `@spec-devoff-9` Scenario: bootstrap values of a Dev build. Then `sharedDatabase.enabled` is false; a Starter build does not set it.
 
 ## Risks
 
