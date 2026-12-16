@@ -87,9 +87,10 @@ Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBluep
 - `@spec-devoff-5` Scenario: a Dev plane torn down. Then the security group is deleted after the pool and the cluster.
 - `@spec-devoff-6` Scenario: a reshape of a Dev cluster. Then the new pool has the security group and public IPs.
 - `@spec-devoff-7` Scenario: bootstrap values of a Dev build. Then `gateway.service.type` is `ClusterIP`, `gateway.hostPorts` is true, `herald.reportGatewayAddress` is false; a Starter build has none of these.
-- `@spec-devoff-8` Scenario: `helm template` with `gateway.hostPorts=true`. Then the `EnvoyProxy` carries the host port patch; with `herald.reportGatewayAddress=false`, Herald has no gateway variables.
+- `@spec-devoff-8` Scenario: `helm template` with `gateway.hostPorts=true`. Then the `EnvoyProxy` carries the host port patch; with `herald.reportGatewayAddress=false`, Herald has no `AUTHARIE_GATEWAY_NAME`.
 - `@spec-devoff-9` Scenario: bootstrap values of a Dev build. Then `sharedDatabase.enabled` is false; a Starter build does not set it.
 - `@spec-devoff-10` Scenario: bootstrap values of a Starter, Launch or Dev build. Then `gateway.tls.secretName` is `autharie-wildcard-tls` and `gateway.tls.managed` is true; a customer cloud build has no `gateway` values.
+- `@spec-devoff-11` Scenario: chart render of a Dev build. Then Herald has `GATEWAY_TLS_SECRET_NAME` and `AUTHARIE_GATEWAY_NAMESPACE` but no `AUTHARIE_GATEWAY_NAME`: it writes the managed certificate and reports no address.
 
 ## Risks
 
