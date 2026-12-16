@@ -4,7 +4,7 @@ use autharie_auth::Identity;
 use autharie_domain::deployments::{
     Deployment, DeploymentId,
     reachability_history::{
-        AvailabilityHistory, DeploymentDowntime, DeploymentUptime, ReachabilityCheck,
+        AvailabilityHistory, DeploymentDowntime, DeploymentUptime, FirstChecks, ReachabilityCheck,
         ReachabilityCheckRepository, expected_to_answer,
         history_service::AvailabilityHistoryServiceImpl, observed_after,
         service::ReachabilityServiceImpl,
@@ -27,6 +27,16 @@ impl AutharieService {
         check: ReachabilityCheck,
     ) -> Result<(), CoreError> {
         reachability_check_repository.record_check(check).await
+    }
+
+    #[transactional(reachability_check)]
+    pub async fn first_reachability_checks(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> Result<FirstChecks, CoreError> {
+        reachability_check_repository
+            .first_checks(deployment_id)
+            .await
     }
 
     #[transactional(reachability_check)]

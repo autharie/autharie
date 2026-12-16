@@ -5,7 +5,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use autharie_core::deployments::ports::DeploymentService;
-use autharie_core::deployments::reachability_history::{PROBE_INTERVAL_SECONDS, ReachabilityCheck};
+use autharie_core::deployments::reachability_history::{
+    PROBE_INTERVAL_SECONDS, ReachabilityCheck, opens_unreachable_signal,
+};
 use autharie_core::signals::{Signal, SignalId, SignalKind, SignalSubject};
 use chrono::Utc;
 use reqwest::{Certificate, Client};
@@ -300,6 +302,22 @@ async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
                 );
             }
         } else {
+            let first = match state.service.first_reachability_checks(deployment.id).await {
+                Ok(first) => first,
+                Err(err) => {
+                    error!(
+                        deployment_id = %deployment.id,
+                        %err,
+                        "failed to read the first reachability checks"
+                    );
+                    continue;
+                }
+            };
+
+            if !opens_unreachable_signal(&first, now) {
+                continue;
+            }
+
             let message = format!(
                 "Deployment {} at {} did not respond to health check",
                 deployment.name.0, hostname

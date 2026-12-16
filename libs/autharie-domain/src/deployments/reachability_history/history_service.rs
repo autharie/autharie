@@ -1,5 +1,5 @@
 use autharie_auth::Identity;
-use chrono::{Duration, Utc};
+use chrono::{Duration, NaiveTime, Utc};
 
 use crate::{
     CoreError,
@@ -63,10 +63,16 @@ where
 
         let today = Utc::now().date_naive();
         let first_day = today - Duration::days(i64::from(days) - 1);
-        let counts = self
-            .repository
-            .daily_check_counts(deployment_id, first_day)
-            .await?;
+        let first = self.repository.first_checks(deployment_id).await?;
+        let counts = match first.first_reachable_at {
+            Some(first_reachable) => {
+                let window_start = first_day.and_time(NaiveTime::MIN).and_utc();
+                self.repository
+                    .daily_check_counts(deployment_id, window_start.max(first_reachable))
+                    .await?
+            }
+            None => Vec::new(),
+        };
 
         Ok(availability_history(&counts, today, days))
     }
@@ -82,7 +88,7 @@ mod tests {
         deployments::{
             Deployment, DeploymentKind, DeploymentName, DeploymentStatus,
             ports::MockDeploymentRepository,
-            reachability_history::{DailyCheckCount, MockReachabilityCheckRepository},
+            reachability_history::{DailyCheckCount, FirstChecks, MockReachabilityCheckRepository},
         },
         user::UserId,
         version::Version,
@@ -189,6 +195,15 @@ mod tests {
     #[tokio::test]
     async fn a_member_reads_the_history_of_their_deployment() {
         let mut repository = MockReachabilityCheckRepository::new();
+        repository.expect_first_checks().times(1).returning(|_| {
+            let first = Utc::now() - Duration::days(30);
+            Box::pin(async move {
+                Ok(FirstChecks {
+                    first_checked_at: Some(first),
+                    first_reachable_at: Some(first),
+                })
+            })
+        });
         repository
             .expect_daily_check_counts()
             .times(1)
@@ -221,6 +236,37 @@ mod tests {
         assert_eq!(history.days.len(), 7);
         assert_eq!(history.days[6].failed, 1);
         assert_eq!(history.uptime, Some(0.9));
+    }
+
+    #[tokio::test]
+    async fn a_deployment_that_never_answered_has_no_history() {
+        let mut repository = MockReachabilityCheckRepository::new();
+        repository.expect_first_checks().times(1).returning(|_| {
+            Box::pin(async {
+                Ok(FirstChecks {
+                    first_checked_at: Some(Utc::now()),
+                    first_reachable_at: None,
+                })
+            })
+        });
+        let service = AvailabilityHistoryServiceImpl::new(
+            repository,
+            deployments(Some(deployment(ORGANISATION))),
+            Policy(true),
+        );
+
+        let history = service
+            .history(
+                caller(),
+                OrganisationId(ORGANISATION),
+                DeploymentId(Uuid::from_u128(1)),
+                7,
+            )
+            .await
+            .expect("a member");
+
+        assert_eq!(history.uptime, None);
+        assert!(history.days.iter().all(|day| day.checks == 0));
     }
 
     #[tokio::test]

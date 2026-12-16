@@ -219,7 +219,9 @@ async fn daily_counts_group_by_utc_day_and_leave_out_empty_days() {
             repository.record_check(check).await?;
         }
 
-        let counts = repository.daily_check_counts(mine, first).await?;
+        let counts = repository
+            .daily_check_counts(mine, first.and_time(chrono::NaiveTime::MIN).and_utc())
+            .await?;
 
         assert_eq!(
             counts,
@@ -236,6 +238,41 @@ async fn daily_counts_group_by_utc_day_and_leave_out_empty_days() {
                 },
             ]
         );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn first_checks_are_the_earliest_check_and_the_earliest_answer() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    scratch(&pool, async |tx| {
+        let dataplane = data_plane(&tx).await;
+        let mine = a_deployment(&tx, dataplane.id).await.id;
+        let other = a_deployment(&tx, dataplane.id).await.id;
+        let repository = PostgresReachabilityChecksRepository::new(&tx);
+        let at = |minute: i64| DateTime::from_timestamp(1_800_000_000 + 60 * minute, 0).unwrap();
+
+        let none = repository.first_checks(mine).await?;
+        assert_eq!(none.first_checked_at, None);
+        assert_eq!(none.first_reachable_at, None);
+
+        for (minute, reachable) in [(2, true), (0, false), (1, false), (3, true)] {
+            repository
+                .record_check(check(mine, at(minute), reachable))
+                .await?;
+        }
+        repository.record_check(check(other, at(-10), true)).await?;
+
+        let first = repository.first_checks(mine).await?;
+        assert_eq!(first.first_checked_at, Some(at(0)));
+        assert_eq!(first.first_reachable_at, Some(at(2)));
+
+        let failing = repository.first_checks(other).await?;
+        assert_eq!(failing.first_reachable_at, Some(at(-10)));
         Ok(())
     })
     .await;

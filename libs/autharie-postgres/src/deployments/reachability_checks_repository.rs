@@ -6,7 +6,9 @@ use autharie_domain::{
     CoreError,
     deployments::{
         DeploymentId,
-        reachability_history::{DailyCheckCount, ReachabilityCheck, ReachabilityCheckRepository},
+        reachability_history::{
+            DailyCheckCount, FirstChecks, ReachabilityCheck, ReachabilityCheckRepository,
+        },
     },
 };
 use autharie_macros::{repository, traced_queries};
@@ -91,9 +93,8 @@ impl ReachabilityCheckRepository for PostgresReachabilityChecksRepository<'_> {
     async fn daily_check_counts(
         &self,
         deployment_id: DeploymentId,
-        since: NaiveDate,
+        since: DateTime<Utc>,
     ) -> Result<Vec<DailyCheckCount>, CoreError> {
-        let from = since.and_time(chrono::NaiveTime::MIN).and_utc();
         let mut tx = self.tx.lock().await;
 
         // Days are UTC calendar days whatever the session time zone is, so
@@ -111,7 +112,7 @@ impl ReachabilityCheckRepository for PostgresReachabilityChecksRepository<'_> {
             "#,
         )
         .bind(deployment_id.0)
-        .bind(from)
+        .bind(since)
         .fetch_all(&mut ***tx)
         .await
         .map_err(|e| CoreError::DatabaseError {
@@ -126,6 +127,31 @@ impl ReachabilityCheckRepository for PostgresReachabilityChecksRepository<'_> {
                 failed,
             })
             .collect())
+    }
+
+    async fn first_checks(&self, deployment_id: DeploymentId) -> Result<FirstChecks, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        let (first_checked_at, first_reachable_at): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                r#"
+                SELECT MIN(checked_at),
+                       MIN(checked_at) FILTER (WHERE reachable)
+                FROM deployment_reachability_checks
+                WHERE deployment_id = $1
+                "#,
+            )
+            .bind(deployment_id.0)
+            .fetch_one(&mut ***tx)
+            .await
+            .map_err(|e| CoreError::DatabaseError {
+                message: format!("Failed to read the first checks: {e}"),
+            })?;
+
+        Ok(FirstChecks {
+            first_checked_at,
+            first_reachable_at,
+        })
     }
 
     async fn unreachable_since(

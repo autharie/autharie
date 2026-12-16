@@ -167,6 +167,41 @@ pub fn availability(
     }
 }
 
+/// How long after its first stored check a deployment that never answered
+/// may fail before it is reported unreachable. A new deployment's DNS and
+/// pods take a few minutes to be reachable.
+pub const START_UP_GRACE: Duration = Duration::minutes(15);
+
+/// The earliest stored check of a deployment, and the earliest one that
+/// answered. Both are `None` for a deployment never checked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FirstChecks {
+    pub first_checked_at: Option<DateTime<Utc>>,
+    pub first_reachable_at: Option<DateTime<Utc>>,
+}
+
+/// The checks from the first reachable one onwards, from checks sorted by
+/// `checked_at` ascending. A deployment that never answered has none.
+pub fn from_first_answer(
+    checks: &[ReachabilityCheck],
+    first_reachable_at: Option<DateTime<Utc>>,
+) -> &[ReachabilityCheck] {
+    match first_reachable_at {
+        Some(first) => &checks[checks.partition_point(|check| check.checked_at < first)..],
+        None => &[],
+    }
+}
+
+/// Whether a failed check at `now` opens the unreachable signal: the
+/// deployment has answered before, or has been checked for longer than the
+/// start-up grace.
+pub fn opens_unreachable_signal(first: &FirstChecks, now: DateTime<Utc>) -> bool {
+    first.first_reachable_at.is_some()
+        || first
+            .first_checked_at
+            .is_some_and(|checked| now - checked >= START_UP_GRACE)
+}
+
 /// How often the probe checks a deployment. The probe loop and the daily
 /// availability history both read this, so the downtime a day reports is
 /// counted in the same unit the checks were taken in.
@@ -265,13 +300,18 @@ pub trait ReachabilityCheckRepository: Send + Sync {
         since: DateTime<Utc>,
     ) -> impl Future<Output = Result<Vec<ReachabilityCheck>, CoreError>> + Send;
 
-    /// Checks counted per UTC calendar day from the start of `since` onwards,
+    /// Checks counted per UTC calendar day from `since` onwards,
     /// oldest first. A day without a check has no row.
     fn daily_check_counts(
         &self,
         deployment_id: DeploymentId,
-        since: NaiveDate,
+        since: DateTime<Utc>,
     ) -> impl Future<Output = Result<Vec<DailyCheckCount>, CoreError>> + Send;
+
+    fn first_checks(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> impl Future<Output = Result<FirstChecks, CoreError>> + Send;
 
     /// For each of `deployment_ids` whose latest check failed and was taken at
     /// or after `observed_after`, the time of the first check of the run of
@@ -389,6 +429,85 @@ mod tests {
         ] {
             assert!(!expected_to_answer(&status), "{status:?}");
         }
+    }
+
+    fn first_answer(checks: &[ReachabilityCheck]) -> Option<DateTime<Utc>> {
+        checks
+            .iter()
+            .find(|check| check.reachable)
+            .map(|check| check.checked_at)
+    }
+
+    /// @spec-firstmin-7
+    #[test]
+    fn checks_before_the_first_answer_are_not_downtime() {
+        let checks = [
+            check(0, false),
+            check(60, false),
+            check(120, true),
+            check(180, true),
+        ];
+        let kept = from_first_answer(&checks, first_answer(&checks));
+        assert_eq!(kept.len(), 2);
+        assert_eq!(
+            availability(kept, at(240), Duration::seconds(240)).uptime_percent,
+            Some(100.0)
+        );
+    }
+
+    /// @spec-firstmin-8
+    #[test]
+    fn a_failure_after_the_first_answer_is_downtime() {
+        let checks = [check(0, true), check(60, false), check(120, true)];
+        let kept = from_first_answer(&checks, first_answer(&checks));
+        assert_eq!(kept.len(), 3);
+        assert_eq!(
+            availability(kept, at(180), Duration::seconds(180)).uptime_percent,
+            Some(100.0 * (1.0 - 60.0 / 180.0))
+        );
+    }
+
+    /// @spec-firstmin-9
+    #[test]
+    fn a_deployment_that_never_answered_has_no_availability() {
+        let checks = [check(0, false), check(60, false)];
+        let kept = from_first_answer(&checks, first_answer(&checks));
+        assert!(kept.is_empty());
+        assert_eq!(
+            availability(kept, at(120), Duration::seconds(120)).uptime_percent,
+            None
+        );
+    }
+
+    /// @spec-firstmin-10
+    #[test]
+    fn no_signal_within_the_start_up_grace() {
+        let first = FirstChecks {
+            first_checked_at: Some(at(0)),
+            first_reachable_at: None,
+        };
+        assert!(!opens_unreachable_signal(&first, at(300)));
+    }
+
+    /// @spec-firstmin-11
+    #[test]
+    fn a_signal_once_the_start_up_grace_has_passed() {
+        let first = FirstChecks {
+            first_checked_at: Some(at(0)),
+            first_reachable_at: None,
+        };
+        assert!(opens_unreachable_signal(&first, at(16 * 60)));
+        assert!(opens_unreachable_signal(&first, at(15 * 60)));
+    }
+
+    /// @spec-firstmin-12
+    #[test]
+    fn a_signal_at_once_after_an_answer() {
+        let first = FirstChecks {
+            first_checked_at: Some(at(0)),
+            first_reachable_at: Some(at(60)),
+        };
+        assert!(opens_unreachable_signal(&first, at(120)));
     }
 
     #[test]

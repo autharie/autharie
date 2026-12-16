@@ -7,7 +7,7 @@ use crate::{
         DeploymentId,
         reachability_history::{
             DeploymentDowntime, DeploymentUptime, ReachabilityCheckRepository, availability,
-            downtime_intervals,
+            downtime_intervals, from_first_answer,
         },
     },
     platform::{PlatformRight, ports::PlatformPolicy},
@@ -43,16 +43,18 @@ where
             .await?;
 
         let now = Utc::now();
+        let first = self.repository.first_checks(deployment_id).await?;
         let checks = self
             .repository
             .get_checks_since(deployment_id, now - THIRTY_DAYS)
             .await?;
+        let checks = from_first_answer(&checks, first.first_reachable_at);
 
         Ok(DeploymentUptime {
             deployment_id,
-            uptime_24h: availability(&checks, now, Duration::hours(24)),
-            uptime_7d: availability(&checks, now, Duration::days(7)),
-            uptime_30d: availability(&checks, now, THIRTY_DAYS),
+            uptime_24h: availability(checks, now, Duration::hours(24)),
+            uptime_7d: availability(checks, now, Duration::days(7)),
+            uptime_30d: availability(checks, now, THIRTY_DAYS),
         })
     }
 
@@ -84,7 +86,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        deployments::reachability_history::MockReachabilityCheckRepository,
+        deployments::reachability_history::{FirstChecks, MockReachabilityCheckRepository},
         platform::fixtures::Granting,
     };
 
@@ -115,6 +117,18 @@ mod tests {
             .collect();
 
         let mut repository = MockReachabilityCheckRepository::new();
+        let first_at = checks[0].checked_at;
+        repository
+            .expect_first_checks()
+            .times(1)
+            .returning(move |_| {
+                Box::pin(async move {
+                    Ok(FirstChecks {
+                        first_checked_at: Some(first_at),
+                        first_reachable_at: Some(first_at),
+                    })
+                })
+            });
         repository
             .expect_get_checks_since()
             .times(1)
