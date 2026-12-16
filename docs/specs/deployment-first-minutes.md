@@ -33,7 +33,7 @@ Seen on the first Dev deployments (2026-12-16):
 A. DNS as soon as the data plane is up (`autharie-api`):
 
 - On a heartbeat from a data plane, the control plane reconciles the DNS records of that plane's deployments, once per data plane per control plane process (an in-memory set). Herald's first heartbeat comes right after the bootstrap, before the operator has started the deployment.
-- A plane whose deployments did not all get a record (address still unknown, provider error) is not marked done, so the next heartbeat tries again.
+- A plane whose deployments did not all get a record (address still unknown, provider error) is not marked done: a heartbeat at least 30 s later tries again.
 - The 5-minute sweep stays.
 
 B. The probe connects to the data plane (`autharie-api/src/deployment_reachability.rs`):
@@ -59,7 +59,7 @@ D. Infra, by hand: the `*.autharie.fr` wildcard TTL at OVH goes from 3600 to 60 
 
 - `@spec-firstmin-1` Scenario: a first heartbeat from a data plane whose address is known. Then the DNS record of each of its deployments is upserted.
 - `@spec-firstmin-2` Scenario: a second heartbeat from the same data plane, the first one having published every record. Then no DNS call is made.
-- `@spec-firstmin-3` Scenario: a heartbeat from a data plane with no address. Then no DNS call is made and the next heartbeat tries again.
+- `@spec-firstmin-3` Scenario: a heartbeat from a data plane with no address. Then no DNS call is made, a heartbeat 3 s later makes none either, and a heartbeat 30 s later tries again.
 - `@spec-firstmin-4` Scenario: probe settings without `via` and a deployment whose data plane address is `203.0.113.10`. Then the probe connects to `203.0.113.10:443` with the URL `https://<name>.<zone>/<health path>`.
 - `@spec-firstmin-5` Scenario: a data plane address that is a hostname. Then the probe connects to the addresses that hostname resolves to.
 - `@spec-firstmin-6` Scenario: a data plane with no address. Then the deployment is probed through public DNS.

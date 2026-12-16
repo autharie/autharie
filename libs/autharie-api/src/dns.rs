@@ -10,9 +10,14 @@
 //! deployment, and one that did gets a hostname a little late rather than a
 //! failed request.
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Mutex, OnceLock, PoisonError},
+    time::{Duration, Instant},
+};
 
 use autharie_core::{
+    dataplane::value_objects::DataPlaneId,
     deployments::Deployment,
     dns::{DnsProvider, hostname_for},
 };
@@ -132,5 +137,273 @@ async fn reconcile_dns_records_once(state: &AppState, provider: &OvhDnsProvider)
         if let Err(error) = provider.upsert_record(&hostname, &address).await {
             warn!(%hostname, %error, "could not publish a DNS record during reconciliation");
         }
+    }
+}
+
+/// How long a plane whose records could not all be published waits before a
+/// heartbeat tries again. Heartbeats come every few seconds, and a plane that
+/// never gets an address (a customer cluster) would otherwise list every DNS
+/// target on each one.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct Publication {
+    done: HashSet<DataPlaneId>,
+    in_flight: HashSet<DataPlaneId>,
+    last_attempt: HashMap<DataPlaneId, Instant>,
+}
+
+/// Which data planes have had all their records published by this process.
+#[derive(Default)]
+pub struct PublishedPlanes(Mutex<Publication>);
+
+impl PublishedPlanes {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Publication> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `true` when the caller should publish this plane now: it is not done,
+    /// not being published by a concurrent heartbeat, and its last attempt is
+    /// at least [`RETRY_AFTER`] old.
+    fn claim(&self, dataplane_id: DataPlaneId, now: Instant) -> bool {
+        let mut state = self.lock();
+
+        if state.done.contains(&dataplane_id) || state.in_flight.contains(&dataplane_id) {
+            return false;
+        }
+        if let Some(last) = state.last_attempt.get(&dataplane_id)
+            && now.saturating_duration_since(*last) < RETRY_AFTER
+        {
+            return false;
+        }
+
+        state.in_flight.insert(dataplane_id);
+        state.last_attempt.insert(dataplane_id, now);
+        true
+    }
+
+    fn finish(&self, dataplane_id: DataPlaneId, complete: bool) {
+        let mut state = self.lock();
+
+        state.in_flight.remove(&dataplane_id);
+
+        if complete {
+            state.done.insert(dataplane_id);
+            state.last_attempt.remove(&dataplane_id);
+        }
+    }
+}
+
+static PUBLISHED: OnceLock<PublishedPlanes> = OnceLock::new();
+
+/// Publishes a data plane's records on its first heartbeat, in the
+/// background so the heartbeat response never waits on the DNS provider.
+pub fn publish_on_heartbeat(state: &AppState, dataplane_id: DataPlaneId) {
+    let published = PUBLISHED.get_or_init(Default::default);
+
+    if !published.claim(dataplane_id, Instant::now()) {
+        return;
+    }
+
+    let state = state.clone();
+
+    tokio::spawn(async move {
+        let complete = match provider(&state) {
+            Some(provider) => match state.service.dns_targets().await {
+                Ok(targets) => {
+                    let targets: Vec<(String, String)> = targets
+                        .into_iter()
+                        .filter(|(deployment, _)| deployment.dataplane_id == dataplane_id)
+                        .map(|(deployment, address)| (deployment.name.0, address))
+                        .collect();
+
+                    publish_targets(&provider, &targets).await
+                }
+                Err(error) => {
+                    error!(%error, "could not list this installation's DNS targets");
+                    false
+                }
+            },
+            None => false,
+        };
+
+        published.finish(dataplane_id, complete);
+    });
+}
+
+/// `true` only when there was at least one target and every upsert succeeded.
+async fn publish_targets<P: DnsProvider>(provider: &P, targets: &[(String, String)]) -> bool {
+    let mut complete = !targets.is_empty();
+
+    for (name, address) in targets {
+        let hostname = hostname_for(name, provider.zone());
+
+        match provider.upsert_record(&hostname, address).await {
+            Ok(()) => info!(%hostname, %address, "published a DNS record on heartbeat"),
+            Err(error) => {
+                warn!(%hostname, %error, "could not publish a DNS record on heartbeat");
+                complete = false;
+            }
+        }
+    }
+
+    complete
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use autharie_core::dns::DnsError;
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeDns {
+        upserts: Mutex<Vec<(String, String)>>,
+        fail: bool,
+    }
+
+    impl DnsProvider for FakeDns {
+        fn zone(&self) -> &str {
+            "autharie.fr"
+        }
+
+        async fn upsert_record(&self, hostname: &str, target: &str) -> Result<(), DnsError> {
+            self.upserts
+                .lock()
+                .unwrap()
+                .push((hostname.to_string(), target.to_string()));
+
+            if self.fail {
+                return Err(DnsError::ProviderUnavailable {
+                    reason: "down".to_string(),
+                });
+            }
+
+            Ok(())
+        }
+
+        async fn delete_record(&self, _hostname: &str) -> Result<(), DnsError> {
+            Ok(())
+        }
+    }
+
+    fn plane() -> DataPlaneId {
+        DataPlaneId(Uuid::new_v4())
+    }
+
+    async fn heartbeat(
+        published: &PublishedPlanes,
+        dns: &FakeDns,
+        id: DataPlaneId,
+        targets: &[(String, String)],
+        at: Instant,
+    ) {
+        if published.claim(id, at) {
+            let complete = publish_targets(dns, targets).await;
+            published.finish(id, complete);
+        }
+    }
+
+    fn one_target() -> Vec<(String, String)> {
+        vec![("shop".to_string(), "203.0.113.10".to_string())]
+    }
+
+    /// @spec-firstmin-1
+    #[tokio::test]
+    async fn a_first_heartbeat_upserts_each_record() {
+        let published = PublishedPlanes::default();
+        let dns = FakeDns::default();
+        let targets = vec![
+            ("shop".to_string(), "203.0.113.10".to_string()),
+            ("blog".to_string(), "203.0.113.10".to_string()),
+        ];
+
+        heartbeat(&published, &dns, plane(), &targets, Instant::now()).await;
+
+        assert_eq!(dns.upserts.lock().unwrap().len(), 2);
+    }
+
+    /// @spec-firstmin-2
+    #[tokio::test]
+    async fn a_second_heartbeat_makes_no_dns_call() {
+        let published = PublishedPlanes::default();
+        let dns = FakeDns::default();
+        let id = plane();
+
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &one_target(), start).await;
+        heartbeat(&published, &dns, id, &one_target(), start + RETRY_AFTER).await;
+
+        assert_eq!(dns.upserts.lock().unwrap().len(), 1);
+    }
+
+    /// @spec-firstmin-3
+    #[tokio::test]
+    async fn a_plane_with_no_address_is_tried_again() {
+        let published = PublishedPlanes::default();
+        let dns = FakeDns::default();
+        let id = plane();
+
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &[], start).await;
+        assert!(dns.upserts.lock().unwrap().is_empty());
+
+        heartbeat(&published, &dns, id, &one_target(), start + RETRY_AFTER).await;
+        assert_eq!(dns.upserts.lock().unwrap().len(), 1);
+    }
+
+    /// @spec-firstmin-3
+    #[tokio::test]
+    async fn a_failed_upsert_is_tried_again() {
+        let published = PublishedPlanes::default();
+        let dns = FakeDns {
+            fail: true,
+            ..Default::default()
+        };
+        let id = plane();
+
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &one_target(), start).await;
+        heartbeat(&published, &dns, id, &one_target(), start + RETRY_AFTER).await;
+
+        assert_eq!(dns.upserts.lock().unwrap().len(), 2);
+    }
+
+    /// @spec-firstmin-3
+    #[tokio::test]
+    async fn a_plane_that_failed_waits_before_trying_again() {
+        let published = PublishedPlanes::default();
+        let dns = FakeDns::default();
+        let id = plane();
+        let start = Instant::now();
+
+        heartbeat(&published, &dns, id, &[], start).await;
+        heartbeat(
+            &published,
+            &dns,
+            id,
+            &one_target(),
+            start + Duration::from_secs(3),
+        )
+        .await;
+
+        assert!(dns.upserts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_concurrent_heartbeat_does_not_claim_twice() {
+        let published = PublishedPlanes::default();
+        let id = plane();
+
+        let now = Instant::now();
+
+        assert!(published.claim(id, now));
+        assert!(!published.claim(id, now + RETRY_AFTER));
     }
 }
