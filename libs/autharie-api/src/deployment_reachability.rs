@@ -1,5 +1,6 @@
 use autharie_telemetry::{Peer, TracedSend};
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -121,6 +122,57 @@ fn build_client(
     builder.build()
 }
 
+const GATEWAY_PORT: u16 = 443;
+
+trait PlaneResolver {
+    async fn resolve(&self, host: &str) -> Vec<SocketAddr>;
+}
+
+struct SystemResolver;
+
+impl PlaneResolver for SystemResolver {
+    async fn resolve(&self, host: &str) -> Vec<SocketAddr> {
+        match tokio::net::lookup_host((host, GATEWAY_PORT)).await {
+            Ok(addrs) => addrs.collect(),
+            Err(err) => {
+                warn!(host, %err, "cannot resolve a data plane address, probing through public dns");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Connecting to the data plane's own address keeps the probe independent of
+/// public DNS caches, which can serve a stale or negative answer for minutes
+/// after a record is published. The hostname stays in the URL, so SNI,
+/// certificate verification and Host are unchanged.
+async fn plane_overrides<R: PlaneResolver>(
+    entries: &[(String, Option<&str>)],
+    resolver: &R,
+) -> Vec<(String, Vec<SocketAddr>)> {
+    let mut resolved: HashMap<&str, Vec<SocketAddr>> = HashMap::new();
+    let mut overrides = Vec::new();
+
+    for (hostname, address) in entries {
+        let Some(address) = address else { continue };
+
+        if !resolved.contains_key(address) {
+            let addrs = match address.parse::<IpAddr>() {
+                Ok(ip) => vec![SocketAddr::new(ip, GATEWAY_PORT)],
+                Err(_) => resolver.resolve(address).await,
+            };
+            resolved.insert(address, addrs);
+        }
+
+        let addrs = &resolved[address];
+        if !addrs.is_empty() {
+            overrides.push((hostname.clone(), addrs.clone()));
+        }
+    }
+
+    overrides
+}
+
 async fn check_deployment_reachable(client: &Client, url: &str) -> bool {
     match client
         .get(url)
@@ -164,9 +216,15 @@ async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
         .map(|deployment| autharie_core::dns::hostname_for(&deployment.name.0, &zone))
         .collect();
 
-    let addrs: Vec<SocketAddr> = match &settings.via {
+    let overrides: Vec<(String, Vec<SocketAddr>)> = match &settings.via {
         Some(via) => match tokio::net::lookup_host((via.host(), via.port())).await {
-            Ok(addrs) => addrs.collect(),
+            Ok(addrs) => {
+                let addrs: Vec<SocketAddr> = addrs.collect();
+                hostnames
+                    .iter()
+                    .map(|hostname| (hostname.clone(), addrs.clone()))
+                    .collect()
+            }
             Err(err) => {
                 // Skipped rather than recorded: the address the probe was
                 // told to use is missing, which says nothing about whether
@@ -175,17 +233,32 @@ async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
                 return;
             }
         },
-        None => Vec::new(),
+        None => {
+            let planes = match state.service.dns_targets().await {
+                Ok(targets) => targets,
+                Err(err) => {
+                    warn!(%err, "cannot list data plane addresses, probing through public dns");
+                    Vec::new()
+                }
+            };
+            let entries: Vec<(String, Option<&str>)> = deployments
+                .iter()
+                .zip(&hostnames)
+                .map(|(deployment, hostname)| {
+                    let address = planes
+                        .iter()
+                        .find(|(planned, _)| planned.id == deployment.id)
+                        .map(|(_, address)| address.as_str());
+                    (hostname.clone(), address)
+                })
+                .collect();
+            plane_overrides(&entries, &SystemResolver).await
+        }
     };
-
-    let overrides: Vec<(&str, &[SocketAddr])> = if settings.via.is_some() {
-        hostnames
-            .iter()
-            .map(|hostname| (hostname.as_str(), addrs.as_slice()))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let overrides: Vec<(&str, &[SocketAddr])> = overrides
+        .iter()
+        .map(|(hostname, addrs)| (hostname.as_str(), addrs.as_slice()))
+        .collect();
 
     let client = match build_client(settings.ca.as_ref(), &overrides) {
         Ok(client) => client,
@@ -256,6 +329,61 @@ async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
 mod tests {
     use super::*;
     use autharie_core::deployments::DeploymentKind;
+
+    struct FakeResolver(Vec<SocketAddr>);
+
+    impl PlaneResolver for FakeResolver {
+        async fn resolve(&self, _host: &str) -> Vec<SocketAddr> {
+            self.0.clone()
+        }
+    }
+
+    /// @spec-firstmin-4
+    #[tokio::test]
+    async fn an_ip_plane_address_is_connected_to_on_443_keeping_the_hostname_url() {
+        let entries = vec![("a.example.fr".to_string(), Some("203.0.113.10"))];
+        let overrides = plane_overrides(&entries, &FakeResolver(Vec::new())).await;
+
+        assert_eq!(
+            overrides,
+            vec![(
+                "a.example.fr".to_string(),
+                vec!["203.0.113.10:443".parse().unwrap()]
+            )]
+        );
+        assert_eq!(
+            ProbeTarget::new("a.example.fr", "/api/health/ready", None).url,
+            "https://a.example.fr/api/health/ready"
+        );
+    }
+
+    /// @spec-firstmin-5
+    #[tokio::test]
+    async fn a_hostname_plane_address_is_connected_to_through_what_it_resolves_to() {
+        let resolved: Vec<SocketAddr> = vec![
+            "198.51.100.7:443".parse().unwrap(),
+            "[2001:db8::7]:443".parse().unwrap(),
+        ];
+        let entries = vec![(
+            "a.example.fr".to_string(),
+            Some("c1.nodes.k8s.fr-par.scw.cloud"),
+        )];
+        let overrides = plane_overrides(&entries, &FakeResolver(resolved.clone())).await;
+
+        assert_eq!(overrides, vec![("a.example.fr".to_string(), resolved)]);
+    }
+
+    /// @spec-firstmin-6
+    #[tokio::test]
+    async fn no_plane_address_or_no_resolution_means_public_dns() {
+        let entries = vec![
+            ("a.example.fr".to_string(), None),
+            ("b.example.fr".to_string(), Some("unresolvable.example")),
+        ];
+        let overrides = plane_overrides(&entries, &FakeResolver(Vec::new())).await;
+
+        assert!(overrides.is_empty());
+    }
 
     #[test]
     fn health_path_is_correct_per_kind() {
