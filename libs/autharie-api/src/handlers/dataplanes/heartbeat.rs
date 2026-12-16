@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{
-    certificate::certificate_for_dataplane, errors::ApiError, response::Response, state::AppState,
+    certificate::certificate_for_dataplane, dns::publish_on_heartbeat, errors::ApiError,
+    response::Response, state::AppState,
 };
 
 #[derive(TypedPath, IntoParams, Deserialize)]
@@ -127,6 +128,10 @@ pub async fn heartbeat_handler(
         )
         .await?;
     let recorded = allocation.is_some();
+
+    if recorded {
+        publish_on_heartbeat(&state, dataplane_id);
+    }
 
     // Read after the transaction closes rather than inside it: this is a
     // Kubernetes API call, not a database one, and a slow cluster has no
