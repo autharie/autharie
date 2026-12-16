@@ -15,6 +15,7 @@ use reqwest::{Client, Method, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
+use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 use tracing::warn;
@@ -319,6 +320,17 @@ fn field_type_for(target: &str) -> &'static str {
     }
 }
 
+/// The target as OVH must store it. OVH reads a `CNAME` target without a
+/// trailing dot as relative to the zone, so `x.scw.cloud` would answer as
+/// `x.scw.cloud.autharie.fr`.
+fn record_target<'a>(field_type: &str, target: &'a str) -> Cow<'a, str> {
+    if field_type == "CNAME" && !target.ends_with('.') {
+        Cow::Owned(format!("{target}."))
+    } else {
+        Cow::Borrowed(target)
+    }
+}
+
 impl DnsProvider for OvhDnsProvider {
     fn zone(&self) -> &str {
         &self.config.zone
@@ -327,6 +339,7 @@ impl DnsProvider for OvhDnsProvider {
     async fn upsert_record(&self, hostname: &str, target: &str) -> Result<(), DnsError> {
         let subdomain = self.subdomain_of(hostname)?;
         let field_type = field_type_for(target);
+        let target = record_target(field_type, target);
 
         let records = self.records(&subdomain).await?;
 
@@ -344,7 +357,7 @@ impl DnsProvider for OvhDnsProvider {
         let mut stale = Vec::new();
 
         for detail in records {
-            if detail.field_type == field_type && detail.target == target {
+            if detail.field_type == field_type && detail.target == *target {
                 wanted_exists = true;
             } else {
                 stale.push(detail.id);
@@ -368,7 +381,7 @@ impl DnsProvider for OvhDnsProvider {
                     Some(&json!({
                         "fieldType": field_type,
                         "subDomain": subdomain,
-                        "target": target,
+                        "target": &*target,
                         "ttl": RECORD_TTL,
                     })),
                 )
@@ -463,6 +476,65 @@ mod tests {
     #[test]
     fn anything_else_wants_a_cname() {
         assert_eq!(field_type_for("lb.example.net"), "CNAME");
+    }
+
+    #[test]
+    fn a_cname_target_is_sent_absolute() {
+        assert_eq!(record_target("CNAME", "lb.example.net"), "lb.example.net.");
+        assert_eq!(record_target("CNAME", "lb.example.net."), "lb.example.net.");
+        assert_eq!(record_target("A", "203.0.113.10"), "203.0.113.10");
+    }
+
+    /// The record a relative target left behind answers under the zone, so
+    /// it is replaced by the absolute one.
+    #[tokio::test]
+    async fn a_relative_cname_is_replaced_by_an_absolute_one() {
+        let server = MockServer::start();
+        time_mock(&server);
+        record_mocks(&server, "tenant", &[(42, "CNAME", "lb.example.net")]);
+        let delete = server.mock(|when, then| {
+            when.method(DELETE)
+                .path("/domain/zone/autharie.fr/record/42");
+            then.status(200);
+        });
+        let create = server.mock(|when, then| {
+            when.method(POST)
+                .path("/domain/zone/autharie.fr/record")
+                .json_body_partial(r#"{"fieldType": "CNAME", "target": "lb.example.net."}"#);
+            then.status(200);
+        });
+        server.mock(|when, then| {
+            when.method(POST).path("/domain/zone/autharie.fr/refresh");
+            then.status(200);
+        });
+
+        let provider = OvhDnsProvider::new(config(&server)).expect("client builds");
+        provider
+            .upsert_record("tenant.autharie.fr", "lb.example.net")
+            .await
+            .expect("record replaced");
+
+        delete.assert();
+        create.assert();
+    }
+
+    #[tokio::test]
+    async fn an_absolute_cname_already_there_writes_nothing() {
+        let server = MockServer::start();
+        time_mock(&server);
+        record_mocks(&server, "tenant", &[(42, "CNAME", "lb.example.net.")]);
+        let create = server.mock(|when, then| {
+            when.method(POST).path("/domain/zone/autharie.fr/record");
+            then.status(200);
+        });
+
+        let provider = OvhDnsProvider::new(config(&server)).expect("client builds");
+        provider
+            .upsert_record("tenant.autharie.fr", "lb.example.net")
+            .await
+            .expect("no-op");
+
+        create.assert_hits(0);
     }
 
     #[test]
