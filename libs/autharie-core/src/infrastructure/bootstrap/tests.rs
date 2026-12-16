@@ -582,6 +582,32 @@ async fn a_dev_build_gets_a_cluster_ip_gateway_on_host_ports_and_no_reported_add
     assert_eq!(values["herald"]["reportGatewayAddress"], false);
 }
 
+/// @spec-devoff-10
+#[tokio::test]
+async fn every_platform_build_serves_https_with_the_managed_platform_certificate() {
+    for blueprint in [
+        ClusterBlueprint::Starter,
+        ClusterBlueprint::Launch,
+        ClusterBlueprint::Dev,
+    ] {
+        let values = chart_values(config(), BootstrapTarget::Platform(blueprint)).await;
+
+        assert_eq!(
+            values["gateway"]["tls"]["secretName"],
+            "autharie-wildcard-tls"
+        );
+        assert_eq!(values["gateway"]["tls"]["managed"], true);
+    }
+}
+
+/// @spec-devoff-10
+#[tokio::test]
+async fn a_customer_cloud_build_gets_no_platform_certificate() {
+    let values = chart_values(config(), BootstrapTarget::Customer).await;
+
+    assert!(values.get("gateway").is_none(), "{values}");
+}
+
 /// @spec-devoff-9
 #[tokio::test]
 async fn a_dev_build_has_no_shared_database() {
@@ -600,7 +626,8 @@ async fn no_other_build_gets_the_dev_gateway_values() {
     ] {
         let values = chart_values(config(), target).await;
 
-        assert!(values.get("gateway").is_none(), "{values}");
+        assert!(values["gateway"].get("service").is_none(), "{values}");
+        assert!(values["gateway"].get("hostPorts").is_none(), "{values}");
         assert!(values.get("herald").is_none(), "{values}");
         assert!(values.get("sharedDatabase").is_none(), "{values}");
     }
