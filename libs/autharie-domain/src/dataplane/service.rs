@@ -18,6 +18,7 @@ use crate::{
     dataplane::{
         cloud_provider::Provider,
         entities::DataPlane,
+        location::admit_build,
         ports::{DataPlaneRepository, DataPlaneService},
         value_objects::{
             BuildDataplaneCommand, Capacity, CreateDataplaneCommand, DataPlaneAllocation,
@@ -30,6 +31,7 @@ use crate::{
         commands::{DeploymentOutcome, ReportDeploymentOutcomeCommand},
         ports::DeploymentRepository,
     },
+    offers::Offer,
     version::Version,
 };
 use uuid::Uuid;
@@ -212,6 +214,16 @@ where
         let capacity = Capacity::new(1, 1, 1)?.with_max_deployments(command.max_deployments)?;
         let shape = command.shape.unwrap_or_else(|| shapes.launch.clone());
         shapes.limits.admit(&shape)?;
+        let location = self
+            .dataplane_repository
+            .location_use(Provider::Scaleway, &command.region)
+            .await?;
+        admit_build(
+            location.as_ref(),
+            &command.region,
+            ClusterBlueprint::Launch,
+            Offer::Launch,
+        )?;
         shapes.limits.admit_in_fleet(
             self.dataplane_repository.nodes_in_use().await?,
             shape.max_nodes,
@@ -718,6 +730,9 @@ mod tests {
         dataplanes
             .expect_nodes_in_use()
             .returning(|| Box::pin(async { Ok(0) }));
+        dataplanes
+            .expect_location_use()
+            .returning(|_, region| Box::pin(open_location(region.clone(), None, 0)));
 
         (dataplanes, written)
     }
@@ -925,8 +940,32 @@ mod tests {
         PlatformBuilds::Available(shapes())
     }
 
+    async fn open_location(
+        region: Region,
+        max_clusters: Option<u32>,
+        clusters_in_use: u32,
+    ) -> Result<Option<crate::dataplane::location::LocationUse>, CoreError> {
+        Ok(Some(crate::dataplane::location::LocationUse {
+            location: crate::dataplane::location::PlatformLocation {
+                provider: crate::dataplane::cloud_provider::Provider::Scaleway,
+                region,
+                open: true,
+                max_clusters,
+            },
+            clusters_in_use,
+        }))
+    }
+
     async fn building_with(
         in_use: u32,
+        command: BuildDataplaneCommand,
+    ) -> (Result<DataPlane, CoreError>, Arc<Mutex<Vec<DataPlane>>>) {
+        building_in(in_use, None, command).await
+    }
+
+    async fn building_in(
+        in_use: u32,
+        cap: Option<(u32, u32)>,
         command: BuildDataplaneCommand,
     ) -> (Result<DataPlane, CoreError>, Arc<Mutex<Vec<DataPlane>>>) {
         let written: Arc<Mutex<Vec<DataPlane>>> = Arc::new(Mutex::new(Vec::new()));
@@ -939,11 +978,42 @@ mod tests {
         dataplanes
             .expect_nodes_in_use()
             .returning(move || Box::pin(async move { Ok(in_use) }));
+        dataplanes
+            .expect_location_use()
+            .returning(move |_, region| {
+                let (max_clusters, held) = cap.map_or((None, 0), |(max, held)| (Some(max), held));
+                Box::pin(open_location(region.clone(), max_clusters, held))
+            });
         let (service, _) = builder(dataplanes, operating(), available());
 
         let built = service.build_dataplane(identity("somebody"), command).await;
 
         (built, written)
+    }
+
+    /// @spec-capacity-9
+    #[tokio::test]
+    async fn a_launch_build_in_a_full_location_is_refused_and_writes_nothing() {
+        let (built, written) =
+            building_in(0, Some((2, 2)), build_command(ClusterBlueprint::Launch, 50)).await;
+
+        assert!(matches!(
+            built.expect_err("the location is full"),
+            CoreError::OfferOutOfStock {
+                offer: crate::offers::Offer::Launch
+            }
+        ));
+        assert!(written.lock().expect("the writes").is_empty());
+    }
+
+    /// @spec-capacity-9
+    #[tokio::test]
+    async fn a_launch_build_in_a_location_with_room_is_requested() {
+        let (built, written) =
+            building_in(0, Some((2, 1)), build_command(ClusterBlueprint::Launch, 50)).await;
+
+        built.expect("requested");
+        assert_eq!(written.lock().expect("the writes").len(), 1);
     }
 
     /// @spec-shape-1

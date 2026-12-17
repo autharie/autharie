@@ -867,6 +867,7 @@ impl From<CoreError> for ApiError {
             },
             CoreError::OrganisationNotFoundBySlug { .. }
             | CoreError::DataPlaneNotFound { .. }
+            | CoreError::LocationNotFound { .. }
             | CoreError::UpgradeRunNotFound { .. } => ApiError::NotFound {
                 reason: value.to_string(),
             },
@@ -874,6 +875,7 @@ impl From<CoreError> for ApiError {
             | CoreError::UserOrganisationLimitReached { .. }
             | CoreError::ReleaseNotOffered { .. }
             | CoreError::UpgradeRunAlreadyConcluded { .. }
+            | CoreError::LocationInUse { .. }
             | CoreError::NoBackupToVerify { .. } => ApiError::Conflict {
                 reason: value.to_string(),
             },

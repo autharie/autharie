@@ -11,7 +11,11 @@ use autharie_domain::audit::{
         FleetTarget, ports::FleetAuditRepository,
     },
 };
-use autharie_domain::dataplane::value_objects::DataPlaneId;
+use autharie_domain::dataplane::{
+    cloud_provider::Provider,
+    location::location_name,
+    value_objects::{DataPlaneId, Region},
+};
 use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
@@ -26,6 +30,7 @@ struct FleetAuditRow {
     target_subject: Option<String>,
     target_feature: Option<String>,
     target_announcement_id: Option<Uuid>,
+    target_location: Option<String>,
     change_before: Option<serde_json::Value>,
     change_after: Option<serde_json::Value>,
     recorded_at: DateTime<Utc>,
@@ -44,6 +49,7 @@ impl FleetAuditRow {
             self.target_subject,
             self.target_feature,
             self.target_announcement_id,
+            self.target_location,
         )?;
 
         let change = match (self.change_before, self.change_after) {
@@ -85,8 +91,13 @@ impl<'tx> PostgresFleetAuditRepository<'tx> {
 impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
     async fn append(&self, entry: FleetAuditEntry) -> Result<(), CoreError> {
         let (actor_type, actor_subject, actor_client_id) = actor_to_row(&entry.actor);
-        let (target_dataplane_id, target_subject, target_feature, target_announcement_id) =
-            target_to_row(&entry.target);
+        let TargetColumns {
+            dataplane_id: target_dataplane_id,
+            subject: target_subject,
+            feature: target_feature,
+            announcement_id: target_announcement_id,
+            location: target_location,
+        } = target_to_row(&entry.target);
         let (change_before, change_after) = match &entry.change {
             Some(change) => (Some(change.before().clone()), Some(change.after().clone())),
             None => (None, None),
@@ -106,12 +117,13 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_subject,
                 target_feature,
                 target_announcement_id,
+                target_location,
                 change_before,
                 change_after,
                 recorded_at
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
             )
             "#,
                 entry.id.0,
@@ -123,6 +135,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_subject,
                 target_feature,
                 target_announcement_id,
+                target_location,
                 change_before,
                 change_after,
                 entry.recorded_at,
@@ -158,6 +171,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_subject,
                        target_feature,
                        target_announcement_id,
+                       target_location,
                        change_before,
                        change_after,
                        recorded_at
@@ -191,6 +205,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_subject,
                        target_feature,
                        target_announcement_id,
+                       target_location,
                        change_before,
                        change_after,
                        recorded_at
@@ -263,15 +278,51 @@ fn parse_actor(
     }
 }
 
-fn target_to_row(
-    target: &FleetTarget,
-) -> (Option<Uuid>, Option<String>, Option<String>, Option<Uuid>) {
+#[derive(Default)]
+struct TargetColumns {
+    dataplane_id: Option<Uuid>,
+    subject: Option<String>,
+    feature: Option<String>,
+    announcement_id: Option<Uuid>,
+    location: Option<String>,
+}
+
+fn target_to_row(target: &FleetTarget) -> TargetColumns {
     match target {
-        FleetTarget::DataPlane { id } => (Some(id.0), None, None, None),
-        FleetTarget::Operator { subject } => (None, Some(subject.clone()), None, None),
-        FleetTarget::Feature { key } => (None, None, Some(key.clone()), None),
-        FleetTarget::Announcement { id } => (None, None, None, Some(id.0)),
+        FleetTarget::DataPlane { id } => TargetColumns {
+            dataplane_id: Some(id.0),
+            ..Default::default()
+        },
+        FleetTarget::Operator { subject } => TargetColumns {
+            subject: Some(subject.clone()),
+            ..Default::default()
+        },
+        FleetTarget::Feature { key } => TargetColumns {
+            feature: Some(key.clone()),
+            ..Default::default()
+        },
+        FleetTarget::Announcement { id } => TargetColumns {
+            announcement_id: Some(id.0),
+            ..Default::default()
+        },
+        FleetTarget::Location { provider, region } => TargetColumns {
+            location: Some(location_name(*provider, region)),
+            ..Default::default()
+        },
     }
+}
+
+fn parse_location(raw: &str) -> Result<FleetTarget, CoreError> {
+    raw.split_once('/')
+        .and_then(|(provider, region)| {
+            Some(FleetTarget::Location {
+                provider: Provider::parse(provider)?,
+                region: Region::new(region.to_string()),
+            })
+        })
+        .ok_or_else(|| {
+            CoreError::InternalError(format!("fleet audit entry names a bad location '{raw}'"))
+        })
 }
 
 fn parse_target(
@@ -279,17 +330,19 @@ fn parse_target(
     subject: Option<String>,
     feature: Option<String>,
     announcement_id: Option<Uuid>,
+    location: Option<String>,
 ) -> Result<FleetTarget, CoreError> {
-    match (dataplane_id, subject, feature, announcement_id) {
-        (Some(id), None, None, None) => Ok(FleetTarget::DataPlane {
+    match (dataplane_id, subject, feature, announcement_id, location) {
+        (Some(id), None, None, None, None) => Ok(FleetTarget::DataPlane {
             id: DataPlaneId(id),
         }),
-        (None, Some(subject), None, None) => Ok(FleetTarget::Operator { subject }),
-        (None, None, Some(key), None) => Ok(FleetTarget::Feature { key }),
-        (None, None, None, Some(id)) => Ok(FleetTarget::Announcement {
+        (None, Some(subject), None, None, None) => Ok(FleetTarget::Operator { subject }),
+        (None, None, Some(key), None, None) => Ok(FleetTarget::Feature { key }),
+        (None, None, None, Some(id), None) => Ok(FleetTarget::Announcement {
             id: AnnouncementId(id),
         }),
-        (None, None, None, None) => Err(CoreError::InternalError(
+        (None, None, None, None, Some(location)) => parse_location(&location),
+        (None, None, None, None, None) => Err(CoreError::InternalError(
             "fleet audit entry names no target".to_string(),
         )),
         _ => Err(CoreError::InternalError(
@@ -366,51 +419,78 @@ mod tests {
         assert!(parse_actor("user", None, None).is_err());
     }
 
+    fn through_the_row(target: &FleetTarget) -> FleetTarget {
+        let columns = target_to_row(target);
+
+        parse_target(
+            columns.dataplane_id,
+            columns.subject,
+            columns.feature,
+            columns.announcement_id,
+            columns.location,
+        )
+        .expect("known")
+    }
+
     #[test]
     fn target_round_trips_through_its_row_values() {
-        let cluster = FleetTarget::DataPlane {
-            id: DataPlaneId(Uuid::new_v4()),
-        };
-        let (id, subject, feature, announcement) = target_to_row(&cluster);
-        assert_eq!(
-            parse_target(id, subject, feature, announcement).expect("known"),
-            cluster
-        );
-
-        let operator = FleetTarget::Operator {
-            subject: "operator-1".to_string(),
-        };
-        let (id, subject, feature, announcement) = target_to_row(&operator);
-        assert_eq!(
-            parse_target(id, subject, feature, announcement).expect("known"),
-            operator
-        );
-
-        let flag = FleetTarget::Feature {
-            key: "customer_cloud".to_string(),
-        };
-        let (id, subject, feature, announcement) = target_to_row(&flag);
-        assert_eq!(
-            parse_target(id, subject, feature, announcement).expect("known"),
-            flag
-        );
-
-        let announced = FleetTarget::Announcement {
-            id: AnnouncementId(Uuid::new_v4()),
-        };
-        let (id, subject, feature, announcement) = target_to_row(&announced);
-        assert_eq!(
-            parse_target(id, subject, feature, announcement).expect("known"),
-            announced
-        );
+        for target in [
+            FleetTarget::DataPlane {
+                id: DataPlaneId(Uuid::new_v4()),
+            },
+            FleetTarget::Operator {
+                subject: "operator-1".to_string(),
+            },
+            FleetTarget::Feature {
+                key: "customer_cloud".to_string(),
+            },
+            FleetTarget::Announcement {
+                id: AnnouncementId(Uuid::new_v4()),
+            },
+            FleetTarget::Location {
+                provider: Provider::Scaleway,
+                region: Region::new("nl-ams"),
+            },
+        ] {
+            assert_eq!(through_the_row(&target), target);
+        }
     }
 
     #[test]
     fn a_row_naming_no_target_or_two_is_refused() {
-        assert!(parse_target(None, None, None, None).is_err());
-        assert!(parse_target(Some(Uuid::new_v4()), Some("s".to_string()), None, None).is_err());
-        assert!(parse_target(None, Some("s".to_string()), Some("f".to_string()), None).is_err());
-        assert!(parse_target(None, None, Some("f".to_string()), Some(Uuid::new_v4())).is_err());
+        assert!(parse_target(None, None, None, None, None).is_err());
+        assert!(
+            parse_target(
+                Some(Uuid::new_v4()),
+                Some("s".to_string()),
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_target(
+                None,
+                Some("s".to_string()),
+                Some("f".to_string()),
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_target(
+                None,
+                None,
+                Some("f".to_string()),
+                Some(Uuid::new_v4()),
+                None
+            )
+            .is_err()
+        );
+        assert!(parse_target(None, None, None, None, Some("scaleway/nl-ams".to_string())).is_ok());
+        assert!(parse_target(None, None, None, None, Some("nowhere".to_string())).is_err());
     }
 
     /// Every action name is written by `Display` and read back by `FromStr`,

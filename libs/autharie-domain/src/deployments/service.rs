@@ -6,6 +6,7 @@ use crate::{
         cloud_provider::Provider,
         credential::CloudCredentialId,
         entities::DataPlane,
+        location::admit_build,
         ports::DataPlaneRepository,
         value_objects::{
             Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
@@ -407,6 +408,7 @@ where
         region: &Region,
         resources: DeploymentResources,
         blueprint: ClusterBlueprint,
+        offer: Offer,
         chosen: Option<Provider>,
     ) -> Result<DataPlane, CoreError> {
         let PlatformBuilds::Available(shapes) = &self.platform_builds else {
@@ -414,11 +416,12 @@ where
                 reason: "platform clusters are not configured on this installation".to_string(),
             });
         };
-        if chosen.is_some() && !shapes.builds_in(region) {
-            return Err(CoreError::RegionNotBuildable {
-                region: region.as_str().to_string(),
-            });
-        }
+        let provider = chosen.unwrap_or(Provider::Scaleway);
+        let location = self
+            .dataplane_repository
+            .location_use(provider, region)
+            .await?;
+        admit_build(location.as_ref(), region, blueprint, offer)?;
         let shape = shapes.default_for(blueprint).clone();
         shapes.limits.admit_in_fleet(
             self.dataplane_repository.nodes_in_use().await?,
@@ -436,7 +439,7 @@ where
             shape,
         );
 
-        dataplane.provider = chosen.unwrap_or(Provider::Scaleway);
+        dataplane.provider = provider;
 
         self.dataplane_repository.save(&dataplane).await?;
 
@@ -559,6 +562,7 @@ where
                     &command.region,
                     resources,
                     blueprint,
+                    command.offer,
                     command
                         .pinned_region()
                         .then(|| command.provider())
@@ -2166,6 +2170,29 @@ mod tests {
         planes
             .expect_nodes_in_use()
             .returning(move || Box::pin(async move { Ok(in_use) }));
+        with_location(planes, true, None, 0);
+    }
+
+    fn with_location(
+        planes: &mut MockDataPlaneRepository,
+        open: bool,
+        max_clusters: Option<u32>,
+        clusters_in_use: u32,
+    ) {
+        planes
+            .expect_location_use()
+            .returning(move |provider, region| {
+                let found = crate::dataplane::location::LocationUse {
+                    location: crate::dataplane::location::PlatformLocation {
+                        provider,
+                        region: region.clone(),
+                        open,
+                        max_clusters,
+                    },
+                    clusters_in_use,
+                };
+                Box::pin(async move { Ok(Some(found)) })
+            });
     }
 
     /// @spec-offers-17
@@ -2244,9 +2271,7 @@ mod tests {
             InMemoryQuotas::default(),
             InMemoryOffers::default(),
         )
-        .with_platform_builds(PlatformBuilds::Available(
-            starter_shapes().with_regions(vec![Region::new("fr-par"), Region::new("pl-waw")]),
-        ))
+        .with_platform_builds(PlatformBuilds::Available(starter_shapes()))
     }
 
     /// @spec-oplace-19
@@ -2285,6 +2310,9 @@ mod tests {
         let mut mock_repo = no_live_deployments();
         mock_repo.expect_insert().never();
         let mut planes = MockDataPlaneRepository::new();
+        planes
+            .expect_location_use()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
         planes.expect_save().never();
 
         let refused = regional_starter_service(mock_repo, planes)
@@ -2294,6 +2322,79 @@ mod tests {
 
         assert!(
             matches!(refused, CoreError::RegionNotBuildable { ref region } if region == "us-east-1"),
+            "{refused}"
+        );
+    }
+
+    /// @spec-capacity-2
+    #[tokio::test]
+    async fn a_starter_deployment_in_a_closed_location_is_refused_and_writes_nothing() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().never();
+        let mut planes = MockDataPlaneRepository::new();
+        with_location(&mut planes, false, None, 0);
+        planes.expect_nodes_in_use().never();
+        planes.expect_save().never();
+
+        let refused = regional_starter_service(mock_repo, planes)
+            .create_deployment(caller(), starter_in("pl-waw"))
+            .await
+            .expect_err("the location is closed");
+
+        assert!(
+            matches!(refused, CoreError::RegionNotBuildable { ref region } if region == "pl-waw"),
+            "{refused}"
+        );
+    }
+
+    /// @spec-capacity-1
+    #[tokio::test]
+    async fn a_starter_deployment_in_a_full_location_is_out_of_stock_before_the_fleet_cap() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().never();
+        let mut planes = MockDataPlaneRepository::new();
+        with_location(&mut planes, true, Some(2), 2);
+        planes.expect_nodes_in_use().never();
+        planes.expect_save().never();
+
+        let refused = regional_starter_service(mock_repo, planes)
+            .create_deployment(caller(), starter_in("nl-ams"))
+            .await
+            .expect_err("the location is full");
+
+        assert!(
+            matches!(
+                refused,
+                CoreError::OfferOutOfStock {
+                    offer: crate::offers::Offer::Starter
+                }
+            ),
+            "{refused}"
+        );
+    }
+
+    /// @spec-capacity-3
+    #[tokio::test]
+    async fn a_location_without_a_cap_leaves_the_refusal_to_the_fleet_cap() {
+        let mut mock_repo = no_live_deployments();
+        mock_repo.expect_insert().never();
+        let mut planes = MockDataPlaneRepository::new();
+        with_location(&mut planes, true, None, 1_000);
+        planes
+            .expect_nodes_in_use()
+            .returning(|| Box::pin(async { Ok(5) }));
+        planes.expect_save().never();
+
+        let refused = regional_starter_service(mock_repo, planes)
+            .create_deployment(caller(), starter_in("nl-ams"))
+            .await
+            .expect_err("only the fleet cap refuses");
+
+        assert!(
+            matches!(
+                refused,
+                CoreError::Shape(crate::dataplane::shape::ShapeError::FleetCapReached { .. })
+            ),
             "{refused}"
         );
     }

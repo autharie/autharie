@@ -8,6 +8,7 @@ pub mod credential_repository;
 pub mod entities;
 pub mod herald_identity;
 pub mod inventory;
+pub mod location;
 pub mod ports;
 pub mod provisioner;
 pub mod reshape;

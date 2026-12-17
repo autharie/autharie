@@ -123,12 +123,7 @@ fn platform_builds(args: &Args) -> Result<PlatformBuilds, ApiError> {
             })?;
 
     Ok(if args.platform_clusters_active() {
-        PlatformBuilds::Available(
-            shapes.with_regions(
-                args.platform_clusters
-                    .regions_with(&args.dataplane.default_region),
-            ),
-        )
+        PlatformBuilds::Available(shapes)
     } else {
         PlatformBuilds::Unavailable
     })

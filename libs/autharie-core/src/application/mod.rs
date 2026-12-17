@@ -52,6 +52,7 @@ mod network_access;
 mod offers;
 mod organisation;
 mod platform;
+mod platform_locations;
 mod portal_images;
 mod quotas;
 mod reachability;

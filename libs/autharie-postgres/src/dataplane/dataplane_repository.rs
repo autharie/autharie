@@ -13,6 +13,7 @@ use autharie_domain::{
         credential::CloudCredentialId,
         credential_repository::DataPlaneFailures,
         entities::DataPlane,
+        location::LocationUse,
         ports::{DataPlaneRepository, Removal},
         shape::ClusterShape,
         value_objects::{
@@ -28,7 +29,23 @@ use autharie_domain::{
 use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
+use super::platform_location_repository::PostgresPlatformLocationRepository;
+
 const FLEET_CAP_LOCK: &str = "platform-fleet-cap";
+
+pub(super) async fn serialise_fleet(tx: &SharedTx<'_>) -> Result<(), CoreError> {
+    let mut tx = tx.lock().await;
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(FLEET_CAP_LOCK)
+        .execute(&mut ***tx)
+        .await
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to serialise the fleet cap check: {}", e),
+        })?;
+
+    Ok(())
+}
 
 #[derive(FromRow)]
 struct DataPlaneRow {
@@ -758,16 +775,28 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         Ok(())
     }
 
-    async fn nodes_in_use(&self) -> Result<u32, CoreError> {
-        let mut tx = self.tx.lock().await;
+    async fn location_use(
+        &self,
+        provider: Provider,
+        region: &Region,
+    ) -> Result<Option<LocationUse>, CoreError> {
+        serialise_fleet(&self.tx).await?;
 
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(FLEET_CAP_LOCK)
-            .execute(&mut ***tx)
+        PostgresPlatformLocationRepository::new(&self.tx)
+            .one(provider, region)
             .await
-            .map_err(|e| CoreError::DatabaseError {
-                message: format!("Failed to serialise the fleet cap check: {}", e),
-            })?;
+    }
+
+    async fn platform_locations(&self) -> Result<Vec<LocationUse>, CoreError> {
+        PostgresPlatformLocationRepository::new(&self.tx)
+            .all()
+            .await
+    }
+
+    async fn nodes_in_use(&self) -> Result<u32, CoreError> {
+        serialise_fleet(&self.tx).await?;
+
+        let mut tx = self.tx.lock().await;
 
         let nodes = sqlx::query_scalar!(
             r#"

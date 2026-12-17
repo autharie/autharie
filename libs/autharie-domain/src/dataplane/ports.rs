@@ -6,8 +6,10 @@ use chrono::{DateTime, Utc};
 use crate::{
     CoreError,
     dataplane::{
+        cloud_provider::Provider,
         entities::DataPlane,
         herald_identity::{HeraldBinding, MintedHeraldIdentity, RegisteredDataPlane},
+        location::LocationUse,
         value_objects::{
             BuildDataplaneCommand, CreateDataplaneCommand, DataPlaneAllocation, DataPlaneId,
             DataPlaneMode, DeploymentResources, ListDataPlaneDeploymentsCommand, PlacementRequest,
@@ -283,6 +285,16 @@ pub trait DataPlaneRepository: Send + Sync {
     fn save(&self, dataplane: &DataPlane) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn nodes_in_use(&self) -> impl Future<Output = Result<u32, CoreError>> + Send;
+
+    fn location_use(
+        &self,
+        provider: Provider,
+        region: &Region,
+    ) -> impl Future<Output = Result<Option<LocationUse>, CoreError>> + Send;
+
+    fn platform_locations(
+        &self,
+    ) -> impl Future<Output = Result<Vec<LocationUse>, CoreError>> + Send;
 
     /// Deletes the row, and with it the deployments already deleted and the
     /// actions that were addressed to it.
