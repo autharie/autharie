@@ -6,9 +6,13 @@ use autharie_core::{
     AuthConfig, AutharieConfig, DataPlaneConfig, DatabaseConfig, HelmConfig, PlatformAccount,
     PlatformClusters, ScalewayConfig,
     clusters::WorkerSettings,
-    dataplane::shape::{ClusterShape, PlatformShapes, ShapeError, ShapeLimits},
+    dataplane::{
+        credential::SecretString,
+        shape::{ClusterShape, PlatformShapes, ShapeError, ShapeLimits},
+    },
     version::Version,
 };
+use autharie_ovh::OvhKubeConfig;
 use url::Url;
 
 use crate::deployment_reachability::{ProbeSettings, ProbeVia, load_probe_ca};
@@ -56,6 +60,9 @@ pub struct Args {
 
     #[command(flatten)]
     pub platform_clusters: PlatformClustersArgs,
+
+    #[command(flatten)]
+    pub platform_ovh: PlatformOvhArgs,
 
     #[command(flatten)]
     pub billing: BillingArgs,
@@ -126,6 +133,139 @@ impl Args {
 
     pub fn cluster_worker_active(&self) -> bool {
         self.customer_cloud_active() || self.platform_clusters_active()
+    }
+
+    /// `None` unless platform clusters are on and every OVHcloud setting is
+    /// given: a Dev deployment placed on OVHcloud then fails its build with
+    /// a reason rather than half-building.
+    pub fn ovh_kube_config(&self) -> Option<OvhKubeConfig> {
+        if !self.platform_clusters_active() || !self.platform_ovh.enabled {
+            return None;
+        }
+        let ovh = &self.platform_ovh;
+        Some(OvhKubeConfig {
+            endpoint: non_blank(Some(&ovh.endpoint))?,
+            application_key: non_blank(ovh.application_key.as_deref())?,
+            application_secret: SecretString::new(non_blank(ovh.application_secret.as_deref())?),
+            consumer_key: SecretString::new(non_blank(ovh.consumer_key.as_deref())?),
+            project_id: non_blank(ovh.project_id.as_deref())?,
+            flavor: non_blank(Some(&ovh.dev_flavor))?,
+            kube_version: non_blank(Some(&ovh.kube_version))?,
+            plan: non_blank(Some(&ovh.plan))?,
+            poll_interval: Duration::from_secs(self.customer_cloud.poll_interval_seconds),
+            poll_attempts: self.customer_cloud.poll_attempts,
+        })
+    }
+}
+
+/// The platform's own OVHcloud project, where Dev clusters are built when a
+/// deployment is placed in an OVHcloud location.
+#[derive(Clone, clap::Args)]
+pub struct PlatformOvhArgs {
+    #[arg(
+        id = "platform_ovh_enabled",
+        long = "platform-ovh-enabled",
+        env = "AUTHARIE_PLATFORM_OVH_ENABLED",
+        long_help = "Whether Dev clusters may be built in the platform's OVHcloud project"
+    )]
+    pub enabled: bool,
+
+    #[arg(
+        id = "platform_ovh_endpoint",
+        long = "platform-ovh-endpoint",
+        env = "AUTHARIE_PLATFORM_OVH_ENDPOINT",
+        default_value = "https://eu.api.ovh.com/1.0",
+        long_help = "The OVHcloud API the project lives behind"
+    )]
+    pub endpoint: String,
+
+    #[arg(
+        id = "platform_ovh_application_key",
+        long = "platform-ovh-application-key",
+        env = "AUTHARIE_PLATFORM_OVH_APPLICATION_KEY",
+        hide_env_values = true
+    )]
+    pub application_key: Option<String>,
+
+    #[arg(
+        id = "platform_ovh_application_secret",
+        long = "platform-ovh-application-secret",
+        env = "AUTHARIE_PLATFORM_OVH_APPLICATION_SECRET",
+        hide_env_values = true
+    )]
+    pub application_secret: Option<String>,
+
+    #[arg(
+        id = "platform_ovh_consumer_key",
+        long = "platform-ovh-consumer-key",
+        env = "AUTHARIE_PLATFORM_OVH_CONSUMER_KEY",
+        hide_env_values = true,
+        long_help = "A consumer key holding GET, POST and DELETE on /cloud/project/<id>/kube*"
+    )]
+    pub consumer_key: Option<String>,
+
+    #[arg(
+        id = "platform_ovh_project_id",
+        long = "platform-ovh-project-id",
+        env = "AUTHARIE_PLATFORM_OVH_PROJECT_ID",
+        long_help = "The Public Cloud project Dev clusters are built in"
+    )]
+    pub project_id: Option<String>,
+
+    #[arg(
+        id = "platform_ovh_dev_flavor",
+        long = "platform-ovh-dev-flavor",
+        env = "AUTHARIE_PLATFORM_OVH_DEV_FLAVOR",
+        default_value = "d2-4"
+    )]
+    pub dev_flavor: String,
+
+    #[arg(
+        id = "platform_ovh_kube_version",
+        long = "platform-ovh-kube-version",
+        env = "AUTHARIE_PLATFORM_OVH_KUBE_VERSION",
+        default_value = "1.36"
+    )]
+    pub kube_version: String,
+
+    #[arg(
+        id = "platform_ovh_plan",
+        long = "platform-ovh-plan",
+        env = "AUTHARIE_PLATFORM_OVH_PLAN",
+        default_value = "free"
+    )]
+    pub plan: String,
+}
+
+impl Default for PlatformOvhArgs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: "https://eu.api.ovh.com/1.0".to_string(),
+            application_key: None,
+            application_secret: None,
+            consumer_key: None,
+            project_id: None,
+            dev_flavor: "d2-4".to_string(),
+            kube_version: "1.36".to_string(),
+            plan: "free".to_string(),
+        }
+    }
+}
+
+impl fmt::Debug for PlatformOvhArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformOvhArgs")
+            .field("enabled", &self.enabled)
+            .field("endpoint", &self.endpoint)
+            .field("application_key", &format_args!("[redacted]"))
+            .field("application_secret", &format_args!("[redacted]"))
+            .field("consumer_key", &format_args!("[redacted]"))
+            .field("project_id", &self.project_id)
+            .field("dev_flavor", &self.dev_flavor)
+            .field("kube_version", &self.kube_version)
+            .field("plan", &self.plan)
+            .finish()
     }
 }
 
@@ -1599,6 +1739,56 @@ mod tests {
             },
             ..Args::default()
         }
+    }
+
+    fn with_ovh(mut args: Args) -> Args {
+        args.platform_ovh = PlatformOvhArgs {
+            enabled: true,
+            application_key: Some("ak".to_string()),
+            application_secret: Some("as".to_string()),
+            consumer_key: Some("ck".to_string()),
+            project_id: Some("project".to_string()),
+            ..PlatformOvhArgs::default()
+        };
+        args
+    }
+
+    #[test]
+    fn ovhcloud_is_off_by_default_and_defaults_match_the_flags() {
+        let parsed = Args::try_parse_from(["autharie"]).expect("no arguments parse");
+        let defaults = PlatformOvhArgs::default();
+
+        assert!(!parsed.platform_ovh.enabled);
+        assert_eq!(parsed.platform_ovh.endpoint, defaults.endpoint);
+        assert_eq!(parsed.platform_ovh.dev_flavor, "d2-4");
+        assert_eq!(parsed.platform_ovh.kube_version, "1.36");
+        assert_eq!(parsed.platform_ovh.plan, "free");
+        assert!(parsed.ovh_kube_config().is_none());
+    }
+
+    #[test]
+    fn ovhcloud_is_configured_only_with_platform_clusters_and_every_key() {
+        let platform = || platform_args("key", "proj", "https://cp", "admin");
+        let config = with_ovh(platform()).ovh_kube_config().expect("configured");
+        assert_eq!(config.project_id, "project");
+        assert_eq!(config.flavor, "d2-4");
+        assert_eq!(config.consumer_key.expose(), "ck");
+
+        let mut missing = with_ovh(platform());
+        missing.platform_ovh.consumer_key = Some(" ".to_string());
+        assert!(missing.ovh_kube_config().is_none());
+
+        let mut no_platform = with_ovh(platform());
+        no_platform.platform_clusters.enabled = false;
+        assert!(no_platform.ovh_kube_config().is_none());
+    }
+
+    #[test]
+    fn the_ovhcloud_keys_never_show_in_debug_output() {
+        let args = with_ovh(Args::default());
+        let shown = format!("{:?}", args.platform_ovh);
+        assert!(!shown.contains("\"as\""), "{shown}");
+        assert!(!shown.contains("\"ck\""), "{shown}");
     }
 
     #[test]

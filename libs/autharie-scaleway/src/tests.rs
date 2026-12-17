@@ -1301,7 +1301,11 @@ impl Harness {
             owner: None,
             region: Region::new("fr-par"),
             minimum: DeploymentResources::DEFAULT,
-            target: ProvisionTarget::Platform { blueprint, shape },
+            target: ProvisionTarget::Platform {
+                provider: Provider::Scaleway,
+                blueprint,
+                shape,
+            },
         }
     }
 }
@@ -1731,7 +1735,10 @@ async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
     assert_eq!(harness.bootstrapper.owners(), vec![None]);
     assert_eq!(
         harness.bootstrapper.targets(),
-        vec![BootstrapTarget::Platform(ClusterBlueprint::Launch)]
+        vec![BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Launch
+        }]
     );
 }
 
@@ -2664,7 +2671,10 @@ async fn a_dev_build_has_a_closed_security_group_public_nodes_no_gateway_and_the
     assert_eq!(cluster.egress_address, None);
     assert_eq!(
         harness.bootstrapper.targets(),
-        vec![BootstrapTarget::Platform(ClusterBlueprint::Dev)]
+        vec![BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Dev
+        }]
     );
 }
 

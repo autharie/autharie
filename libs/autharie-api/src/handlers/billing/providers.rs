@@ -56,8 +56,9 @@ mod tests {
     use super::*;
 
     /// @spec-oplace-13
+    /// @spec-ovhdev-1
     #[tokio::test]
-    async fn the_installation_serves_scaleway() {
+    async fn the_installation_serves_scaleway_and_ovhcloud() {
         let Response::OK(answer) = list_providers_handler(ProvidersRoute)
             .await
             .expect("an answer")
@@ -67,7 +68,10 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&answer).expect("serializable"),
-            json!({"data": [{"id": "scaleway", "name": "Scaleway"}]})
+            json!({"data": [
+                {"id": "scaleway", "name": "Scaleway"},
+                {"id": "ovh", "name": "OVHcloud"},
+            ]})
         );
     }
 }

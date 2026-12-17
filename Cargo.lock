@@ -602,6 +602,7 @@ version = "0.1.0"
 dependencies = [
  "autharie-api",
  "autharie-core",
+ "autharie-ovh",
  "autharie-transit",
  "clap",
  "dotenvy",
@@ -815,6 +816,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.10.7",
+ "thiserror 2.0.20",
  "tokio",
  "tracing",
 ]

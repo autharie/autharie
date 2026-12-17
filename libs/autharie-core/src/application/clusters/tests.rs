@@ -115,6 +115,7 @@ fn launch_shape() -> ClusterShape {
 fn claimed_launch(plane: DataPlane) -> ClaimedCluster {
     ClaimedCluster {
         target: ProvisionTarget::Platform {
+            provider: autharie_domain::dataplane::cloud_provider::Provider::Scaleway,
             blueprint: ClusterBlueprint::Launch,
             shape: plane.shape.clone().expect("a plane to build has a shape"),
         },
@@ -574,6 +575,7 @@ async fn a_claimed_launch_plane_is_built_for_no_owner_and_ends_with_its_binding_
     assert_eq!(
         provisioner.targets.lock().expect("lock")[0],
         ProvisionTarget::Platform {
+            provider: autharie_domain::dataplane::cloud_provider::Provider::Scaleway,
             blueprint: ClusterBlueprint::Launch,
             shape: launch_shape(),
         }

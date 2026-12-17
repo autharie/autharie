@@ -13,10 +13,11 @@ use crate::dataplane::{
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Scaleway,
+    Ovh,
 }
 
 impl Provider {
-    pub const ALL: [Self; 1] = [Self::Scaleway];
+    pub const ALL: [Self; 2] = [Self::Scaleway, Self::Ovh];
 
     pub fn parse(raw: &str) -> Option<Self> {
         Self::ALL
@@ -27,18 +28,21 @@ impl Provider {
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::Scaleway => "Scaleway",
+            Self::Ovh => "OVHcloud",
         }
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Scaleway => "scaleway",
+            Self::Ovh => "ovh",
         }
     }
 
-    pub fn can_build(&self, _blueprint: ClusterBlueprint) -> bool {
+    pub fn can_build(&self, blueprint: ClusterBlueprint) -> bool {
         match self {
             Self::Scaleway => true,
+            Self::Ovh => blueprint == ClusterBlueprint::Dev,
         }
     }
 }
@@ -46,6 +50,22 @@ impl Provider {
 impl fmt::Display for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    /// @spec-ovhdev-1
+    #[test]
+    fn ovh_is_a_provider_that_builds_only_dev() {
+        assert_eq!(Provider::parse("ovh"), Some(Provider::Ovh));
+        assert_eq!(Provider::Ovh.display_name(), "OVHcloud");
+        assert!(Provider::Ovh.can_build(ClusterBlueprint::Dev));
+        assert!(!Provider::Ovh.can_build(ClusterBlueprint::Starter));
+        assert!(!Provider::Ovh.can_build(ClusterBlueprint::Launch));
+        assert!(Provider::Scaleway.can_build(ClusterBlueprint::Starter));
     }
 }
 
