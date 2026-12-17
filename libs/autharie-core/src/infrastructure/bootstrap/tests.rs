@@ -9,6 +9,7 @@ use autharie_domain::{
     dataplane::{
         blueprint::ClusterBlueprint,
         bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
+        cloud_provider::Provider,
         credential::SecretString,
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         ports::{HeraldBindingStore, HeraldIdentityProvisioner},
@@ -157,7 +158,10 @@ fn request(id: u128) -> BootstrapRequest {
         owner: Some(OrganisationId(Uuid::from_u128(9))),
         region: Region::new("fr-par"),
         kubeconfig: SecretString::new(KUBECONFIG),
-        target: BootstrapTarget::Platform(ClusterBlueprint::Starter),
+        target: BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Starter,
+        },
     }
 }
 
@@ -408,7 +412,10 @@ async fn the_chart_renders_with_exactly_the_values_the_adapter_builds() {
             super::bootstrapper::values(
                 &config,
                 id,
-                BootstrapTarget::Platform(ClusterBlueprint::Starter),
+                BootstrapTarget::Platform {
+                    provider: Provider::Scaleway,
+                    blueprint: ClusterBlueprint::Starter,
+                },
                 &minted,
                 "0123456789abcdef0123456789abcdef",
             )
@@ -560,7 +567,10 @@ async fn chart_values(config: HelmConfig, target: BootstrapTarget) -> serde_json
 async fn a_platform_build_gets_the_object_store_and_its_credentials() {
     let values = chart_values(
         config_with_archives(),
-        BootstrapTarget::Platform(ClusterBlueprint::Starter),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Starter,
+        },
     )
     .await;
 
@@ -572,10 +582,62 @@ async fn a_platform_build_gets_the_object_store_and_its_credentials() {
     assert_eq!(store["credentials"]["secretAccessKey"], ARCHIVE_SECRET);
 }
 
+async fn keda_and_chart_values(target: BootstrapTarget) -> (serde_json::Value, serde_json::Value) {
+    let identities = Identities::new();
+    let bindings = Bindings::new();
+    let runner = FakeRunner::answering(0, "");
+    HelmBootstrapper::with_runner(&identities, &bindings, &runner, config())
+        .bootstrap(request_for(target))
+        .await
+        .unwrap();
+    let seen = runner.seen.lock().unwrap();
+    let keda = seen
+        .iter()
+        .find(|call| call.args[2] == "keda")
+        .expect("keda is installed");
+    let parse = |call: &Seen| serde_json::from_str(call.values.as_ref().unwrap()).unwrap();
+    (parse(keda), parse(seen.last().unwrap()))
+}
+
+/// @spec-ovhdev-7
+#[tokio::test]
+async fn a_dev_build_on_ovh_asks_for_less_cpu_than_on_kapsule() {
+    let (keda, chart) = keda_and_chart_values(BootstrapTarget::Platform {
+        provider: Provider::Ovh,
+        blueprint: ClusterBlueprint::Dev,
+    })
+    .await;
+    for pod in ["operator", "metricServer", "webhooks"] {
+        assert_eq!(keda["resources"][pod]["requests"]["cpu"], "25m", "{keda}");
+    }
+    assert_eq!(
+        chart["operator"]["ferriskeyApiResources"]["requests"]["cpu"],
+        "200m"
+    );
+
+    let (keda, chart) = keda_and_chart_values(BootstrapTarget::Platform {
+        provider: Provider::Scaleway,
+        blueprint: ClusterBlueprint::Dev,
+    })
+    .await;
+    assert_eq!(keda, serde_json::json!({}));
+    assert_eq!(
+        chart["operator"]["ferriskeyApiResources"]["requests"]["cpu"],
+        "500m"
+    );
+}
+
 /// @spec-devoff-7
 #[tokio::test]
 async fn a_dev_build_gets_a_cluster_ip_gateway_on_host_ports_and_no_reported_address() {
-    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+    let values = chart_values(
+        config(),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Dev,
+        },
+    )
+    .await;
 
     assert_eq!(values["gateway"]["service"]["type"], "ClusterIP");
     assert_eq!(values["gateway"]["hostPorts"], true);
@@ -590,7 +652,14 @@ async fn every_platform_build_serves_https_with_the_managed_platform_certificate
         ClusterBlueprint::Launch,
         ClusterBlueprint::Dev,
     ] {
-        let values = chart_values(config(), BootstrapTarget::Platform(blueprint)).await;
+        let values = chart_values(
+            config(),
+            BootstrapTarget::Platform {
+                provider: Provider::Scaleway,
+                blueprint,
+            },
+        )
+        .await;
 
         assert_eq!(
             values["gateway"]["tls"]["secretName"],
@@ -611,7 +680,14 @@ async fn a_customer_cloud_build_gets_no_platform_certificate() {
 /// @spec-devoff-9
 #[tokio::test]
 async fn a_dev_build_has_no_shared_database() {
-    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+    let values = chart_values(
+        config(),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Dev,
+        },
+    )
+    .await;
 
     assert_eq!(values["sharedDatabase"]["enabled"], false);
 }
@@ -619,7 +695,14 @@ async fn a_dev_build_has_no_shared_database() {
 /// @spec-devoff-12
 #[tokio::test]
 async fn a_dev_build_runs_the_mcp_gateway() {
-    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+    let values = chart_values(
+        config(),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Dev,
+        },
+    )
+    .await;
 
     assert_eq!(values["agents"]["enabled"], true);
 }
@@ -627,7 +710,14 @@ async fn a_dev_build_runs_the_mcp_gateway() {
 /// @spec-devoff-14
 #[tokio::test]
 async fn a_dev_build_rate_limits_the_token_endpoint() {
-    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+    let values = chart_values(
+        config(),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Dev,
+        },
+    )
+    .await;
 
     assert_eq!(values["gateway"]["tokenRateLimit"]["requestsPerSecond"], 5);
 }
@@ -635,7 +725,14 @@ async fn a_dev_build_rate_limits_the_token_endpoint() {
 /// @spec-devoff-13
 #[tokio::test]
 async fn a_dev_build_gives_the_ferriskey_api_requests() {
-    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+    let values = chart_values(
+        config(),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Dev,
+        },
+    )
+    .await;
 
     assert_eq!(
         values["operator"]["ferriskeyApiResources"]["requests"],
@@ -647,8 +744,14 @@ async fn a_dev_build_gives_the_ferriskey_api_requests() {
 #[tokio::test]
 async fn no_other_build_gets_the_dev_gateway_values() {
     for target in [
-        BootstrapTarget::Platform(ClusterBlueprint::Starter),
-        BootstrapTarget::Platform(ClusterBlueprint::Launch),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Starter,
+        },
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Launch,
+        },
         BootstrapTarget::Customer,
     ] {
         let values = chart_values(config(), target).await;
@@ -679,7 +782,10 @@ async fn a_customer_cloud_build_never_gets_the_object_store() {
 #[tokio::test]
 async fn no_build_gets_an_object_store_when_archiving_is_disabled() {
     for target in [
-        BootstrapTarget::Platform(ClusterBlueprint::Starter),
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Starter,
+        },
         BootstrapTarget::Customer,
     ] {
         let values = chart_values(config(), target).await;
@@ -706,9 +812,10 @@ async fn an_error_never_echoes_the_archive_secret() {
                 &runner,
                 config_with_archives(),
             )
-            .bootstrap(request_for(BootstrapTarget::Platform(
-                ClusterBlueprint::Starter,
-            )))
+            .bootstrap(request_for(BootstrapTarget::Platform {
+                provider: Provider::Scaleway,
+                blueprint: ClusterBlueprint::Starter,
+            }))
             .await
             .unwrap_err()
             .to_string();
@@ -753,7 +860,10 @@ fn the_object_store_values_render_the_secret_in_the_chart() {
             super::bootstrapper::values(
                 &config_with_archives(),
                 id,
-                BootstrapTarget::Platform(ClusterBlueprint::Starter),
+                BootstrapTarget::Platform {
+                    provider: Provider::Scaleway,
+                    blueprint: ClusterBlueprint::Starter,
+                },
                 &minted,
                 "0123456789abcdef0123456789abcdef",
             )
@@ -825,14 +935,20 @@ fn the_dev_values_render_host_ports_and_a_herald_without_gateway_variables() {
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
 
-    let dev = render(BootstrapTarget::Platform(ClusterBlueprint::Dev));
+    let dev = render(BootstrapTarget::Platform {
+        provider: Provider::Scaleway,
+        blueprint: ClusterBlueprint::Dev,
+    });
     assert!(dev.contains("hostPort: 80"), "{dev}");
     assert!(dev.contains("hostPort: 443"), "{dev}");
     assert!(dev.contains("maxSurge: 0"), "{dev}");
     assert!(dev.contains("type: ClusterIP"), "{dev}");
     assert_eq!(dev.matches("AUTHARIE_GATEWAY_NAME\n").count(), 1);
 
-    let starter = render(BootstrapTarget::Platform(ClusterBlueprint::Starter));
+    let starter = render(BootstrapTarget::Platform {
+        provider: Provider::Scaleway,
+        blueprint: ClusterBlueprint::Starter,
+    });
     assert!(!starter.contains("hostPort"), "{starter}");
     assert_eq!(starter.matches("AUTHARIE_GATEWAY_NAME\n").count(), 2);
 

@@ -10,6 +10,7 @@ edition.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 autharie-api = { path = "../../libs/autharie-api" }
 autharie-core = { path = "../../libs/autharie-core" }
+autharie-ovh = { path = "../../libs/autharie-ovh" }
 autharie-transit = { path = "../../libs/autharie-transit" }
 clap = { version = "4.5.54", features = ["derive", "env"] }
 dotenvy = "0.15.7"

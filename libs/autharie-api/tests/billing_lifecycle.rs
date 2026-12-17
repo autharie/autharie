@@ -2883,6 +2883,7 @@ async fn a_build_with_no_shape_gets_the_launch_default_and_the_worker_is_asked_f
         assert_eq!(
             claim.target,
             ProvisionTarget::Platform {
+                provider: autharie_core::dataplane::cloud_provider::Provider::Scaleway,
                 blueprint: autharie_core::dataplane::blueprint::ClusterBlueprint::Launch,
                 shape: a_shape("DEV1-M", 1, 3, 100),
             }

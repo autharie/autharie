@@ -1,0 +1,454 @@
+use crate::client::{OvhClient, OvhError};
+use autharie_domain::{
+    CoreError,
+    dataplane::{
+        blueprint::ClusterBlueprint,
+        bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
+        cloud_provider::Provider,
+        cluster_profile::ClusterProfile,
+        credential::SecretString,
+        herald_identity::HeraldBinding,
+        inventory::{ClusterInventory, ProvisionedResource, ResourceKind},
+        provisioner::{
+            ClusterProvisioner, ProvisionError, ProvisionRequest, ProvisionTarget,
+            ProvisionedCluster,
+        },
+        shape::ClusterShape,
+        value_objects::{Capacity, DataPlaneId, DeploymentResources, Region},
+    },
+    organisation::OrganisationId,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::time::Duration;
+use tokio::time::sleep;
+use tracing::{info, warn};
+
+#[cfg(test)]
+mod fakes;
+#[cfg(test)]
+mod tests;
+
+const STATUS_READY: &str = "READY";
+const STATUS_QUOTA: &str = "USER_QUOTA_ERROR";
+const STATUS_OUT_OF_STOCK: &str = "FLAVOR_OUT_OF_STOCK_ERROR";
+const FLAVOR_AVAILABLE: &str = "available";
+const POOL_NAME: &str = "default";
+const UPDATE_POLICY: &str = "MINIMAL_DOWNTIME";
+const NODES: u32 = 1;
+const MILLIS_PER_VCPU: u32 = 1000;
+const MIB_PER_GB: u32 = 1024;
+
+#[derive(Clone)]
+pub struct OvhKubeConfig {
+    pub endpoint: String,
+    pub application_key: String,
+    pub application_secret: SecretString,
+    pub consumer_key: SecretString,
+    pub project_id: String,
+    pub flavor: String,
+    pub kube_version: String,
+    pub plan: String,
+    pub poll_interval: Duration,
+    pub poll_attempts: u32,
+}
+
+pub struct OvhKubeProvisioner<I, B> {
+    client: OvhClient,
+    config: OvhKubeConfig,
+    inventory: I,
+    bootstrapper: B,
+}
+
+#[derive(Deserialize)]
+struct Flavor {
+    name: String,
+    #[serde(rename = "vCPUs")]
+    vcpus: u32,
+    ram: u32,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct Cluster {
+    id: String,
+    status: String,
+    #[serde(rename = "nodesUrl", default)]
+    nodes_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NodePool {
+    status: String,
+    #[serde(rename = "availableNodes", default)]
+    available_nodes: u32,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct Kubeconfig {
+    content: String,
+}
+
+struct Build<'a> {
+    id: &'a DataPlaneId,
+    owner: Option<OrganisationId>,
+    region: &'a Region,
+}
+
+struct Built {
+    herald: HeraldBinding,
+    gateway_address: Option<String>,
+}
+
+enum PollError {
+    Transient,
+    Fatal(CoreError),
+}
+
+impl PollError {
+    fn read(step: &str, error: OvhError) -> Self {
+        if error.is_transient() {
+            Self::Transient
+        } else {
+            Self::Fatal(failure(step, error))
+        }
+    }
+}
+
+impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
+    pub fn new(config: OvhKubeConfig, inventory: I, bootstrapper: B) -> Result<Self, OvhError> {
+        let client = OvhClient::new(
+            &config.endpoint,
+            &config.application_key,
+            config.application_secret.clone(),
+            config.consumer_key.clone(),
+        )?;
+
+        Ok(Self {
+            client,
+            config,
+            inventory,
+            bootstrapper,
+        })
+    }
+
+    fn kube_path(&self, tail: &str) -> String {
+        format!("cloud/project/{}/kube{tail}", self.config.project_id)
+    }
+
+    async fn capacity(
+        &self,
+        region: &Region,
+        shape: &ClusterShape,
+        minimum: &DeploymentResources,
+    ) -> Result<Capacity, CoreError> {
+        let path = format!(
+            "cloud/project/{}/capabilities/kube/flavors?region={}",
+            self.config.project_id,
+            region.as_str()
+        );
+        let flavors: Vec<Flavor> = self
+            .client
+            .get(&path)
+            .await
+            .map_err(|error| failure("list the flavors", error))?;
+        let flavor = flavors
+            .iter()
+            .find(|flavor| flavor.name == self.config.flavor && flavor.state == FLAVOR_AVAILABLE)
+            .ok_or(ProvisionError::RegionUnavailable)?;
+
+        Capacity::new(
+            flavor.vcpus.saturating_mul(MILLIS_PER_VCPU),
+            flavor.ram.saturating_mul(MIB_PER_GB),
+            shape.volume_gib.max(minimum.storage_gib).max(1),
+        )
+    }
+
+    async fn create(&self, build: &Build<'_>) -> Result<Cluster, CoreError> {
+        let body = json!({
+            "name": format!("autharie-{}", build.id),
+            "region": build.region.as_str(),
+            "version": self.config.kube_version,
+            "plan": self.config.plan,
+            "updatePolicy": UPDATE_POLICY,
+            "nodepool": {
+                "name": POOL_NAME,
+                "flavorName": self.config.flavor,
+                "desiredNodes": NODES,
+                "minNodes": NODES,
+                "maxNodes": NODES,
+                "autoscale": false,
+                "monthlyBilled": false,
+                "antiAffinity": false,
+            },
+        });
+        let cluster: Cluster = self
+            .client
+            .post(&self.kube_path(""), Some(&body))
+            .await
+            .map_err(|error| failure("create the cluster", error))?;
+
+        self.record_created(build.id, &cluster.id).await?;
+        Ok(cluster)
+    }
+
+    async fn record_created(&self, id: &DataPlaneId, cluster_id: &str) -> Result<(), CoreError> {
+        let resource = ProvisionedResource {
+            kind: ResourceKind::Cluster,
+            provider_id: cluster_id.to_string(),
+        };
+        let Err(error) = self.inventory.record(id, &resource).await else {
+            return Ok(());
+        };
+
+        if let Err(cleanup) = self
+            .client
+            .delete(&self.kube_path(&format!("/{cluster_id}")))
+            .await
+        {
+            warn!(
+                provider_id = %cluster_id,
+                error = %cleanup,
+                "a cluster created but not recorded could not be deleted"
+            );
+        }
+        Err(error)
+    }
+
+    async fn observe(&self, cluster_id: &str) -> Result<Option<Cluster>, PollError> {
+        let cluster_path = self.kube_path(&format!("/{cluster_id}"));
+        let cluster: Cluster = self
+            .client
+            .get(&cluster_path)
+            .await
+            .map_err(|error| PollError::read("read the cluster", error))?;
+        check_status(&cluster.status, "cluster")?;
+
+        let pools: Vec<NodePool> = self
+            .client
+            .get(&format!("{cluster_path}/nodepool"))
+            .await
+            .map_err(|error| PollError::read("read the node pool", error))?;
+        for pool in &pools {
+            check_status(&pool.status, "node pool")?;
+        }
+
+        let pool_ready = pools.iter().any(|pool| pool.available_nodes >= NODES);
+        if cluster.status == STATUS_READY && pool_ready {
+            return Ok(Some(cluster));
+        }
+
+        let nodes: Vec<Node> = self
+            .client
+            .get(&format!("{cluster_path}/node"))
+            .await
+            .map_err(|error| PollError::read("read the nodes", error))?;
+        for node in &nodes {
+            check_status(&node.status, "node")?;
+        }
+        Ok(None)
+    }
+
+    async fn wait_ready(&self, cluster_id: &str) -> Result<Cluster, CoreError> {
+        for attempt in 0..self.config.poll_attempts {
+            if attempt > 0 {
+                sleep(self.config.poll_interval).await;
+            }
+            match self.observe(cluster_id).await {
+                Ok(Some(cluster)) => return Ok(cluster),
+                Ok(None) | Err(PollError::Transient) => {}
+                Err(PollError::Fatal(error)) => return Err(error),
+            }
+        }
+        Err(ProvisionError::NodePoolNeverConverged.into())
+    }
+
+    async fn build(&self, build: &Build<'_>, cluster_id: &str) -> Result<Built, CoreError> {
+        let ready = self.wait_ready(cluster_id).await?;
+        let kubeconfig: Kubeconfig = self
+            .client
+            .post(&self.kube_path(&format!("/{cluster_id}/kubeconfig")), None)
+            .await
+            .map_err(|error| failure("fetch the kubeconfig", error))?;
+        let herald = self
+            .bootstrapper
+            .bootstrap(BootstrapRequest {
+                data_plane_id: *build.id,
+                owner: build.owner,
+                region: build.region.clone(),
+                kubeconfig: SecretString::new(kubeconfig.content),
+                target: BootstrapTarget::Platform {
+                    provider: Provider::Ovh,
+                    blueprint: ClusterBlueprint::Dev,
+                },
+            })
+            .await?;
+
+        Ok(Built {
+            herald,
+            gateway_address: ready.nodes_url,
+        })
+    }
+
+    async fn finish(
+        &self,
+        id: &DataPlaneId,
+        capacity: Capacity,
+        outcome: Result<Built, CoreError>,
+    ) -> Result<ProvisionedCluster, CoreError> {
+        match outcome {
+            Ok(built) => Ok(ProvisionedCluster {
+                herald: built.herald,
+                capacity,
+                egress_address: None,
+                gateway_address: built.gateway_address,
+            }),
+            Err(error) => {
+                warn!(data_plane_id = %id, %error, "provisioning failed, rolling back");
+                self.rollback(id).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn rollback(&self, id: &DataPlaneId) {
+        let outcome = match self.inventory.unreleased(id).await {
+            Ok(resources) => self.teardown(id, resources).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = outcome {
+            warn!(data_plane_id = %id, %error, "rollback left resources behind");
+        }
+    }
+
+    async fn teardown(
+        &self,
+        id: &DataPlaneId,
+        resources: Vec<ProvisionedResource>,
+    ) -> Result<(), CoreError> {
+        for resource in resources
+            .iter()
+            .filter(|resource| resource.kind == ResourceKind::Cluster)
+        {
+            let path = self.kube_path(&format!("/{}", resource.provider_id));
+            match self.client.delete(&path).await {
+                Ok(()) => {}
+                Err(error) if error.is_not_found() => {}
+                Err(error) => return Err(failure("delete the cluster", error)),
+            }
+            self.wait_gone(&path).await?;
+            self.inventory.mark_released(id, resource).await?;
+            info!(data_plane_id = %id, kind = resource.kind.as_str(), "resource released");
+        }
+        Ok(())
+    }
+
+    async fn wait_gone(&self, path: &str) -> Result<(), CoreError> {
+        for attempt in 0..self.config.poll_attempts {
+            if attempt > 0 {
+                sleep(self.config.poll_interval).await;
+            }
+            match self.client.get::<serde_json::Value>(path).await {
+                Ok(_) => {}
+                Err(error) if error.is_not_found() => return Ok(()),
+                Err(error) if error.is_transient() => {}
+                Err(error) => return Err(failure("wait for a deletion", error)),
+            }
+        }
+        Err(CoreError::InternalError(format!(
+            "ovh did not finish deleting {path} in time"
+        )))
+    }
+}
+
+fn dev_shape(target: &ProvisionTarget) -> Result<&ClusterShape, CoreError> {
+    match target {
+        ProvisionTarget::Platform {
+            provider: Provider::Ovh,
+            blueprint: ClusterBlueprint::Dev,
+            shape,
+        } => Ok(shape),
+        _ => Err(unavailable(
+            "ovh builds only the Dev blueprint in the platform account",
+        )),
+    }
+}
+
+fn unavailable(reason: &str) -> CoreError {
+    CoreError::ProvisioningUnavailable {
+        reason: reason.to_string(),
+    }
+}
+
+fn check_status(status: &str, what: &str) -> Result<(), PollError> {
+    let fatal = match status {
+        STATUS_QUOTA => CoreError::from(ProvisionError::QuotaExceeded),
+        STATUS_OUT_OF_STOCK => ProvisionError::RegionUnavailable.into(),
+        "ERROR" | "USER_ERROR" => {
+            CoreError::InternalError(format!("ovh reported the {what} as {status}"))
+        }
+        _ => return Ok(()),
+    };
+    Err(PollError::Fatal(fatal))
+}
+
+fn failure(step: &str, error: OvhError) -> CoreError {
+    let OvhError::Status { status, body } = &error else {
+        return CoreError::InternalError(format!("ovh could not {step}: {error}"));
+    };
+    let lowered = body.to_ascii_lowercase();
+
+    if lowered.contains("quota") {
+        ProvisionError::QuotaExceeded.into()
+    } else if matches!(status.as_u16(), 401 | 403) {
+        ProvisionError::CredentialRejected.into()
+    } else if matches!(status.as_u16(), 400 | 404) && lowered.contains("region") {
+        ProvisionError::RegionUnavailable.into()
+    } else {
+        CoreError::InternalError(format!("ovh could not {step}: {error}"))
+    }
+}
+
+impl<I: ClusterInventory, B: ClusterBootstrapper> ClusterProvisioner for OvhKubeProvisioner<I, B> {
+    async fn provision(&self, request: ProvisionRequest) -> Result<ProvisionedCluster, CoreError> {
+        let shape = dev_shape(&request.target)?;
+        let build = Build {
+            id: &request.data_plane_id,
+            owner: request.owner,
+            region: &request.region,
+        };
+        let capacity = self
+            .capacity(&request.region, shape, &request.minimum)
+            .await?;
+        let cluster = self.create(&build).await?;
+        let outcome = self.build(&build, &cluster.id).await;
+
+        self.finish(&request.data_plane_id, capacity, outcome).await
+    }
+
+    async fn deprovision(&self, id: &DataPlaneId) -> Result<(), CoreError> {
+        let resources = self.inventory.unreleased(id).await?;
+        self.teardown(id, resources).await
+    }
+
+    async fn resize(&self, _id: &DataPlaneId, _profile: &ClusterProfile) -> Result<(), CoreError> {
+        Err(unavailable(
+            "a Dev cluster on ovh is one fixed node and cannot be resized",
+        ))
+    }
+
+    async fn reshape(
+        &self,
+        _id: &DataPlaneId,
+        _shape: &ClusterShape,
+    ) -> Result<Capacity, CoreError> {
+        Err(unavailable(
+            "a Dev cluster on ovh is one fixed node and cannot be reshaped",
+        ))
+    }
+}

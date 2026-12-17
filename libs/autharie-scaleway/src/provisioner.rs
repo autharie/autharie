@@ -998,7 +998,14 @@ where
         let layout = Layout::new(&self.config, region.as_str());
         let bootstrap_target = match &target {
             ProvisionTarget::Customer { .. } => BootstrapTarget::Customer,
-            ProvisionTarget::Platform { blueprint, .. } => BootstrapTarget::Platform(*blueprint),
+            ProvisionTarget::Platform {
+                provider,
+                blueprint,
+                ..
+            } => BootstrapTarget::Platform {
+                provider: *provider,
+                blueprint: *blueprint,
+            },
         };
         let build = Build::new(&data_plane_id, &region, owner, bootstrap_target);
 
@@ -1024,7 +1031,9 @@ where
                 self.finish(&session, &layout, &data_plane_id, capacity, outcome)
                     .await
             }
-            ProvisionTarget::Platform { blueprint, shape } => {
+            ProvisionTarget::Platform {
+                blueprint, shape, ..
+            } => {
                 let platform = self.platform()?;
                 let session = Session::platform(&self.http, &platform.account)?;
                 let shape = &shape;

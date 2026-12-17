@@ -113,8 +113,12 @@ async fn resolve(
             };
 
             Ok(Ok(ClaimedCluster {
+                target: ProvisionTarget::Platform {
+                    provider: data_plane.provider,
+                    blueprint,
+                    shape,
+                },
                 data_plane,
-                target: ProvisionTarget::Platform { blueprint, shape },
                 resources: deployment.resources,
             }))
         }
@@ -130,8 +134,12 @@ async fn resolve(
             };
 
             Ok(Ok(ClaimedCluster {
+                target: ProvisionTarget::Platform {
+                    provider: data_plane.provider,
+                    blueprint,
+                    shape,
+                },
                 data_plane,
-                target: ProvisionTarget::Platform { blueprint, shape },
                 resources,
             }))
         }

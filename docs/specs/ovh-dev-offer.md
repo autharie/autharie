@@ -34,14 +34,14 @@ Decisions taken on 2026-12-17:
 
 ## Invariants
 
-- A blueprint names the providers that build it: Dev → Scaleway and OVHcloud; Starter and Launch → Scaleway. Placement refuses any other pair with 422 `RegionNotBuildable`.
+- A provider names the blueprints it builds (`Provider::can_build`): Scaleway builds all three, OVHcloud only Dev. Placement refuses any other pair with 422 `RegionNotBuildable`, through `LocationUse::offers`.
 - Everything the OVH adapter creates is recorded in the inventory before the next call, and teardown deletes it whatever state the build stopped in.
 
 ## Changes
 
 Domain:
 
-- `Provider::Ovh` (`ovh`, display "OVHcloud"). `ClusterBlueprint::providers()`.
+- `Provider::Ovh` (`ovh`, display "OVHcloud"); `Provider::can_build` answers Dev only for it.
 - `ProvisionTarget::Platform` and `BootstrapTarget::Platform` carry the provider.
 
 Migration: `ovh` in `data_planes_provider_known` and `platform_locations`' provider check; seed the four OVH rows closed.
@@ -49,17 +49,17 @@ Migration: `ovh` in `data_planes_provider_known` and `platform_locations`' provi
 `autharie-ovh`:
 
 - Module `client`: the signed client, its time sync and its errors, shared by `dns` and `kube`.
-- Module `kube`, `OvhKubeProvisioner` (Dev only, other blueprints answer `ProvisionError::Unsupported`):
+- Module `kube`, `OvhKubeProvisioner` (Dev only; another blueprint or a customer target answers `CoreError::ProvisioningUnavailable`):
   1. `POST kube` with `name` `autharie-<plane id>`, the region, `version` from config, `plan` from config (`free`), `updatePolicy` `MINIMAL_DOWNTIME`, one pool `default`: `flavorName` from config (`d2-4`), `desiredNodes`, `minNodes`, `maxNodes` 1, `autoscale` false, `monthlyBilled` false. Record `ResourceKind::Cluster` with the cluster id.
   2. Poll the cluster until `READY` and the pool until `availableNodes` is 1. `USER_QUOTA_ERROR` → `QuotaExceeded`; `FLAVOR_OUT_OF_STOCK_ERROR` → `RegionUnavailable`; `ERROR` or the poll budget spent → failure.
   3. `POST kubeconfig`, then the Helm bootstrap as on Kapsule.
   4. `gateway_address` = `nodesUrl`; `egress_address` none.
   - Teardown: `DELETE kube`, then poll until 404, then mark released.
-- Worker: `PlatformProvisioners { scaleway, ovh: Option<_> }` implements `ClusterProvisioner` by the request's provider. OVH not configured → `Unsupported`.
+- Worker: `PlatformProvisioners { scaleway, ovh: Option<_>, data_planes }` implements `ClusterProvisioner`: a build goes by the request's provider, teardown, resize and reshape by the plane's recorded provider (`ProviderLookup`, Scaleway when the plane has no record). OVH not configured → `CoreError::ProvisioningUnavailable`.
 
 Configuration (`platformClusters.ovh` in the control plane chart, `AUTHARIE_PLATFORM_OVH_*`): `ENABLED`, `ENDPOINT` (`ovh-eu`), `APPLICATION_KEY`, `APPLICATION_SECRET`, `CONSUMER_KEY` (rights on `/cloud/project/{id}/kube*`), `PROJECT_ID`, `DEV_FLAVOR` (`d2-4`), `KUBE_VERSION` (`1.36`), `PLAN` (`free`). Credentials from an existing Secret.
 
-Bootstrap values for a Dev build on OVHcloud: those of a Kapsule Dev build, with lower CPU requests: FerrisKey API 200m instead of 500m, KEDA's three pods 25m each instead of 100m. The final numbers follow the allocatable read on the first build.
+Bootstrap values for a Dev build on OVHcloud: those of a Kapsule Dev build, with lower CPU requests: FerrisKey API 200m instead of 500m, KEDA's three pods (`operator`, `metricServer`, `webhooks`) 25m each instead of 100m. The final numbers follow the allocatable read on the first build.
 
 Stock: OVH locations follow `platform_locations` like any other. `make openapi` adds `ovh` to `Provider`.
 
@@ -76,7 +76,7 @@ Stock: OVH locations follow `platform_locations` like any other. `make openapi` 
 - `@spec-ovhdev-3` Scenario: the OVH fake builds a Dev plane. Then the calls are create cluster (with the plan, flavor, one node and no autoscaling), poll, kubeconfig, in that order; the inventory holds the cluster before the first poll; `gateway_address` is the `nodesUrl`.
 - `@spec-ovhdev-4` Scenario: the cluster goes `USER_QUOTA_ERROR`. Then the build fails with `QuotaExceeded` and the cluster is deleted.
 - `@spec-ovhdev-5` Scenario: teardown of an OVH plane. Then `DELETE kube`, polled until gone, then the inventory row is released; a 404 on delete counts as done.
-- `@spec-ovhdev-6` Scenario: the worker gets a plane with provider `ovh` and OVH is not configured. Then the build fails with `Unsupported` and nothing is called.
+- `@spec-ovhdev-6` Scenario: the worker gets a plane with provider `ovh` and OVH is not configured. Then the build fails with `ProvisioningUnavailable` and nothing is called.
 - `@spec-ovhdev-7` Scenario: bootstrap values of a Dev build on OVHcloud. Then the API requests 200m and KEDA's pods 25m; a Kapsule Dev build keeps 500m.
 - `@spec-ovhdev-8` Scenario: the DNS client and the kube client sign a call the same way (shared `client` module test vector).
 
@@ -89,6 +89,7 @@ Stock: OVH locations follow `platform_locations` like any other. `make openapi` 
 | MKS nodes have no security group we control: NodePorts and other node ports may be reachable. Dev runs no NodePort Service; check with a port scan of the first node. | Nathael |
 | The `d2-4` allocatable may not fit the stack even with lower requests. Read `kubectl describe node` on the first build before opening a location. | Nathael |
 | Kubernetes 1.36 on MKS versus 1.37 on Kapsule: the prerequisites (CNPG 1.30.1, KEDA 2.21.0, Envoy Gateway v1.9.2) must support it. | Nathael |
+| An OVH plane stores the Dev shape of the Scaleway settings (`DEV1-M`); the adapter builds `d2-4` from its own config. The backoffice shows the wrong node type until shapes are per provider. | Nathael |
 | The consumer key needs Cloud rights; create a dedicated OVH application for it rather than widening the DNS one. | Nathael |
 
 ## Verify (exit)

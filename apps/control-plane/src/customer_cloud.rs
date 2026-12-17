@@ -4,13 +4,17 @@ use autharie_api::{args::Args, state::AppState};
 use autharie_core::{
     FerrisKeyHeraldIdentities, HelmBootstrapper, HelmConfig, PooledCredentialStore,
     PooledDataPlanes, PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
-    clusters::{ClusterWorker, ProvisionReport, ReshapeReport, TeardownReport, WorkerSettings},
+    clusters::{
+        ClusterWorker, PlatformProvisioners, ProvisionReport, ReshapeReport, TeardownReport,
+        WorkerSettings,
+    },
     dataplane::{
         cloud_provider::Provider,
         credential::{CloudCredentialId, CloudCredentialStore, CredentialError, SecretString},
     },
     organisation::OrganisationId,
 };
+use autharie_ovh::OvhKubeProvisioner;
 use autharie_transit::TransitKeyProvider;
 use tokio::time::{MissedTickBehavior, interval};
 use tracing::{error, info, instrument};
@@ -136,16 +140,15 @@ impl CloudCredentialStore for Credentials {
     }
 }
 
-type Worker = ClusterWorker<
-    PostgresClusterQueue,
-    ScalewayProvisioner<
-        Credentials,
-        PooledInventory,
-        PooledDataPlanes,
-        HelmBootstrapper<FerrisKeyHeraldIdentities, PooledDataPlanes>,
-    >,
-    FerrisKeyHeraldIdentities,
+type Bootstrapper = HelmBootstrapper<FerrisKeyHeraldIdentities, PooledDataPlanes>;
+
+type Provisioners = PlatformProvisioners<
+    ScalewayProvisioner<Credentials, PooledInventory, PooledDataPlanes, Bootstrapper>,
+    OvhKubeProvisioner<PooledInventory, Bootstrapper>,
+    PooledDataPlanes,
 >;
+
+type Worker = ClusterWorker<PostgresClusterQueue, Provisioners, FerrisKeyHeraldIdentities>;
 
 fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
     let pool = state.service.pool().clone();
@@ -161,20 +164,22 @@ fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
     };
     let realm = args.realm.admin()?;
 
-    let bootstrapper = HelmBootstrapper::new(
-        FerrisKeyHeraldIdentities::new(realm.clone()),
-        PooledDataPlanes::new(pool.clone()),
-        HelmConfig {
-            archives: args.object_store.archive_store(),
-            ..args.customer_cloud.helm_config(&args.auth)
-        },
-    );
-    let provisioner = match ScalewayProvisioner::new(
+    let bootstrapper = || {
+        HelmBootstrapper::new(
+            FerrisKeyHeraldIdentities::new(realm.clone()),
+            PooledDataPlanes::new(pool.clone()),
+            HelmConfig {
+                archives: args.object_store.archive_store(),
+                ..args.customer_cloud.helm_config(&args.auth)
+            },
+        )
+    };
+    let scaleway = match ScalewayProvisioner::new(
         args.scaleway_config(),
         credentials,
         PooledInventory::new(pool.clone()),
         PooledDataPlanes::new(pool.clone()),
-        bootstrapper,
+        bootstrapper(),
     ) {
         Ok(provisioner) => provisioner,
         Err(err) => {
@@ -182,6 +187,17 @@ fn build_worker(args: &Args, state: &AppState) -> Option<Worker> {
             return None;
         }
     };
+    let ovh = args.ovh_kube_config().and_then(|config| {
+        OvhKubeProvisioner::new(config, PooledInventory::new(pool.clone()), bootstrapper())
+            .inspect_err(|err| {
+                error!(%err, "the OVHcloud client could not be built: no OVHcloud cluster is built");
+            })
+            .ok()
+    });
+    if args.platform_ovh.enabled && args.ovh_kube_config().is_none() {
+        error!("OVHcloud is enabled but not fully configured: no OVHcloud cluster is built");
+    }
+    let provisioner = PlatformProvisioners::new(scaleway, ovh, PooledDataPlanes::new(pool.clone()));
 
     Some(ClusterWorker::new(
         PostgresClusterQueue::new(pool),

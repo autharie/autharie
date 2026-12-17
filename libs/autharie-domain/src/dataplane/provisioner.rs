@@ -2,6 +2,7 @@ use crate::{
     CoreError,
     dataplane::{
         blueprint::ClusterBlueprint,
+        cloud_provider::Provider,
         cluster_profile::ClusterProfile,
         credential::CloudCredentialId,
         herald_identity::HeraldBinding,
@@ -66,6 +67,7 @@ pub struct ProvisionedCluster {
 pub enum ProvisionTarget {
     /// The platform's own account, building the cluster a blueprint names.
     Platform {
+        provider: Provider,
         blueprint: ClusterBlueprint,
         shape: ClusterShape,
     },
