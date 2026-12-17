@@ -34,8 +34,19 @@ const PLATFORM_TLS_SECRET: &str = "autharie-wildcard-tls";
 const DEV_API_CPU: &str = "500m";
 const LEAN_API_CPU: &str = "200m";
 const KEDA_RELEASE: &str = "keda";
-const KEDA_PODS: [&str; 3] = ["operator", "metricServer", "webhooks"];
+/// Each KEDA pod with its memory request on a lean build, about 1.2 times what
+/// it used on the first OVH Dev cluster (2026-12-17).
+const LEAN_KEDA: [(&str, &str); 3] = [
+    ("operator", "64Mi"),
+    ("metricServer", "48Mi"),
+    ("webhooks", "32Mi"),
+];
 const LEAN_KEDA_CPU: &str = "25m";
+const ENVOY_GATEWAY_RELEASE: &str = "eg";
+const LEAN_ENVOY_GATEWAY_CPU: &str = "25m";
+const LEAN_ENVOY_GATEWAY_MEMORY: &str = "96Mi";
+const LEAN_OPERATOR_MEMORY: &str = "64Mi";
+const LEAN_ENVOY_MEMORY: &str = "64Mi";
 
 pub struct HelmBootstrapper<I, B, R = TokioHelmRunner> {
     identities: I,
@@ -166,7 +177,8 @@ fn generate_password() -> Zeroizing<String> {
 }
 
 /// A Dev cluster on OVHcloud runs on a `d2-4`, which has less room than a
-/// Kapsule `DEV1-M` once its system pods are counted.
+/// Kapsule `DEV1-M` once its system pods are counted: 1970Mi allocatable
+/// instead of 2274Mi, and OVH's own pods request 496Mi instead of 370Mi.
 fn lean(target: BootstrapTarget) -> bool {
     matches!(
         target,
@@ -179,10 +191,20 @@ fn lean(target: BootstrapTarget) -> bool {
 
 pub(crate) fn prerequisite_values(prerequisite: &HelmRelease, target: BootstrapTarget) -> Value {
     let mut values = prerequisite.values.clone();
-    if prerequisite.release == KEDA_RELEASE && lean(target) {
-        for pod in KEDA_PODS {
-            values["resources"][pod]["requests"]["cpu"] = json!(LEAN_KEDA_CPU);
+    if !lean(target) {
+        return values;
+    }
+    if prerequisite.release == KEDA_RELEASE {
+        for (pod, memory) in LEAN_KEDA {
+            values["resources"][pod]["requests"] =
+                json!({ "cpu": LEAN_KEDA_CPU, "memory": memory });
         }
+    }
+    if prerequisite.release == ENVOY_GATEWAY_RELEASE {
+        values["deployment"]["envoyGateway"]["resources"]["requests"] = json!({
+            "cpu": LEAN_ENVOY_GATEWAY_CPU,
+            "memory": LEAN_ENVOY_GATEWAY_MEMORY,
+        });
     }
     values
 }
@@ -247,6 +269,10 @@ pub(crate) fn values(
             values["operator"] = json!({
                 "ferriskeyApiResources": { "requests": { "cpu": api_cpu, "memory": "128Mi" } },
             });
+            if lean(target) {
+                values["operator"]["resources"]["requests"]["memory"] = json!(LEAN_OPERATOR_MEMORY);
+                values["gateway"]["resources"]["requests"]["memory"] = json!(LEAN_ENVOY_MEMORY);
+            }
         }
     }
 
