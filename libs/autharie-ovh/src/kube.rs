@@ -38,6 +38,12 @@ const UPDATE_POLICY: &str = "MINIMAL_DOWNTIME";
 const NODES: u32 = 1;
 const MILLIS_PER_VCPU: u32 = 1000;
 const MIB_PER_GB: u32 = 1024;
+/// OVH answers a cluster creation only once it has reserved it, which took
+/// longer than the client's usual 10 seconds in production.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How many times a creation whose answer was lost looks for the cluster it
+/// may have made anyway.
+const ADOPT_ATTEMPTS: u32 = 4;
 
 #[derive(Clone)]
 pub struct OvhKubeConfig {
@@ -72,6 +78,8 @@ struct Flavor {
 #[derive(Deserialize)]
 struct Cluster {
     id: String,
+    #[serde(default)]
+    name: String,
     status: String,
     #[serde(rename = "nodesUrl", default)]
     nodes_url: Option<String>,
@@ -169,9 +177,24 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
         )
     }
 
+    /// Creates the cluster, or takes over the one an earlier attempt made:
+    /// the name is the data plane's, so a cluster found under it is ours. A
+    /// creation that failed without an answer from OVH may still have gone
+    /// through, so it is looked for before the failure is believed.
     async fn create(&self, build: &Build<'_>) -> Result<Cluster, CoreError> {
+        let name = format!("autharie-{}", build.id);
+        if let Some(cluster) = self
+            .find_named(&name)
+            .await
+            .map_err(|error| failure("list the clusters", error))?
+        {
+            info!(data_plane_id = %build.id, provider_id = %cluster.id, "taking over a cluster an earlier attempt created");
+            self.record_created(build.id, &cluster.id).await?;
+            return Ok(cluster);
+        }
+
         let body = json!({
-            "name": format!("autharie-{}", build.id),
+            "name": name,
             "region": build.region.as_str(),
             "version": self.config.kube_version,
             "plan": self.config.plan,
@@ -187,14 +210,55 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
                 "antiAffinity": false,
             },
         });
-        let cluster: Cluster = self
+        let cluster = match self
             .client
-            .post(&self.kube_path(""), Some(&body))
+            .post_within::<Cluster>(&self.kube_path(""), Some(&body), CREATE_TIMEOUT)
             .await
-            .map_err(|error| failure("create the cluster", error))?;
+        {
+            Ok(cluster) => cluster,
+            Err(error) if error.is_transient() => match self.adopt(&name).await {
+                Some(cluster) => {
+                    warn!(data_plane_id = %build.id, provider_id = %cluster.id, %error, "the creation went unanswered but the cluster exists");
+                    cluster
+                }
+                None => return Err(failure("create the cluster", error)),
+            },
+            Err(error) => return Err(failure("create the cluster", error)),
+        };
 
         self.record_created(build.id, &cluster.id).await?;
         Ok(cluster)
+    }
+
+    async fn find_named(&self, name: &str) -> Result<Option<Cluster>, OvhError> {
+        let ids: Vec<String> = self.client.get(&self.kube_path("")).await?;
+        for id in ids {
+            let cluster: Cluster = match self.client.get(&self.kube_path(&format!("/{id}"))).await {
+                Ok(cluster) => cluster,
+                Err(error) if error.is_not_found() => continue,
+                Err(error) => return Err(error),
+            };
+            if cluster.name == name {
+                return Ok(Some(cluster));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn adopt(&self, name: &str) -> Option<Cluster> {
+        for attempt in 0..ADOPT_ATTEMPTS {
+            if attempt > 0 {
+                sleep(self.config.poll_interval).await;
+            }
+            match self.find_named(name).await {
+                Ok(Some(cluster)) => return Some(cluster),
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(%error, "looking for a cluster whose creation went unanswered failed")
+                }
+            }
+        }
+        None
     }
 
     async fn record_created(&self, id: &DataPlaneId, cluster_id: &str) -> Result<(), CoreError> {

@@ -88,7 +88,27 @@ fn flavors_mock<'a>(server: &'a MockServer, state: &str) -> Mock<'a> {
     })
 }
 
+fn list_mock<'a>(server: &'a MockServer, ids: &[&str]) -> Mock<'a> {
+    server.mock(|when, then| {
+        when.method(GET).path(KUBE);
+        then.status(200).json_body(json!(ids));
+    })
+}
+
+fn named_cluster_mock(server: &MockServer, id: DataPlaneId) -> Mock<'_> {
+    server.mock(|when, then| {
+        when.method(GET).path(KUBE_ONE);
+        then.status(200).json_body(json!({
+            "id": "kube-1",
+            "name": format!("autharie-{id}"),
+            "status": "READY",
+            "nodesUrl": "kube-1.nodes.example.net"
+        }));
+    })
+}
+
 fn create_mock<'a>(server: &'a MockServer, id: DataPlaneId) -> Mock<'a> {
+    list_mock(server, &[]);
     server.mock(|when, then| {
         when.method(POST).path(KUBE).json_body_partial(
             json!({
@@ -550,4 +570,119 @@ async fn a_dns_call_and_a_kube_call_both_carry_the_four_signing_headers() {
 
     dns.assert();
     flavors.assert();
+}
+
+#[tokio::test]
+async fn a_cluster_an_earlier_attempt_created_is_taken_over_instead_of_created_again() {
+    let server = MockServer::start();
+    time_mock(&server);
+    let id = new_id();
+    flavors_mock(&server, "available");
+    list_mock(&server, &["kube-1"]);
+    named_cluster_mock(&server, id);
+    pool_mock(&server, "READY", 1);
+    kubeconfig_mock(&server);
+    let create = server.mock(|when, then| {
+        when.method(POST).path(KUBE);
+        then.status(200)
+            .json_body(json!({"id": "kube-2", "status": "INSTALLING"}));
+    });
+    let (provisioner, bootstrapper) = provisioner(&server, FakeInventory::default());
+
+    let built = provisioner
+        .provision(dev_request(id, ClusterBlueprint::Dev))
+        .await
+        .expect("the existing cluster is built on");
+
+    create.assert_hits(0);
+    assert_eq!(provisioner.inventory.all(), vec![cluster_row(false)]);
+    assert_eq!(bootstrapper.calls().len(), 1);
+    assert_eq!(
+        built.gateway_address.as_deref(),
+        Some("kube-1.nodes.example.net")
+    );
+}
+
+#[tokio::test]
+async fn a_cluster_of_another_data_plane_is_not_taken_over() {
+    let server = MockServer::start();
+    time_mock(&server);
+    let id = new_id();
+    flavors_mock(&server, "available");
+    list_mock(&server, &["kube-1"]);
+    named_cluster_mock(&server, new_id());
+    let create = server.mock(|when, then| {
+        when.method(POST).path(KUBE);
+        then.status(400).body("stop here");
+    });
+    let (provisioner, _) = provisioner(&server, FakeInventory::default());
+
+    let outcome = provisioner
+        .provision(dev_request(id, ClusterBlueprint::Dev))
+        .await;
+
+    assert!(outcome.is_err());
+    create.assert_hits(1);
+    assert!(provisioner.inventory.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_creation_that_went_unanswered_but_happened_is_recorded() {
+    let server = MockServer::start();
+    time_mock(&server);
+    let id = new_id();
+    flavors_mock(&server, "available");
+    let mut empty = list_mock(&server, &[]);
+    let create = server.mock(|when, then| {
+        when.method(POST).path(KUBE);
+        then.status(503).delay(Duration::from_millis(200));
+    });
+    named_cluster_mock(&server, id);
+    pool_mock(&server, "READY", 1);
+    kubeconfig_mock(&server);
+    let (provisioner, _) = provisioner(&server, FakeInventory::default());
+    let provisioner = Arc::new(provisioner);
+
+    let build = tokio::spawn({
+        let provisioner = Arc::clone(&provisioner);
+        async move {
+            provisioner
+                .provision(dev_request(id, ClusterBlueprint::Dev))
+                .await
+        }
+    });
+    until_polled(&empty, 1).await;
+    empty.delete();
+    list_mock(&server, &["kube-1"]);
+
+    build
+        .await
+        .expect("task")
+        .expect("the cluster OVH made is built on");
+
+    create.assert_hits(1);
+    assert_eq!(provisioner.inventory.all(), vec![cluster_row(false)]);
+}
+
+#[tokio::test]
+async fn a_creation_that_failed_and_left_nothing_behind_is_an_error() {
+    let server = MockServer::start();
+    time_mock(&server);
+    let id = new_id();
+    flavors_mock(&server, "available");
+    let list = list_mock(&server, &[]);
+    let create = server.mock(|when, then| {
+        when.method(POST).path(KUBE);
+        then.status(503);
+    });
+    let (provisioner, _) = provisioner(&server, FakeInventory::default());
+
+    let outcome = provisioner
+        .provision(dev_request(id, ClusterBlueprint::Dev))
+        .await;
+
+    assert!(matches!(outcome, Err(CoreError::InternalError(_))));
+    create.assert_hits(1);
+    list.assert_hits(1 + ADOPT_ATTEMPTS as usize);
+    assert!(provisioner.inventory.all().is_empty());
 }

@@ -141,6 +141,7 @@ impl OvhClient {
         method: Method,
         path: &str,
         body: Option<&Value>,
+        timeout: Option<Duration>,
     ) -> Result<Response, OvhError> {
         let url = self.url(path);
         let timestamp = self.synced_timestamp().await?;
@@ -163,6 +164,9 @@ impl OvhClient {
             .header("X-Ovh-Timestamp", timestamp.to_string())
             .header("X-Ovh-Signature", signature);
 
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         if let Some(bytes) = body_bytes {
             request = request
                 .header("Content-Type", "application/json")
@@ -192,7 +196,7 @@ impl OvhClient {
     }
 
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, OvhError> {
-        decode(self.send(Method::GET, path, None).await?).await
+        decode(self.send(Method::GET, path, None, None).await?).await
     }
 
     pub(crate) async fn post<T: DeserializeOwned>(
@@ -200,7 +204,18 @@ impl OvhClient {
         path: &str,
         body: Option<&Value>,
     ) -> Result<T, OvhError> {
-        decode(self.send(Method::POST, path, body).await?).await
+        decode(self.send(Method::POST, path, body, None).await?).await
+    }
+
+    /// A POST OVH is known to take longer than `REQUEST_TIMEOUT` to answer,
+    /// such as creating a cluster.
+    pub(crate) async fn post_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<T, OvhError> {
+        decode(self.send(Method::POST, path, body, Some(timeout)).await?).await
     }
 
     pub(crate) async fn post_empty(
@@ -208,11 +223,11 @@ impl OvhClient {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(), OvhError> {
-        self.send(Method::POST, path, body).await.map(drop)
+        self.send(Method::POST, path, body, None).await.map(drop)
     }
 
     pub(crate) async fn delete(&self, path: &str) -> Result<(), OvhError> {
-        self.send(Method::DELETE, path, None).await.map(drop)
+        self.send(Method::DELETE, path, None, None).await.map(drop)
     }
 }
 
@@ -288,6 +303,33 @@ mod tests {
             .expect("signed call accepted");
 
         create.assert();
+    }
+
+    #[tokio::test]
+    async fn a_slow_post_is_cut_at_its_own_timeout_and_counts_as_transient() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/auth/time");
+            then.status(200).body("1700000000");
+        });
+        server.mock(|when, then| {
+            when.method(POST).path("/slow");
+            then.status(200)
+                .json_body(json!({}))
+                .delay(Duration::from_millis(500));
+        });
+        let client = client(&server.base_url());
+
+        let cut = client
+            .post_within::<Value>("slow", None, Duration::from_millis(50))
+            .await
+            .expect_err("cut");
+        let waited = client
+            .post_within::<Value>("slow", None, Duration::from_secs(5))
+            .await;
+
+        assert!(matches!(cut, OvhError::Transport(_)) && cut.is_transient());
+        assert!(waited.is_ok());
     }
 
     #[tokio::test]

@@ -14,6 +14,8 @@ A Dev deployment can be built on OVHcloud Managed Kubernetes: one cluster per de
   - `POST /cloud/project/{serviceName}/kube` with `name`, `region`, `version` (`1.32` to `1.36`), `plan`, `updatePolicy` and `nodepool` (`name`, `flavorName`, `desiredNodes`, `minNodes`, `maxNodes`, `autoscale`, `monthlyBilled`, `antiAffinity`) answers a `cloud.kube.Cluster` with `id`, `status` and `nodesUrl`.
   - `GET .../kube/{kubeId}` and `.../nodepool` give `status` (`READY`, `INSTALLING`, `ERROR`, `USER_QUOTA_ERROR`, …) and `availableNodes`. A node can be `FLAVOR_OUT_OF_STOCK_ERROR`.
   - `POST .../kube/{kubeId}/kubeconfig` answers `{ content }`.
+  - `GET .../kube` lists cluster ids; `GET .../kube/{kubeId}` carries the `name` given at creation.
+- The first production build (2026-12-17) had its `POST .../kube` cut by the client's 10 s timeout. The creation waits up to 120 s, and a cluster named `autharie-<data plane id>` is taken over instead of created again: before creating, and after a creation that failed without an answer from OVH.
   - `DELETE .../kube/{kubeId}` removes the cluster and its pools.
 - `autharie-ovh` signs calls (application key and secret, consumer key, `$1$` SHA1) inside `OvhDnsProvider`.
 - On a Kapsule Dev node the stack requests about 1.56 cores before the FerrisKey API's 500m (2026-12-16). A `d2-4` has 2 vCPU and 4 GB.
