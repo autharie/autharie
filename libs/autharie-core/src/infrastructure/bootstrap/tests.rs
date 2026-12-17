@@ -582,7 +582,10 @@ async fn a_platform_build_gets_the_object_store_and_its_credentials() {
     assert_eq!(store["credentials"]["secretAccessKey"], ARCHIVE_SECRET);
 }
 
-async fn keda_and_chart_values(target: BootstrapTarget) -> (serde_json::Value, serde_json::Value) {
+async fn prerequisite_and_chart_values(
+    target: BootstrapTarget,
+    release: &str,
+) -> (serde_json::Value, serde_json::Value) {
     let identities = Identities::new();
     let bindings = Bindings::new();
     let runner = FakeRunner::answering(0, "");
@@ -591,12 +594,16 @@ async fn keda_and_chart_values(target: BootstrapTarget) -> (serde_json::Value, s
         .await
         .unwrap();
     let seen = runner.seen.lock().unwrap();
-    let keda = seen
+    let found = seen
         .iter()
-        .find(|call| call.args[2] == "keda")
-        .expect("keda is installed");
+        .find(|call| call.args[2] == release)
+        .expect("the prerequisite is installed");
     let parse = |call: &Seen| serde_json::from_str(call.values.as_ref().unwrap()).unwrap();
-    (parse(keda), parse(seen.last().unwrap()))
+    (parse(found), parse(seen.last().unwrap()))
+}
+
+async fn keda_and_chart_values(target: BootstrapTarget) -> (serde_json::Value, serde_json::Value) {
+    prerequisite_and_chart_values(target, "keda").await
 }
 
 /// @spec-ovhdev-7
@@ -985,4 +992,43 @@ fn the_dev_values_render_host_ports_and_a_herald_without_gateway_variables() {
     assert!(dev.contains("/protocol/openid-connect/token\""), "{dev}");
     assert_eq!(dev.matches("requests: 5\n").count(), 2, "{dev}");
     assert!(!starter.contains("BackendTrafficPolicy"), "{starter}");
+}
+
+/// @spec-ovhdev-7
+#[tokio::test]
+async fn a_dev_build_on_ovh_asks_for_less_memory_than_on_kapsule() {
+    let ovh = BootstrapTarget::Platform {
+        provider: Provider::Ovh,
+        blueprint: ClusterBlueprint::Dev,
+    };
+    let kapsule = BootstrapTarget::Platform {
+        provider: Provider::Scaleway,
+        blueprint: ClusterBlueprint::Dev,
+    };
+
+    let (keda, chart) = keda_and_chart_values(ovh).await;
+    let (eg, _) = prerequisite_and_chart_values(ovh, "eg").await;
+
+    for (pod, memory) in [
+        ("operator", "64Mi"),
+        ("metricServer", "48Mi"),
+        ("webhooks", "32Mi"),
+    ] {
+        assert_eq!(
+            keda["resources"][pod]["requests"]["memory"], memory,
+            "{keda}"
+        );
+    }
+    assert_eq!(
+        eg["deployment"]["envoyGateway"]["resources"]["requests"],
+        serde_json::json!({ "cpu": "25m", "memory": "96Mi" })
+    );
+    assert_eq!(chart["operator"]["resources"]["requests"]["memory"], "64Mi");
+    assert_eq!(chart["gateway"]["resources"]["requests"]["memory"], "64Mi");
+    assert_eq!(chart["gateway"]["service"]["type"], "ClusterIP");
+
+    let (eg, chart) = prerequisite_and_chart_values(kapsule, "eg").await;
+    assert_eq!(eg, serde_json::json!({}));
+    assert!(chart["operator"].get("resources").is_none(), "{chart}");
+    assert!(chart["gateway"].get("resources").is_none(), "{chart}");
 }

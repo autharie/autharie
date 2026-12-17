@@ -61,7 +61,9 @@ Migration: `ovh` in `data_planes_provider_known` and `platform_locations`' provi
 
 Configuration (`platformClusters.ovh` in the control plane chart, `AUTHARIE_PLATFORM_OVH_*`): `ENABLED`, `ENDPOINT` (`ovh-eu`), `APPLICATION_KEY`, `APPLICATION_SECRET`, `CONSUMER_KEY` (rights on `/cloud/project/{id}/kube*`), `PROJECT_ID`, `DEV_FLAVOR` (`d2-4`), `KUBE_VERSION` (`1.36`), `PLAN` (`free`). Credentials from an existing Secret.
 
-Bootstrap values for a Dev build on OVHcloud: those of a Kapsule Dev build, with lower CPU requests: FerrisKey API 200m instead of 500m, KEDA's three pods (`operator`, `metricServer`, `webhooks`) 25m each instead of 100m. The final numbers follow the allocatable read on the first build.
+Bootstrap values for a Dev build on OVHcloud: those of a Kapsule Dev build, with lower requests: FerrisKey API 200m instead of 500m; KEDA's three pods (`operator`, `metricServer`, `webhooks`) 25m each instead of 100m, and 64Mi, 48Mi and 32Mi of memory instead of 100Mi; the Envoy Gateway controller 25m and 96Mi instead of 100m and 256Mi; the data plane operator and the Envoy proxy 64Mi instead of 128Mi.
+
+The first build (2026-12-17) measured the `d2-4`: 1840m and 1970Mi allocatable, OVH's own pods requesting 496Mi. With the Kapsule numbers the stack requested 1628Mi and the deployment's database (512Mi) stayed Pending. The pods used about 540Mi in total, so the memory requests above sit at about 1.2 to 2 times what each pod used. With them, a running deployment leaves about 146Mi and 106m free.
 
 Stock: OVH locations follow `platform_locations` like any other. `make openapi` adds `ovh` to `Provider`.
 
