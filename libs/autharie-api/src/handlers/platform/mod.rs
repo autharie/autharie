@@ -43,6 +43,11 @@ use crate::{
             __path_get_tenant_handler, __path_list_tenants_handler, get_tenant_handler,
             list_tenants_handler,
         },
+        locations::{
+            __path_list_locations_handler, __path_remove_location_handler,
+            __path_set_location_handler, list_locations_handler, remove_location_handler,
+            set_location_handler,
+        },
         move_tenant_plan::{__path_move_tenant_plan_handler, move_tenant_plan_handler},
         my_rights::{__path_my_rights_handler, my_rights_handler},
         offers::{
@@ -83,6 +88,7 @@ pub mod features;
 pub mod fleet_audit_log;
 pub mod list_estate_deployments;
 pub mod list_tenants;
+pub mod locations;
 pub mod move_tenant_plan;
 pub mod my_rights;
 pub mod offers;
@@ -134,6 +140,9 @@ pub mod signals;
         update_offer_handler,
         delete_offer_handler,
         list_signals_handler,
+        list_locations_handler,
+        set_location_handler,
+        remove_location_handler,
         list_tenants_handler,
         get_tenant_handler,
         move_tenant_plan_handler,
@@ -185,6 +194,9 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_put(update_offer_handler)
         .typed_delete(delete_offer_handler)
         .typed_get(list_signals_handler)
+        .typed_get(list_locations_handler)
+        .typed_put(set_location_handler)
+        .typed_delete(remove_location_handler)
         .typed_get(list_tenants_handler)
         .typed_get(get_tenant_handler)
         .typed_put(move_tenant_plan_handler)

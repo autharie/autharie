@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM platform_locations WHERE provider = $1 AND region = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b0f6818b9e241186beb6bf3eebf6c470ceaea5578de475c03f421bd1817819ea"
+}

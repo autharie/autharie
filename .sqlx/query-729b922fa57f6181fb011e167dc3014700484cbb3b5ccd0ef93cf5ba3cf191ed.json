@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT pl.provider AS \"provider!\",\n                       pl.region AS \"region!\",\n                       pl.open AS \"open!\",\n                       pl.max_clusters,\n                       (SELECT COUNT(*)\n                        FROM data_planes dp\n                        WHERE dp.blueprint IS NOT NULL\n                          AND dp.provider = pl.provider\n                          AND dp.region = pl.region\n                          AND (dp.status = 'provisioning'\n                               OR EXISTS (\n                                   SELECT 1\n                                   FROM cluster_inventory ci\n                                   WHERE ci.data_plane_id = dp.id\n                                     AND ci.released_at IS NULL\n                               ))) AS \"clusters_in_use!\"\n                FROM platform_locations pl\n                ORDER BY pl.provider, pl.region\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "provider!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "region!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "open!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "max_clusters",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "clusters_in_use!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "729b922fa57f6181fb011e167dc3014700484cbb3b5ccd0ef93cf5ba3cf191ed"
+}

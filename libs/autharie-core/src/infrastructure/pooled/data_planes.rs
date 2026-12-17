@@ -135,6 +135,28 @@ impl DataPlaneRepository for PooledDataPlanes {
         in_tx!(&self.pool, PostgresDataPlaneRepository, nodes_in_use())
     }
 
+    async fn location_use(
+        &self,
+        provider: autharie_domain::dataplane::cloud_provider::Provider,
+        region: &Region,
+    ) -> Result<Option<autharie_domain::dataplane::location::LocationUse>, CoreError> {
+        in_tx!(
+            &self.pool,
+            PostgresDataPlaneRepository,
+            location_use(provider, region)
+        )
+    }
+
+    async fn platform_locations(
+        &self,
+    ) -> Result<Vec<autharie_domain::dataplane::location::LocationUse>, CoreError> {
+        in_tx!(
+            &self.pool,
+            PostgresDataPlaneRepository,
+            platform_locations()
+        )
+    }
+
     async fn remove(&self, id: &DataPlaneId) -> Result<Removal, CoreError> {
         in_tx!(&self.pool, PostgresDataPlaneRepository, remove(id))
     }

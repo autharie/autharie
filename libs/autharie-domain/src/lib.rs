@@ -375,6 +375,12 @@ pub enum CoreError {
     #[error("the {offer} offer is out of stock")]
     OfferOutOfStock { offer: crate::offers::Offer },
 
+    #[error("no platform location '{location}'")]
+    LocationNotFound { location: String },
+
+    #[error("the platform location '{location}' still holds {clusters} cluster(s)")]
+    LocationInUse { location: String, clusters: u32 },
+
     #[error(transparent)]
     ObjectStore(#[from] crate::backups::ObjectStoreError),
 

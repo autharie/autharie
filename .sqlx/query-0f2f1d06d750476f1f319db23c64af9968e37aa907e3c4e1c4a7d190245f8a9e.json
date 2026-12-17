@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT COUNT(*) AS \"clusters!\"\n                FROM data_planes dp\n                WHERE dp.blueprint IS NOT NULL\n                  AND dp.provider = $1\n                  AND dp.region = $2\n                  AND (dp.status = 'provisioning'\n                       OR EXISTS (\n                           SELECT 1\n                           FROM cluster_inventory ci\n                           WHERE ci.data_plane_id = dp.id\n                             AND ci.released_at IS NULL\n                       ))\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clusters!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0f2f1d06d750476f1f319db23c64af9968e37aa907e3c4e1c4a7d190245f8a9e"
+}

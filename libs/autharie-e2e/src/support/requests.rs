@@ -232,6 +232,20 @@ impl DataPlaneRepository for InMemoryDataPlanes {
         Ok(0)
     }
 
+    async fn location_use(
+        &self,
+        _: autharie_domain::dataplane::cloud_provider::Provider,
+        _: &autharie_domain::dataplane::value_objects::Region,
+    ) -> Result<Option<autharie_domain::dataplane::location::LocationUse>, CoreError> {
+        Ok(None)
+    }
+
+    async fn platform_locations(
+        &self,
+    ) -> Result<Vec<autharie_domain::dataplane::location::LocationUse>, CoreError> {
+        Ok(Vec::new())
+    }
+
     async fn save(&self, _: &DataPlane) -> Result<(), CoreError> {
         Ok(())
     }

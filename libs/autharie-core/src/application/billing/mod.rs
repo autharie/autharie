@@ -123,10 +123,7 @@ impl SubscriptionService for AutharieService {
 
         let enabled = feature_flag_repository.enabled_for(organisation_id).await?;
         let seen_since = Utc::now() - self.placement_windows().heartbeat_window;
-        let regions = match self.platform_builds() {
-            PlatformBuilds::Available(shapes) => shapes.regions,
-            PlatformBuilds::Unavailable => Vec::new(),
-        };
+        let platform_builds = matches!(self.platform_builds(), PlatformBuilds::Available(_));
         let mut stocked = Vec::new();
 
         for tier in tier_repository.list().await? {
@@ -138,7 +135,7 @@ impl SubscriptionService for AutharieService {
                 organisation_id,
                 tier.offer,
                 seen_since,
-                &regions,
+                platform_builds,
             )
             .await?;
             stocked.push(StockedTier {

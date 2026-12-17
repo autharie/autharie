@@ -61,10 +61,6 @@ fn a_shape(node_type: &str, min_nodes: u32, max_nodes: u32, volume_gib: u32) -> 
 }
 
 fn available() -> PlatformBuilds {
-    available_in(Vec::new())
-}
-
-fn available_in(regions: Vec<Region>) -> PlatformBuilds {
     PlatformBuilds::Available(
         PlatformShapes::new(
             ShapeLimits {
@@ -78,8 +74,7 @@ fn available_in(regions: Vec<Region>) -> PlatformBuilds {
             a_shape("DEV1-M", 2, 2, 40),
             a_shape("DEV1-M", 1, 1, 20),
         )
-        .expect("defaults within the limits")
-        .with_regions(regions),
+        .expect("defaults within the limits"),
     )
 }
 
@@ -215,6 +210,15 @@ impl Installation {
         .execute(pool)
         .await
         .expect("a release");
+        for region in [installation.region.clone(), installation.buildable_region()] {
+            sqlx::query(
+                "INSERT INTO platform_locations (provider, region) VALUES ('scaleway', $1)",
+            )
+            .bind(region)
+            .execute(pool)
+            .await
+            .expect("a platform location");
+        }
 
         installation
     }
@@ -222,10 +226,16 @@ impl Installation {
     fn service(&self) -> AutharieService {
         AutharieService::new(self.pool.clone())
             .with_domain(Some(DOMAIN.to_string()))
-            .with_platform_builds(available_in(vec![
-                Region::new(self.region.clone()),
-                Region::new(self.buildable_region()),
-            ]))
+            .with_platform_builds(available())
+    }
+
+    async fn cap_clusters(&self, region: &str, max_clusters: i32) {
+        sqlx::query("UPDATE platform_locations SET max_clusters = $2 WHERE region = $1")
+            .bind(region)
+            .bind(max_clusters)
+            .execute(&self.pool)
+            .await
+            .expect("a cap");
     }
 
     fn buildable_region(&self) -> String {
@@ -1072,6 +1082,11 @@ impl Installation {
                 .await
                 .expect("cleanup");
         }
+        sqlx::query("DELETE FROM platform_locations WHERE region LIKE $1 || '%'")
+            .bind(&self.region)
+            .execute(&self.pool)
+            .await
+            .expect("cleanup");
         sqlx::query("DELETE FROM billing_tiers WHERE code LIKE 'lc-' || $1 || '-%'")
             .bind(&self.tag)
             .execute(&self.pool)
@@ -2103,6 +2118,154 @@ async fn the_catalogue_says_which_offers_are_in_stock() {
             .find(|offer| offer["code"] == launch.as_str())
             .map(|offer| offer["in_stock"].clone());
         assert_eq!(launch_stock, Some(json!(true)), "{offers:?}");
+    })
+    .await;
+}
+
+/// @spec-capacity-1
+#[tokio::test]
+async fn a_full_location_shows_without_stock_and_refuses_a_starter_deployment() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let full = installation.buildable_region();
+        installation.cap_clusters(&full, 0).await;
+
+        let offers = installation.listed_offers(organisation).await;
+        let starter = offers
+            .iter()
+            .find(|offer| offer["code"] == tier.as_str())
+            .expect("the starter offer");
+        let stock_in = |region: &str| {
+            starter["locations"]
+                .as_array()
+                .expect("locations")
+                .iter()
+                .find(|location| location["region"] == region)
+                .map(|location| location["in_stock"].clone())
+        };
+        assert_eq!(stock_in(&full), Some(json!(false)), "{starter}");
+        assert_eq!(
+            stock_in(&installation.region),
+            Some(json!(true)),
+            "{starter}"
+        );
+        assert_eq!(starter["in_stock"], json!(true), "{starter}");
+
+        let before = installation.rows_of(organisation).await;
+        let (status, refused) = installation
+            .ask_in(
+                organisation,
+                "starter",
+                Some(&tier),
+                Some(&full),
+                Some("scaleway"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_OFFER_OUT_OF_STOCK", "{refused}");
+        assert_eq!(installation.rows_of(organisation).await, before);
+    })
+    .await;
+}
+
+/// @spec-capacity-2
+#[tokio::test]
+async fn a_closed_location_is_not_listed_and_refuses_a_starter_deployment() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let closed = installation.buildable_region();
+        sqlx::query("UPDATE platform_locations SET open = false WHERE region = $1")
+            .bind(&closed)
+            .execute(&installation.pool)
+            .await
+            .expect("a closed location");
+
+        let offers = installation.listed_offers(organisation).await;
+        let starter = offers
+            .iter()
+            .find(|offer| offer["code"] == tier.as_str())
+            .expect("the starter offer");
+        assert!(
+            starter["locations"]
+                .as_array()
+                .expect("locations")
+                .iter()
+                .all(|location| location["region"] != closed.as_str()),
+            "{starter}"
+        );
+
+        let (status, refused) = installation
+            .ask_in(
+                organisation,
+                "starter",
+                Some(&tier),
+                Some(&closed),
+                Some("scaleway"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["code"], "E_REGION_NOT_BUILDABLE", "{refused}");
+    })
+    .await;
+}
+
+/// @spec-capacity-8
+#[tokio::test]
+async fn a_built_tier_is_out_of_stock_when_every_location_is_closed_or_full() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let tier = installation.starter_ready(organisation).await;
+        let others: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT provider, region, open FROM platform_locations WHERE region NOT LIKE $1 || '%'",
+        )
+        .bind(&installation.region)
+        .fetch_all(&installation.pool)
+        .await
+        .expect("the other locations");
+        sqlx::query("UPDATE platform_locations SET open = false WHERE region NOT LIKE $1 || '%'")
+            .bind(&installation.region)
+            .execute(&installation.pool)
+            .await
+            .expect("closed");
+        installation.cap_clusters(&installation.region, 0).await;
+        installation
+            .cap_clusters(&installation.buildable_region(), 0)
+            .await;
+
+        let offers = installation.listed_offers(organisation).await;
+
+        for (provider, region, open) in others {
+            sqlx::query(
+                "UPDATE platform_locations SET open = $3 WHERE provider = $1 AND region = $2",
+            )
+            .bind(provider)
+            .bind(region)
+            .bind(open)
+            .execute(&installation.pool)
+            .await
+            .expect("restored");
+        }
+        let starter = offers
+            .iter()
+            .find(|offer| offer["code"] == tier.as_str())
+            .expect("the starter offer");
+        assert_eq!(starter["in_stock"], json!(false), "{starter}");
+    })
+    .await;
+}
+
+/// @spec-capacity-9
+#[tokio::test]
+async fn a_launch_build_in_a_full_location_is_refused() {
+    scenario(async |installation| {
+        installation.cap_clusters(&installation.region, 0).await;
+
+        let (status, refused) = installation.ask_to_build_for("launch", Vec::new()).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "E_OFFER_OUT_OF_STOCK", "{refused}");
     })
     .await;
 }

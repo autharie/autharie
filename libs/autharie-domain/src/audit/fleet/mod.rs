@@ -24,7 +24,10 @@ use crate::{
     CoreError,
     announcements::AnnouncementId,
     audit::{AuditChange, AuditCursor},
-    dataplane::value_objects::DataPlaneId,
+    dataplane::{
+        cloud_provider::Provider,
+        value_objects::{DataPlaneId, Region},
+    },
 };
 
 pub mod commands;
@@ -134,6 +137,10 @@ pub enum FleetAuditAction {
     AnnouncementImageRemoved,
     #[serde(rename = "announcement.deleted")]
     AnnouncementDeleted,
+    #[serde(rename = "location.set")]
+    LocationSet,
+    #[serde(rename = "location.removed")]
+    LocationRemoved,
 }
 
 impl FleetAuditAction {
@@ -142,7 +149,7 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneBuildRequested,
         Self::DataPlaneReshapeRequested,
@@ -163,6 +170,8 @@ impl FleetAuditAction {
         Self::AnnouncementImageSet,
         Self::AnnouncementImageRemoved,
         Self::AnnouncementDeleted,
+        Self::LocationSet,
+        Self::LocationRemoved,
     ];
 }
 
@@ -189,6 +198,8 @@ impl fmt::Display for FleetAuditAction {
             Self::AnnouncementImageSet => "announcement.image_set",
             Self::AnnouncementImageRemoved => "announcement.image_removed",
             Self::AnnouncementDeleted => "announcement.deleted",
+            Self::LocationSet => "location.set",
+            Self::LocationRemoved => "location.removed",
         };
 
         write!(f, "{name}")
@@ -220,6 +231,8 @@ impl FromStr for FleetAuditAction {
             "announcement.image_set" => Ok(Self::AnnouncementImageSet),
             "announcement.image_removed" => Ok(Self::AnnouncementImageRemoved),
             "announcement.deleted" => Ok(Self::AnnouncementDeleted),
+            "location.set" => Ok(Self::LocationSet),
+            "location.removed" => Ok(Self::LocationRemoved),
             other => Err(CoreError::InternalError(format!(
                 "unknown fleet audit action '{other}'"
             ))),
@@ -240,6 +253,7 @@ pub enum FleetTarget {
     Operator { subject: String },
     Feature { key: String },
     Announcement { id: AnnouncementId },
+    Location { provider: Provider, region: Region },
 }
 
 /// One statement about something that happened to the installation, never

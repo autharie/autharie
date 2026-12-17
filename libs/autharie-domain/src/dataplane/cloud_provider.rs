@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::dataplane::{
+    blueprint::ClusterBlueprint,
     credential::{CloudCredentialId, CredentialError, ScopeCheck, SecretString},
     value_objects::Region,
 };
@@ -32,6 +33,12 @@ impl Provider {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Scaleway => "scaleway",
+        }
+    }
+
+    pub fn can_build(&self, _blueprint: ClusterBlueprint) -> bool {
+        match self {
+            Self::Scaleway => true,
         }
     }
 }

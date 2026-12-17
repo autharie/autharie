@@ -16433,6 +16433,254 @@
         ]
       }
     },
+    "/platform/locations": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "list the locations the platform builds in",
+        "description": "Every provider and region with whether it is open, its cluster cap and how many clusters it holds now. Requires view_estate.",
+        "operationId": "list_locations_handler",
+        "responses": {
+          "200": {
+            "description": "Every location",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the view_estate right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/locations/{provider}/{region}": {
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "open, close or cap a location",
+        "description": "Creates or replaces the location. Closing it or lowering its cap never touches clusters already built: it only stops new ones. A cap below the clusters in use is accepted and leaves the location full. Requires operate_fleet.",
+        "operationId": "set_location_handler",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "region",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetLocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The location as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The provider or the body is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "remove a location",
+        "description": "Removes the row. Refused while the location holds a cluster. Requires operate_fleet.",
+        "operationId": "remove_location_handler",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "region",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The location is gone"
+          },
+          "400": {
+            "description": "The provider is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This needs the operate_fleet right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such location",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The location still holds clusters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/offers": {
       "get": {
         "tags": [
@@ -24455,7 +24703,9 @@
           "announcement.unpublished",
           "announcement.image_set",
           "announcement.image_removed",
-          "announcement.deleted"
+          "announcement.deleted",
+          "location.set",
+          "location.removed"
         ]
       },
       "FleetAuditEntry": {
@@ -24572,6 +24822,28 @@
                 "enum": [
                   "announcement"
                 ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "provider",
+              "region",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "location"
+                ]
+              },
+              "provider": {
+                "$ref": "#/components/schemas/Provider"
+              },
+              "region": {
+                "$ref": "#/components/schemas/Region"
               }
             }
           }
@@ -26998,6 +27270,66 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TierResponse"
+            }
+          }
+        }
+      },
+      "LocationResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LocationView"
+          }
+        }
+      },
+      "LocationView": {
+        "type": "object",
+        "required": [
+          "provider",
+          "region",
+          "open",
+          "clusters_in_use"
+        ],
+        "properties": {
+          "clusters_in_use": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_clusters": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The most built clusters the location may hold at once. Absent means no cap.",
+            "minimum": 0
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "region": {
+            "type": "string",
+            "example": "nl-ams"
+          }
+        }
+      },
+      "LocationsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocationView"
             }
           }
         }
@@ -29907,6 +30239,27 @@
                 "$ref": "#/components/schemas/BrandingInput"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetLocationRequest": {
+        "type": "object",
+        "required": [
+          "open"
+        ],
+        "properties": {
+          "max_clusters": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`null` removes the cap.",
+            "minimum": 0
+          },
+          "open": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
