@@ -43,6 +43,10 @@ spec:
               value: {{ include "autharie-dataplane.fullname" . }}
             - name: AUTHARIE_GATEWAY_NAMESPACE
               value: {{ .Release.Namespace }}
+            {{- with .Values.operator.ferriskeyApiResources }}
+            - name: AUTHARIE_FERRISKEY_API_RESOURCES
+              value: {{ toJson . | quote }}
+            {{- end }}
             {{- if .Values.gateway.publicHttpsPort }}
             # Only set on a cluster whose Gateway is not reachable on the
             # real 443 -- see `ferriskey_webapp_url`'s own comment in

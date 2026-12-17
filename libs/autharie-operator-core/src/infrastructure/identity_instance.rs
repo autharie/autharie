@@ -16,8 +16,8 @@ use k8s_openapi::api::batch::v1::{CronJob, Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     Affinity, Capabilities, Container, ContainerPort, EnvVar, EnvVarSource, HTTPGetAction,
     PodAffinityTerm, PodAntiAffinity, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
-    SeccompProfile, Secret, SecretKeySelector, SecurityContext, Service, ServicePort, ServiceSpec,
-    WeightedPodAffinityTerm,
+    ResourceRequirements, SeccompProfile, Secret, SecretKeySelector, SecurityContext, Service,
+    ServicePort, ServiceSpec, WeightedPodAffinityTerm,
 };
 use k8s_openapi::api::networking::v1::Ingress;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
@@ -248,6 +248,7 @@ impl KubeIdentityInstanceDeployer {
         otlp_endpoint: Option<String>,
         public_https_port: Option<u16>,
         shared_cluster: Option<SharedCluster>,
+        api_resources: Option<ResourceRequirements>,
     ) -> Self {
         let handlers: Vec<Arc<dyn IdentityProviderHandler>> = vec![
             Arc::new(KeycloakProviderHandler::new(client.clone(), edge.clone())),
@@ -257,6 +258,7 @@ impl KubeIdentityInstanceDeployer {
                 otlp_endpoint,
                 public_https_port,
                 shared_cluster,
+                api_resources,
             )),
         ];
         Self { client, handlers }
@@ -917,6 +919,9 @@ struct FerriskeyProviderHandler {
     /// the operator's own environment. An instance in shared mode may name
     /// another cluster in its spec; this is what it falls back to.
     shared_cluster: Option<SharedCluster>,
+    /// Given to every API container, from the operator's own environment.
+    /// `None` leaves them BestEffort.
+    api_resources: Option<ResourceRequirements>,
 }
 
 impl FerriskeyProviderHandler {
@@ -926,6 +931,7 @@ impl FerriskeyProviderHandler {
         otlp_endpoint: Option<String>,
         public_https_port: Option<u16>,
         shared_cluster: Option<SharedCluster>,
+        api_resources: Option<ResourceRequirements>,
     ) -> Self {
         Self {
             client,
@@ -933,6 +939,7 @@ impl FerriskeyProviderHandler {
             otlp_endpoint,
             public_https_port,
             shared_cluster,
+            api_resources,
         }
     }
 
@@ -1367,7 +1374,7 @@ impl FerriskeyProviderHandler {
         owner_reference: Option<OwnerReference>,
     ) -> Result<(), OperatorError> {
         let shared = self.shared_cluster_of(instance)?;
-        let runtime = build_ferriskey_runtime(
+        let mut runtime = build_ferriskey_runtime(
             instance,
             namespace,
             owner_reference,
@@ -1375,6 +1382,9 @@ impl FerriskeyProviderHandler {
             self.public_https_port,
             shared.as_ref(),
         )?;
+        if let Some(resources) = &self.api_resources {
+            give_api_resources(&mut runtime.api, resources);
+        }
         let FerriskeyRuntime {
             api: api_deployment,
             api_service,
@@ -2364,6 +2374,15 @@ pub async fn run() -> Result<(), OperatorError> {
         );
     }
 
+    let api_resources =
+        parse_api_resources(std::env::var(FERRISKEY_API_RESOURCES_ENV).ok().as_deref())?;
+    if let Some(resources) = api_resources.as_ref() {
+        info!(
+            ?resources,
+            "every FerrisKey API container gets these resources"
+        );
+    }
+
     let shared_cluster = SharedCluster::from_env();
     if let Some(cluster) = shared_cluster.as_ref() {
         info!(
@@ -2423,6 +2442,7 @@ pub async fn run() -> Result<(), OperatorError> {
         otlp_endpoint,
         public_https_port,
         shared_cluster,
+        api_resources,
     ));
     let theme = Arc::new(KubeInstanceTheme::new(client.clone()));
     let service = Arc::new(OperatorApplication::new(
@@ -4162,6 +4182,37 @@ fn keycloak_db_credentials_secret_name(instance_name: &str) -> String {
     format!("{instance_name}-db-credentials")
 }
 
+const FERRISKEY_API_RESOURCES_ENV: &str = "AUTHARIE_FERRISKEY_API_RESOURCES";
+
+/// Absent or empty is the default: API containers stay BestEffort, which is
+/// what a data plane packing many small deployments wants. A value that does
+/// not parse stops the operator rather than being ignored.
+fn parse_api_resources(raw: Option<&str>) -> Result<Option<ResourceRequirements>, OperatorError> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    serde_json::from_str(raw)
+        .map(Some)
+        .map_err(|error| OperatorError::Configuration {
+            message: format!(
+                "{FERRISKEY_API_RESOURCES_ENV} is not a resource requirement: {error}"
+            ),
+        })
+}
+
+fn give_api_resources(api: &mut Deployment, resources: &ResourceRequirements) {
+    let containers = api
+        .spec
+        .as_mut()
+        .and_then(|spec| spec.template.spec.as_mut())
+        .map(|pod| pod.containers.iter_mut());
+    for container in containers.into_iter().flatten() {
+        if container.name == "ferriskey-api" {
+            container.resources = Some(resources.clone());
+        }
+    }
+}
+
 fn cnpg_resources_json(
     resources: &autharie_crds::common::types::ResourceRequirements,
 ) -> Option<serde_json::Value> {
@@ -5241,6 +5292,38 @@ mod tests {
         .unwrap();
 
         assert_eq!(deployment.spec.unwrap().replicas, Some(0));
+    }
+
+    /// @spec-devoff-13
+    #[test]
+    fn the_api_resources_come_from_the_operator_environment() {
+        assert_eq!(parse_api_resources(None).unwrap(), None);
+        assert_eq!(parse_api_resources(Some("  ")).unwrap(), None);
+        assert!(matches!(
+            parse_api_resources(Some("{\"requests\": 12}")),
+            Err(OperatorError::Configuration { .. })
+        ));
+
+        let resources =
+            parse_api_resources(Some(r#"{"requests":{"cpu":"500m","memory":"128Mi"}}"#))
+                .unwrap()
+                .unwrap();
+        let mut runtime = build_ferriskey_runtime(
+            &stopped(IdentityProvider::Ferriskey),
+            "default",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let untouched = runtime.api.clone();
+        give_api_resources(&mut runtime.api, &resources);
+
+        let pod = |deployment: &Deployment| deployment.spec.clone().unwrap().template.spec.unwrap();
+        assert_eq!(pod(&runtime.api).containers[0].resources, Some(resources));
+        assert_eq!(pod(&untouched).containers[0].resources, None);
+        assert_eq!(pod(&runtime.webapp).containers[0].resources, None);
     }
 
     #[test]

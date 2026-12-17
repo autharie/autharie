@@ -208,6 +208,9 @@ pub(crate) fn values(
             values["herald"] = json!({ "reportGatewayAddress": false });
             values["sharedDatabase"] = json!({ "enabled": false });
             values["agents"] = json!({ "enabled": true });
+            values["operator"] = json!({
+                "ferriskeyApiResources": { "requests": { "cpu": "500m", "memory": "128Mi" } },
+            });
         }
     }
 
