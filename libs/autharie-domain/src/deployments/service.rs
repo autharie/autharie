@@ -2,7 +2,6 @@ use crate::{
     CoreError,
     backups::ArchivePrefix,
     dataplane::{
-        blueprint::ClusterBlueprint,
         cloud_provider::Provider,
         credential::CloudCredentialId,
         entities::DataPlane,
@@ -407,10 +406,14 @@ where
         deployment_id: DeploymentId,
         region: &Region,
         resources: DeploymentResources,
-        blueprint: ClusterBlueprint,
         offer: Offer,
         chosen: Option<Provider>,
     ) -> Result<DataPlane, CoreError> {
+        let Some(blueprint) = offer.blueprint() else {
+            return Err(CoreError::InternalError(format!(
+                "the {offer} offer has no cluster to build"
+            )));
+        };
         let PlatformBuilds::Available(shapes) = &self.platform_builds else {
             return Err(CoreError::ProvisioningUnavailable {
                 reason: "platform clusters are not configured on this installation".to_string(),
@@ -555,13 +558,12 @@ where
                 )
                 .await?
             }
-            (Distribution::Shared, _, Some(blueprint)) => {
+            (Distribution::Shared, _, Some(_)) => {
                 self.place_on_exclusive(
                     command.organisation_id,
                     id,
                     &command.region,
                     resources,
-                    blueprint,
                     command.offer,
                     command
                         .pinned_region()
