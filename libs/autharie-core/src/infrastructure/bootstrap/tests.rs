@@ -624,6 +624,14 @@ async fn a_dev_build_runs_the_mcp_gateway() {
     assert_eq!(values["agents"]["enabled"], true);
 }
 
+/// @spec-devoff-14
+#[tokio::test]
+async fn a_dev_build_rate_limits_the_token_endpoint() {
+    let values = chart_values(config(), BootstrapTarget::Platform(ClusterBlueprint::Dev)).await;
+
+    assert_eq!(values["gateway"]["tokenRateLimit"]["requestsPerSecond"], 5);
+}
+
 /// @spec-devoff-13
 #[tokio::test]
 async fn a_dev_build_gives_the_ferriskey_api_requests() {
@@ -647,6 +655,10 @@ async fn no_other_build_gets_the_dev_gateway_values() {
 
         assert!(values["gateway"].get("service").is_none(), "{values}");
         assert!(values["gateway"].get("hostPorts").is_none(), "{values}");
+        assert!(
+            values["gateway"].get("tokenRateLimit").is_none(),
+            "{values}"
+        );
         assert!(values.get("herald").is_none(), "{values}");
         assert!(values.get("sharedDatabase").is_none(), "{values}");
         assert!(values.get("agents").is_none(), "{values}");
@@ -851,4 +863,10 @@ fn the_dev_values_render_host_ports_and_a_herald_without_gateway_variables() {
         !starter.contains("AUTHARIE_FERRISKEY_API_RESOURCES"),
         "{starter}"
     );
+
+    // @spec-devoff-14
+    assert!(dev.contains("kind: BackendTrafficPolicy"), "{dev}");
+    assert!(dev.contains("/protocol/openid-connect/token\""), "{dev}");
+    assert_eq!(dev.matches("requests: 5\n").count(), 2, "{dev}");
+    assert!(!starter.contains("BackendTrafficPolicy"), "{starter}");
 }

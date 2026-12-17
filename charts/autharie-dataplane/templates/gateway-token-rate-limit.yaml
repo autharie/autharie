@@ -1,0 +1,35 @@
+{{- $gateway := .Values.gateway | default dict }}
+{{- $limit := $gateway.tokenRateLimit | default dict }}
+{{- if and $gateway.enabled $limit.requestsPerSecond }}
+# Caps password and token requests per client address on every route of this
+# Gateway. A login costs about 100 ms of CPU, so one script guessing passwords
+# could otherwise take a small node down for every tenant on it. Local to the
+# Envoy pod: one bucket per client address and per Envoy replica.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ include "autharie-dataplane.fullname" . }}-token-rate-limit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "autharie-dataplane.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ include "autharie-dataplane.fullname" . }}
+  rateLimit:
+    local:
+      rules:
+        {{- range list "0.0.0.0/0" "::/0" }}
+        - clientSelectors:
+            - path:
+                type: RegularExpression
+                value: "/api/realms/[^/]+/protocol/openid-connect/token"
+              sourceCIDR:
+                type: Distinct
+                value: {{ . }}
+          limit:
+            requests: {{ $limit.requestsPerSecond }}
+            unit: Second
+        {{- end }}
+{{- end }}

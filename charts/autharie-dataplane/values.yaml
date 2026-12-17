@@ -321,6 +321,13 @@ gateway:
   # URLs default to a bare hostname, exactly the same as a production
   # domain would. Set only for local development.
   publicHttpsPort: ""
+  # Requests per second each client address may send to a FerrisKey token
+  # endpoint (`/api/realms/<realm>/protocol/openid-connect/token`): password
+  # logins and refreshes. Empty sets no limit. Only meaningful when Envoy sees
+  # the client's own address, as with `hostPorts`; behind a load balancer that
+  # does not pass it on, every client shares one bucket.
+  tokenRateLimit:
+    requestsPerSecond: ""
   resources:
     requests:
       cpu: 100m

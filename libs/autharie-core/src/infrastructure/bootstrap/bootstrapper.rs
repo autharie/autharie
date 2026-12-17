@@ -205,6 +205,7 @@ pub(crate) fn values(
         if blueprint == ClusterBlueprint::Dev {
             values["gateway"]["service"] = json!({ "type": "ClusterIP" });
             values["gateway"]["hostPorts"] = json!(true);
+            values["gateway"]["tokenRateLimit"] = json!({ "requestsPerSecond": 5 });
             values["herald"] = json!({ "reportGatewayAddress": false });
             values["sharedDatabase"] = json!({ "enabled": false });
             values["agents"] = json!({ "enabled": true });
