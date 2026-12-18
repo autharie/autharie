@@ -132,6 +132,7 @@ pub mod registry {
         pub struct Backup;
         pub struct BackupSchedule;
         pub struct BillingAccount;
+        pub struct BillingCadence;
         pub struct BillingSuspension;
         pub struct CloudCredential;
         pub struct ClusterClaims;
@@ -247,6 +248,7 @@ mod registry_completeness {
         assert_registered::<domain::Tier>();
         assert_registered::<domain::Subscription>();
         assert_registered::<domain::BillingAccount>();
+        assert_registered::<domain::BillingCadence>();
         assert_registered::<domain::Statement>();
         assert_registered::<domain::ProviderEvent>();
         assert_registered::<domain::BillingSuspension>();
