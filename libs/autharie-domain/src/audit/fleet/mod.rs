@@ -60,8 +60,12 @@ pub struct FleetAuditEntryId(pub Uuid);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum FleetActor {
+    /// `agent` is the client id of the AI agent that made the call with a
+    /// token exchanged from this operator's, when one did.
     Operator {
         subject: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     Api {
         client_id: String,

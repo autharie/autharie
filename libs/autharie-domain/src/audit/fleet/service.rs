@@ -27,8 +27,13 @@ pub fn fleet_actor(identity: &Identity) -> FleetActor {
         },
         Identity::User(_) => FleetActor::Operator {
             subject: identity.id().to_string(),
+            agent: delegated_agent(identity),
         },
     }
+}
+
+fn delegated_agent(identity: &Identity) -> Option<String> {
+    identity.actor()?.client_id.clone()
 }
 
 pub struct FleetAuditServiceImpl<R, P>
@@ -106,6 +111,69 @@ mod tests {
             entries: vec![],
             next_cursor: None,
         }
+    }
+
+    fn delegated(client_id: Option<&str>) -> Identity {
+        Identity::User(User {
+            scopes: Vec::new(),
+            act: Some(autharie_auth::Actor {
+                sub: None,
+                client_id: client_id.map(str::to_string),
+            }),
+            id: "operator-1".to_string(),
+            username: "operator".to_string(),
+            email: None,
+            name: None,
+            roles: vec![],
+        })
+    }
+
+    #[test]
+    fn an_operator_acting_through_an_agent_is_recorded_with_the_agents_client_id() {
+        assert_eq!(
+            fleet_actor(&delegated(Some("agent-1"))),
+            FleetActor::Operator {
+                subject: "operator-1".to_string(),
+                agent: Some("agent-1".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn an_operator_acting_alone_is_recorded_without_an_agent() {
+        assert_eq!(
+            fleet_actor(&identity()),
+            FleetActor::Operator {
+                subject: "operator-1".to_string(),
+                agent: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_delegation_that_names_no_client_leaves_the_agent_out() {
+        assert_eq!(
+            fleet_actor(&delegated(None)),
+            FleetActor::Operator {
+                subject: "operator-1".to_string(),
+                agent: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_agent_is_left_out_of_the_wire_form_when_there_is_none() {
+        let alone = serde_json::to_value(fleet_actor(&identity())).unwrap();
+        let through_agent = serde_json::to_value(fleet_actor(&delegated(Some("agent-1")))).unwrap();
+
+        assert_eq!(
+            alone,
+            serde_json::json!({"kind": "operator", "subject": "operator-1"})
+        );
+        assert_eq!(
+            through_agent,
+            serde_json::json!({"kind": "operator", "subject": "operator-1", "agent": "agent-1"})
+        );
     }
 
     #[tokio::test]

@@ -706,7 +706,8 @@ async fn spec_iam_8_the_audit_entry_names_who_what_and_where_but_never_the_searc
     assert_eq!(
         entry.actor,
         crate::audit::AuditActor::User {
-            user_id: Uuid::from_u128(4)
+            user_id: Uuid::from_u128(4),
+            agent: None,
         }
     );
     assert_eq!(entry.target.id, DEPLOYMENT);

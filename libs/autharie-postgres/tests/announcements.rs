@@ -1037,6 +1037,7 @@ async fn an_announcement_entry_round_trips_in_the_fleet_trail() {
         FleetAuditEntryId(Uuid::new_v4()),
         FleetActor::Operator {
             subject: format!("operator-{}", Uuid::new_v4()),
+            agent: None,
         },
         FleetAuditAction::AnnouncementScheduled,
         target.clone(),

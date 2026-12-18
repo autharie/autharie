@@ -419,7 +419,7 @@ mod tests {
         let written = audit.0.lock().expect("not poisoned");
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].action.0, "organisation.traces.searched");
-        assert!(matches!(written[0].actor, AuditActor::User { user_id } if user_id == USER));
+        assert!(matches!(written[0].actor, AuditActor::User { user_id, .. } if user_id == USER));
     }
 
     #[tokio::test]

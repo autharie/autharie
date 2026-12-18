@@ -44,7 +44,10 @@ pub async fn audit_actor(
         Identity::User(_) => users
             .find_by_sub(identity.id())
             .await?
-            .map(|user| AuditActor::User { user_id: user.id.0 })
+            .map(|user| AuditActor::User {
+                user_id: user.id.0,
+                agent: identity.actor().and_then(|actor| actor.client_id.clone()),
+            })
             .ok_or(CoreError::InvalidIdentity),
     }
 }
@@ -111,7 +114,9 @@ mod tests {
     use crate::audit::{AuditAction, AuditActor, AuditCursor, AuditTarget, AuditTargetKind};
     use crate::organisation::OrganisationId;
     use crate::role::ports::MockPermissionProvider;
-    use autharie_auth::User;
+    use crate::user::{User as Member, UserId, ports::UserRepository};
+    use autharie_auth::{Actor, User};
+    use chrono::Utc;
 
     fn identity() -> Identity {
         Identity::User(User {
@@ -123,6 +128,102 @@ mod tests {
             name: None,
             roles: vec![],
         })
+    }
+
+    const MEMBER: Uuid = Uuid::from_u128(7);
+
+    struct Members;
+
+    impl UserRepository for Members {
+        async fn upsert_by_email(&self, _user: &Member) -> Result<Member, CoreError> {
+            unreachable!("naming an actor never writes a user")
+        }
+
+        async fn find_by_sub(&self, _sub: &str) -> Result<Option<Member>, CoreError> {
+            Ok(Some(Member {
+                id: UserId(MEMBER),
+                email: "member@example.test".to_string(),
+                name: "Member".to_string(),
+                sub: "user-1".to_string(),
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            }))
+        }
+
+        async fn find_by_email(&self, _email: &str) -> Result<Option<Member>, CoreError> {
+            unreachable!("naming an actor never looks anybody up by address")
+        }
+    }
+
+    fn delegated(client_id: Option<&str>) -> Identity {
+        Identity::User(User {
+            scopes: Vec::new(),
+            act: Some(Actor {
+                sub: None,
+                client_id: client_id.map(str::to_string),
+            }),
+            id: "user-1".to_string(),
+            username: "user".to_string(),
+            email: None,
+            name: None,
+            roles: vec![],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_user_acting_through_an_agent_is_recorded_with_the_agents_client_id() {
+        assert_eq!(
+            audit_actor(&delegated(Some("agent-1")), &Members)
+                .await
+                .unwrap(),
+            AuditActor::User {
+                user_id: MEMBER,
+                agent: Some("agent-1".to_string()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_user_acting_alone_is_recorded_without_an_agent() {
+        assert_eq!(
+            audit_actor(&identity(), &Members).await.unwrap(),
+            AuditActor::User {
+                user_id: MEMBER,
+                agent: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delegation_that_names_no_client_leaves_the_agent_out() {
+        assert_eq!(
+            audit_actor(&delegated(None), &Members).await.unwrap(),
+            AuditActor::User {
+                user_id: MEMBER,
+                agent: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_agent_is_left_out_of_the_wire_form_when_there_is_none() {
+        let alone = AuditActor::User {
+            user_id: MEMBER,
+            agent: None,
+        };
+        let through_agent = AuditActor::User {
+            user_id: MEMBER,
+            agent: Some("agent-1".to_string()),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&alone).unwrap(),
+            serde_json::json!({"User": {"user_id": MEMBER}})
+        );
+        assert_eq!(
+            serde_json::to_value(&through_agent).unwrap(),
+            serde_json::json!({"User": {"user_id": MEMBER, "agent": "agent-1"}})
+        );
     }
 
     fn allow(permissions: Permissions) -> MockPermissionProvider {

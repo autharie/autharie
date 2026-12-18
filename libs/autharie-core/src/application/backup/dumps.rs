@@ -278,7 +278,10 @@ impl AutharieService {
         audit_repository
             .append(audit_entry(
                 &deployment,
-                AuditActor::User { user_id: asker.0 },
+                AuditActor::User {
+                    user_id: asker.0,
+                    agent: None,
+                },
                 RESTORE_REQUESTED,
                 requested_at,
             ))
