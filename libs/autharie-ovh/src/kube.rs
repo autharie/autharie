@@ -18,11 +18,14 @@ use autharie_domain::{
     },
     organisation::OrganisationId,
 };
+use network::Attachment;
 use serde::Deserialize;
 use serde_json::json;
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 use tokio::time::sleep;
 use tracing::{info, warn};
+
+mod network;
 
 #[cfg(test)]
 mod fakes;
@@ -35,7 +38,7 @@ const STATUS_OUT_OF_STOCK: &str = "FLAVOR_OUT_OF_STOCK_ERROR";
 const FLAVOR_AVAILABLE: &str = "available";
 const POOL_NAME: &str = "default";
 const UPDATE_POLICY: &str = "MINIMAL_DOWNTIME";
-const NODES: u32 = 1;
+const DEV_NODES: u32 = 1;
 const MILLIS_PER_VCPU: u32 = 1000;
 const MIB_PER_GB: u32 = 1024;
 /// OVH answers a cluster creation only once it has reserved it, which took
@@ -52,7 +55,10 @@ pub struct OvhKubeConfig {
     pub application_secret: SecretString,
     pub consumer_key: SecretString,
     pub project_id: String,
-    pub flavor: String,
+    pub dev_flavor: String,
+    pub starter_flavor: String,
+    pub starter_nodes: u32,
+    pub gateway_model: String,
     pub kube_version: String,
     pub plan: String,
     pub poll_interval: Duration,
@@ -83,6 +89,8 @@ struct Cluster {
     status: String,
     #[serde(rename = "nodesUrl", default)]
     nodes_url: Option<String>,
+    #[serde(default)]
+    region: String,
 }
 
 #[derive(Deserialize)]
@@ -106,11 +114,19 @@ struct Build<'a> {
     id: &'a DataPlaneId,
     owner: Option<OrganisationId>,
     region: &'a Region,
+    blueprint: ClusterBlueprint,
+}
+
+impl Build<'_> {
+    fn is_starter(&self) -> bool {
+        self.blueprint == ClusterBlueprint::Starter
+    }
 }
 
 struct Built {
     herald: HeraldBinding,
     gateway_address: Option<String>,
+    egress_address: Option<IpAddr>,
 }
 
 enum PollError {
@@ -149,12 +165,29 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
         format!("cloud/project/{}/kube{tail}", self.config.project_id)
     }
 
+    fn flavor(&self, blueprint: ClusterBlueprint) -> &str {
+        match blueprint {
+            ClusterBlueprint::Starter => &self.config.starter_flavor,
+            _ => &self.config.dev_flavor,
+        }
+    }
+
+    fn nodes(&self, blueprint: ClusterBlueprint) -> u32 {
+        match blueprint {
+            ClusterBlueprint::Starter => self.config.starter_nodes,
+            _ => DEV_NODES,
+        }
+    }
+
     async fn capacity(
         &self,
-        region: &Region,
+        build: &Build<'_>,
         shape: &ClusterShape,
         minimum: &DeploymentResources,
     ) -> Result<Capacity, CoreError> {
+        let region = build.region;
+        let wanted = self.flavor(build.blueprint);
+        let nodes = self.nodes(build.blueprint);
         let path = format!(
             "cloud/project/{}/capabilities/kube/flavors?region={}",
             self.config.project_id,
@@ -167,12 +200,15 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
             .map_err(|error| failure("list the flavors", error))?;
         let flavor = flavors
             .iter()
-            .find(|flavor| flavor.name == self.config.flavor && flavor.state == FLAVOR_AVAILABLE)
+            .find(|flavor| flavor.name == wanted && flavor.state == FLAVOR_AVAILABLE)
             .ok_or(ProvisionError::RegionUnavailable)?;
 
         Capacity::new(
-            flavor.vcpus.saturating_mul(MILLIS_PER_VCPU),
-            flavor.ram.saturating_mul(MIB_PER_GB),
+            flavor
+                .vcpus
+                .saturating_mul(MILLIS_PER_VCPU)
+                .saturating_mul(nodes),
+            flavor.ram.saturating_mul(MIB_PER_GB).saturating_mul(nodes),
             shape.volume_gib.max(minimum.storage_gib).max(1),
         )
     }
@@ -181,7 +217,11 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
     /// the name is the data plane's, so a cluster found under it is ours. A
     /// creation that failed without an answer from OVH may still have gone
     /// through, so it is looked for before the failure is believed.
-    async fn create(&self, build: &Build<'_>) -> Result<Cluster, CoreError> {
+    async fn create(
+        &self,
+        build: &Build<'_>,
+        attachment: Option<&Attachment>,
+    ) -> Result<Cluster, CoreError> {
         let name = format!("autharie-{}", build.id);
         if let Some(cluster) = self
             .find_named(&name)
@@ -193,7 +233,8 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
             return Ok(cluster);
         }
 
-        let body = json!({
+        let nodes = self.nodes(build.blueprint);
+        let mut body = json!({
             "name": name,
             "region": build.region.as_str(),
             "version": self.config.kube_version,
@@ -201,15 +242,24 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
             "updatePolicy": UPDATE_POLICY,
             "nodepool": {
                 "name": POOL_NAME,
-                "flavorName": self.config.flavor,
-                "desiredNodes": NODES,
-                "minNodes": NODES,
-                "maxNodes": NODES,
+                "flavorName": self.flavor(build.blueprint),
+                "desiredNodes": nodes,
+                "minNodes": nodes,
+                "maxNodes": nodes,
                 "autoscale": false,
                 "monthlyBilled": false,
                 "antiAffinity": false,
             },
         });
+        if let Some(attachment) = attachment {
+            body["privateNetworkId"] = json!(attachment.network_id);
+            body["nodesSubnetId"] = json!(attachment.subnet_id);
+            body["loadBalancersSubnetId"] = json!(attachment.subnet_id);
+            body["privateNetworkConfiguration"] = json!({
+                "privateNetworkRoutingAsDefault": true,
+                "defaultVrackGateway": attachment.gateway_ip,
+            });
+        }
         let cluster = match self
             .client
             .post_within::<Cluster>(&self.kube_path(""), Some(&body), CREATE_TIMEOUT)
@@ -284,7 +334,7 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
         Err(error)
     }
 
-    async fn observe(&self, cluster_id: &str) -> Result<Option<Cluster>, PollError> {
+    async fn observe(&self, cluster_id: &str, nodes: u32) -> Result<Option<Cluster>, PollError> {
         let cluster_path = self.kube_path(&format!("/{cluster_id}"));
         let cluster: Cluster = self
             .client
@@ -302,7 +352,7 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
             check_status(&pool.status, "node pool")?;
         }
 
-        let pool_ready = pools.iter().any(|pool| pool.available_nodes >= NODES);
+        let pool_ready = pools.iter().any(|pool| pool.available_nodes >= nodes);
         if cluster.status == STATUS_READY && pool_ready {
             return Ok(Some(cluster));
         }
@@ -318,12 +368,12 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
         Ok(None)
     }
 
-    async fn wait_ready(&self, cluster_id: &str) -> Result<Cluster, CoreError> {
+    async fn wait_ready(&self, cluster_id: &str, nodes: u32) -> Result<Cluster, CoreError> {
         for attempt in 0..self.config.poll_attempts {
             if attempt > 0 {
                 sleep(self.config.poll_interval).await;
             }
-            match self.observe(cluster_id).await {
+            match self.observe(cluster_id, nodes).await {
                 Ok(Some(cluster)) => return Ok(cluster),
                 Ok(None) | Err(PollError::Transient) => {}
                 Err(PollError::Fatal(error)) => return Err(error),
@@ -332,8 +382,17 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
         Err(ProvisionError::NodePoolNeverConverged.into())
     }
 
-    async fn build(&self, build: &Build<'_>, cluster_id: &str) -> Result<Built, CoreError> {
-        let ready = self.wait_ready(cluster_id).await?;
+    async fn build(&self, build: &Build<'_>) -> Result<Built, CoreError> {
+        let attachment = if build.is_starter() {
+            Some(self.attach(build).await?)
+        } else {
+            None
+        };
+        let cluster = self.create(build, attachment.as_ref()).await?;
+        let cluster_id = cluster.id.as_str();
+        let ready = self
+            .wait_ready(cluster_id, self.nodes(build.blueprint))
+            .await?;
         let kubeconfig: Kubeconfig = self
             .client
             .post(&self.kube_path(&format!("/{cluster_id}/kubeconfig")), None)
@@ -348,14 +407,19 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
                 kubeconfig: SecretString::new(kubeconfig.content),
                 target: BootstrapTarget::Platform {
                     provider: Provider::Ovh,
-                    blueprint: ClusterBlueprint::Dev,
+                    blueprint: build.blueprint,
                 },
             })
             .await?;
 
         Ok(Built {
             herald,
-            gateway_address: ready.nodes_url,
+            gateway_address: if build.is_starter() {
+                None
+            } else {
+                ready.nodes_url
+            },
+            egress_address: attachment.map(|attachment| attachment.egress),
         })
     }
 
@@ -369,7 +433,7 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
             Ok(built) => Ok(ProvisionedCluster {
                 herald: built.herald,
                 capacity,
-                egress_address: None,
+                egress_address: built.egress_address,
                 gateway_address: built.gateway_address,
             }),
             Err(error) => {
@@ -390,22 +454,35 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
         }
     }
 
+    /// Deletes in the reverse order of the build: the cluster (after the load
+    /// balancers its Services made, when it sits on a network of its own),
+    /// then the gateway, the subnet and the network.
     async fn teardown(
         &self,
         id: &DataPlaneId,
-        resources: Vec<ProvisionedResource>,
+        mut resources: Vec<ProvisionedResource>,
     ) -> Result<(), CoreError> {
-        for resource in resources
+        resources.retain(|resource| teardown_rank(resource.kind).is_some());
+        resources.sort_by_key(|resource| teardown_rank(resource.kind));
+        let attached = resources
             .iter()
-            .filter(|resource| resource.kind == ResourceKind::Cluster)
-        {
-            let path = self.kube_path(&format!("/{}", resource.provider_id));
-            match self.client.delete(&path).await {
-                Ok(()) => {}
-                Err(error) if error.is_not_found() => {}
-                Err(error) => return Err(failure("delete the cluster", error)),
+            .any(|resource| resource.kind == ResourceKind::PrivateNetwork);
+
+        for resource in &resources {
+            if resource.kind == ResourceKind::Cluster {
+                if attached {
+                    self.sweep_load_balancers(&resource.provider_id).await?;
+                }
+                let path = self.kube_path(&format!("/{}", resource.provider_id));
+                match self.client.delete(&path).await {
+                    Ok(()) => {}
+                    Err(error) if error.is_not_found() => {}
+                    Err(error) => return Err(failure("delete the cluster", error)),
+                }
+                self.wait_gone(&path).await?;
+            } else {
+                self.delete_network_resource(resource).await?;
             }
-            self.wait_gone(&path).await?;
             self.inventory.mark_released(id, resource).await?;
             info!(data_plane_id = %id, kind = resource.kind.as_str(), "resource released");
         }
@@ -430,15 +507,30 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
     }
 }
 
-fn dev_shape(target: &ProvisionTarget) -> Result<&ClusterShape, CoreError> {
+fn teardown_rank(kind: ResourceKind) -> Option<u8> {
+    match kind {
+        ResourceKind::Cluster => Some(0),
+        ResourceKind::PublicGateway => Some(1),
+        ResourceKind::Subnet => Some(2),
+        ResourceKind::PrivateNetwork => Some(3),
+        ResourceKind::NodePool
+        | ResourceKind::GatewayIp
+        | ResourceKind::GatewayNetwork
+        | ResourceKind::SecurityGroup => None,
+    }
+}
+
+fn platform_build(
+    target: &ProvisionTarget,
+) -> Result<(ClusterBlueprint, &ClusterShape), CoreError> {
     match target {
         ProvisionTarget::Platform {
             provider: Provider::Ovh,
-            blueprint: ClusterBlueprint::Dev,
+            blueprint: blueprint @ (ClusterBlueprint::Dev | ClusterBlueprint::Starter),
             shape,
-        } => Ok(shape),
+        } => Ok((*blueprint, shape)),
         _ => Err(unavailable(
-            "ovh builds only the Dev blueprint in the platform account",
+            "ovh builds only the Dev and Starter blueprints in the platform account",
         )),
     }
 }
@@ -480,17 +572,15 @@ fn failure(step: &str, error: OvhError) -> CoreError {
 
 impl<I: ClusterInventory, B: ClusterBootstrapper> ClusterProvisioner for OvhKubeProvisioner<I, B> {
     async fn provision(&self, request: ProvisionRequest) -> Result<ProvisionedCluster, CoreError> {
-        let shape = dev_shape(&request.target)?;
+        let (blueprint, shape) = platform_build(&request.target)?;
         let build = Build {
             id: &request.data_plane_id,
             owner: request.owner,
             region: &request.region,
+            blueprint,
         };
-        let capacity = self
-            .capacity(&request.region, shape, &request.minimum)
-            .await?;
-        let cluster = self.create(&build).await?;
-        let outcome = self.build(&build, &cluster.id).await;
+        let capacity = self.capacity(&build, shape, &request.minimum).await?;
+        let outcome = self.build(&build).await;
 
         self.finish(&request.data_plane_id, capacity, outcome).await
     }
@@ -502,7 +592,7 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> ClusterProvisioner for OvhKube
 
     async fn resize(&self, _id: &DataPlaneId, _profile: &ClusterProfile) -> Result<(), CoreError> {
         Err(unavailable(
-            "a Dev cluster on ovh is one fixed node and cannot be resized",
+            "a cluster on ovh has a fixed node pool and cannot be resized",
         ))
     }
 
@@ -512,7 +602,7 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> ClusterProvisioner for OvhKube
         _shape: &ClusterShape,
     ) -> Result<Capacity, CoreError> {
         Err(unavailable(
-            "a Dev cluster on ovh is one fixed node and cannot be reshaped",
+            "a cluster on ovh has a fixed node pool and cannot be reshaped",
         ))
     }
 }

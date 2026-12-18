@@ -2318,29 +2318,7 @@ mod tests {
         command
     }
 
-    /// @spec-ovhdev-2
-    #[tokio::test]
-    async fn a_starter_deployment_on_ovhcloud_is_refused_and_writes_nothing() {
-        let mut mock_repo = no_live_deployments();
-        mock_repo.expect_insert().never();
-        let mut planes = MockDataPlaneRepository::new();
-        with_location(&mut planes, true, None, 0);
-        planes.expect_save().never();
-
-        let refused = regional_starter_service(mock_repo, planes)
-            .create_deployment(caller(), on_ovh(Offer::Starter))
-            .await
-            .expect_err("OVHcloud builds no Starter cluster");
-
-        assert!(
-            matches!(refused, CoreError::RegionNotBuildable { ref region } if region == "GRA11"),
-            "{refused}"
-        );
-    }
-
-    /// @spec-ovhdev-2
-    #[tokio::test]
-    async fn a_dev_deployment_on_ovhcloud_is_placed_on_an_exclusive_ovh_plane() {
+    async fn placed_on_ovh(offer: Offer) -> crate::dataplane::entities::DataPlane {
         let mut mock_repo = no_live_deployments();
         mock_repo
             .expect_insert()
@@ -2356,7 +2334,7 @@ mod tests {
         });
 
         regional_starter_service(mock_repo, planes)
-            .create_deployment(caller(), on_ovh(Offer::Dev))
+            .create_deployment(caller(), on_ovh(offer))
             .await
             .expect("placed");
 
@@ -2364,11 +2342,36 @@ mod tests {
         let [plane] = saved.as_slice() else {
             panic!("one plane, got {}", saved.len());
         };
+        plane.clone()
+    }
+
+    /// @spec-ovhdev-2
+    #[tokio::test]
+    async fn a_dev_deployment_on_ovhcloud_is_placed_on_an_exclusive_ovh_plane() {
+        let plane = placed_on_ovh(Offer::Dev).await;
+
         assert_eq!(plane.provider, Provider::Ovh);
         assert_eq!(plane.region.as_str(), "GRA11");
         assert_eq!(
             plane.blueprint,
             Some(crate::dataplane::blueprint::ClusterBlueprint::Dev)
+        );
+        assert!(matches!(
+            plane.allocation,
+            DataPlaneAllocation::Exclusive { .. }
+        ));
+    }
+
+    /// @spec-ovhstarter-2
+    #[tokio::test]
+    async fn a_starter_deployment_on_ovhcloud_is_placed_on_an_exclusive_ovh_plane() {
+        let plane = placed_on_ovh(Offer::Starter).await;
+
+        assert_eq!(plane.provider, Provider::Ovh);
+        assert_eq!(plane.region.as_str(), "GRA11");
+        assert_eq!(
+            plane.blueprint,
+            Some(crate::dataplane::blueprint::ClusterBlueprint::Starter)
         );
         assert!(matches!(
             plane.allocation,

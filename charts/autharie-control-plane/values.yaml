@@ -265,10 +265,12 @@ platformClusters:
     minNodes: 1
     maxNodes: 1
     volumeGib: 20
-  # Dev clusters on OVHcloud Managed Kubernetes (free plan, one node). The
+  # Dev and Starter clusters on OVHcloud Managed Kubernetes (free plan). The
   # Secret holds `application-key`, `application-secret` and `consumer-key`
   # of an OVH application with GET, POST and DELETE on
-  # /cloud/project/<projectId>/kube*, kept apart from the DNS one.
+  # /cloud/project/<projectId>/kube*, and for Starter on
+  # /cloud/project/<projectId>/network/* and /region/* plus GET on /vrack,
+  # kept apart from the DNS one. Starter needs a vRack on the project.
   ovh:
     enabled: false
     endpoint: https://eu.api.ovh.com/1.0
@@ -278,6 +280,9 @@ platformClusters:
     existingSecretApplicationSecretKey: application-secret
     existingSecretConsumerKeyKey: consumer-key
     devFlavor: d2-4
+    starterFlavor: d2-4
+    starterNodes: 3
+    gatewayModel: s
     kubeVersion: "1.36"
     plan: free
 

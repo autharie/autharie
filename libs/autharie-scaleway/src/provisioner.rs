@@ -880,7 +880,8 @@ where
             ResourceKind::GatewayNetwork => 3,
             ResourceKind::PublicGateway => 4,
             ResourceKind::GatewayIp => 5,
-            ResourceKind::PrivateNetwork => 6,
+            ResourceKind::Subnet => 6,
+            ResourceKind::PrivateNetwork => 7,
         });
         for resource in &resources {
             self.delete_resource(session, layout, resource).await?;
@@ -911,6 +912,7 @@ where
             ResourceKind::GatewayIp => (layout.gateway_ip(id), &[]),
             ResourceKind::GatewayNetwork => (layout.gateway_network(id), &[]),
             ResourceKind::SecurityGroup => (layout.security_group(id), &[]),
+            ResourceKind::Subnet => return Ok(()),
         };
         match session.delete(&path, query).await {
             Ok(()) => {}
@@ -924,7 +926,8 @@ where
             | ResourceKind::GatewayNetwork => self.wait_gone(session, &path).await,
             ResourceKind::PrivateNetwork
             | ResourceKind::GatewayIp
-            | ResourceKind::SecurityGroup => Ok(()),
+            | ResourceKind::SecurityGroup
+            | ResourceKind::Subnet => Ok(()),
         }
     }
 

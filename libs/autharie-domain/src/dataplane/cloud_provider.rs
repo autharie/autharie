@@ -42,7 +42,7 @@ impl Provider {
     pub fn can_build(&self, blueprint: ClusterBlueprint) -> bool {
         match self {
             Self::Scaleway => true,
-            Self::Ovh => blueprint == ClusterBlueprint::Dev,
+            Self::Ovh => matches!(blueprint, ClusterBlueprint::Dev | ClusterBlueprint::Starter),
         }
     }
 }
@@ -57,13 +57,13 @@ impl fmt::Display for Provider {
 mod provider_tests {
     use super::*;
 
-    /// @spec-ovhdev-1
+    /// @spec-ovhdev-1 @spec-ovhstarter-1
     #[test]
-    fn ovh_is_a_provider_that_builds_only_dev() {
+    fn ovh_is_a_provider_that_builds_dev_and_starter() {
         assert_eq!(Provider::parse("ovh"), Some(Provider::Ovh));
         assert_eq!(Provider::Ovh.display_name(), "OVHcloud");
         assert!(Provider::Ovh.can_build(ClusterBlueprint::Dev));
-        assert!(!Provider::Ovh.can_build(ClusterBlueprint::Starter));
+        assert!(Provider::Ovh.can_build(ClusterBlueprint::Starter));
         assert!(!Provider::Ovh.can_build(ClusterBlueprint::Launch));
         assert!(Provider::Scaleway.can_build(ClusterBlueprint::Starter));
     }

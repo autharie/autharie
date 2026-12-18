@@ -119,8 +119,8 @@ impl Offer {
                 storage_gib: 5,
             },
             Self::Starter => DeploymentResources {
-                cpu_millis: 1000,
-                memory_mib: 2048,
+                cpu_millis: 500,
+                memory_mib: 512,
                 storage_gib: 10,
             },
             Self::Dev => DeploymentResources {
@@ -846,6 +846,7 @@ mod tests {
         assert_eq!(Offer::Starter.database(), DatabasePlacement::Managed);
     }
 
+    /// @spec-ovhstarter-11
     #[test]
     fn launch_and_starter_are_sized_as_the_spec_states() {
         assert_eq!(
@@ -859,8 +860,8 @@ mod tests {
         assert_eq!(
             Offer::Starter.resources(),
             DeploymentResources {
-                cpu_millis: 1000,
-                memory_mib: 2048,
+                cpu_millis: 500,
+                memory_mib: 512,
                 storage_gib: 10,
             }
         );

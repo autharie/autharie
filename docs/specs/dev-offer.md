@@ -94,11 +94,11 @@ Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBluep
 - `@spec-devoff-6` Scenario: a reshape of a Dev cluster. Then the new pool has the security group and public IPs.
 - `@spec-devoff-7` Scenario: bootstrap values of a Dev build. Then `gateway.service.type` is `ClusterIP`, `gateway.hostPorts` is true, `herald.reportGatewayAddress` is false; a Starter build has none of these.
 - `@spec-devoff-8` Scenario: `helm template` with `gateway.hostPorts=true`. Then the `EnvoyProxy` carries the host port patch; with `herald.reportGatewayAddress=false`, Herald has no `AUTHARIE_GATEWAY_NAME`.
-- `@spec-devoff-9` Scenario: bootstrap values of a Dev build. Then `sharedDatabase.enabled` is false; a Starter build does not set it.
+- `@spec-devoff-9` Scenario: bootstrap values of a Dev build. Then `sharedDatabase.enabled` is false; a Launch build does not set it (Starter sets it since `ovh-starter-offer.md`).
 - `@spec-devoff-10` Scenario: bootstrap values of a Starter, Launch or Dev build. Then `gateway.tls.secretName` is `autharie-wildcard-tls` and `gateway.tls.managed` is true; a customer cloud build has no `gateway` values.
 - `@spec-devoff-11` Scenario: chart render of a Dev build. Then Herald has `GATEWAY_TLS_SECRET_NAME` and `AUTHARIE_GATEWAY_NAMESPACE` but no `AUTHARIE_GATEWAY_NAME`: it writes the managed certificate and reports no address.
-- `@spec-devoff-12` Scenario: bootstrap values of a Dev build. Then `agents.enabled` is true; a Starter, Launch or customer cloud build does not set `agents`.
-- `@spec-devoff-13` Scenario: a Dev build. Then the bootstrap values set `operator.ferriskeyApiResources` to requests of 500m and 128 MiB, the chart passes them to the operator as `AUTHARIE_FERRISKEY_API_RESOURCES`, and the operator puts them on the FerrisKey API container only; a Starter build sets none and its API containers stay BestEffort. A value that does not parse stops the operator.
+- `@spec-devoff-12` Scenario: bootstrap values of a Dev build. Then `agents.enabled` is true; a Launch or customer cloud build does not set `agents` (Starter sets it since `ovh-starter-offer.md`).
+- `@spec-devoff-13` Scenario: a Dev build. Then the bootstrap values set `operator.ferriskeyApiResources` to requests of 500m and 128 MiB, the chart passes them to the operator as `AUTHARIE_FERRISKEY_API_RESOURCES`, and the operator puts them on the FerrisKey API container only; a Launch build sets none and its API containers stay BestEffort (Starter sets its own since `ovh-starter-offer.md`). A value that does not parse stops the operator.
 - `@spec-devoff-14` Scenario: a Dev build. Then the bootstrap values set `gateway.tokenRateLimit.requestsPerSecond` to 5 and the chart renders a `BackendTrafficPolicy` on the Gateway limiting the token endpoint per client address; a Starter build renders none.
 
 ## Risks
@@ -122,3 +122,5 @@ make openapi
 helm lint charts/autharie-dataplane charts/autharie-control-plane
 helm template charts/autharie-dataplane --set gateway.hostPorts=true --set herald.reportGatewayAddress=false (plus required values)
 ```
+
+Amended: 2026-12-18 acceptance 9, 12 and 13 name Launch instead of Starter: Starter builds now set agents, the shared database and API requests (`ovh-starter-offer.md`).

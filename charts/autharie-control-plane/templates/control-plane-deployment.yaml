@@ -225,6 +225,12 @@ spec:
                   key: {{ .existingSecretConsumerKeyKey }}
             - name: AUTHARIE_PLATFORM_OVH_DEV_FLAVOR
               value: {{ .devFlavor | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_STARTER_FLAVOR
+              value: {{ .starterFlavor | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_STARTER_NODES
+              value: {{ .starterNodes | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_GATEWAY_MODEL
+              value: {{ .gatewayModel | quote }}
             - name: AUTHARIE_PLATFORM_OVH_KUBE_VERSION
               value: {{ .kubeVersion | quote }}
             - name: AUTHARIE_PLATFORM_OVH_PLAN

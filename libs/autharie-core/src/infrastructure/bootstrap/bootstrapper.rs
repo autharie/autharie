@@ -33,6 +33,9 @@ const PASSWORD_PART: usize = 32;
 const PLATFORM_TLS_SECRET: &str = "autharie-wildcard-tls";
 const DEV_API_CPU: &str = "500m";
 const LEAN_API_CPU: &str = "200m";
+const DEV_API_MEMORY: &str = "128Mi";
+const STARTER_API_CPU: &str = "500m";
+const STARTER_API_MEMORY: &str = "512Mi";
 const KEDA_RELEASE: &str = "keda";
 /// Each KEDA pod with its memory request on a lean build, about 1.2 times what
 /// it used on the first OVH Dev cluster (2026-12-17).
@@ -184,7 +187,7 @@ fn lean(target: BootstrapTarget) -> bool {
         target,
         BootstrapTarget::Platform {
             provider: Provider::Ovh,
-            blueprint: ClusterBlueprint::Dev,
+            ..
         }
     )
 }
@@ -254,25 +257,28 @@ pub(crate) fn values(
             "managed": true,
         });
 
+        let api_requests = match blueprint {
+            ClusterBlueprint::Launch => None,
+            ClusterBlueprint::Dev if lean(target) => Some((LEAN_API_CPU, DEV_API_MEMORY)),
+            ClusterBlueprint::Dev => Some((DEV_API_CPU, DEV_API_MEMORY)),
+            ClusterBlueprint::Starter => Some((STARTER_API_CPU, STARTER_API_MEMORY)),
+        };
+        if let Some((cpu, memory)) = api_requests {
+            values["sharedDatabase"] = json!({ "enabled": false });
+            values["agents"] = json!({ "enabled": true });
+            values["operator"] = json!({
+                "ferriskeyApiResources": { "requests": { "cpu": cpu, "memory": memory } },
+            });
+        }
         if blueprint == ClusterBlueprint::Dev {
-            let api_cpu = if lean(target) {
-                LEAN_API_CPU
-            } else {
-                DEV_API_CPU
-            };
             values["gateway"]["service"] = json!({ "type": "ClusterIP" });
             values["gateway"]["hostPorts"] = json!(true);
             values["gateway"]["tokenRateLimit"] = json!({ "requestsPerSecond": 5 });
             values["herald"] = json!({ "reportGatewayAddress": false });
-            values["sharedDatabase"] = json!({ "enabled": false });
-            values["agents"] = json!({ "enabled": true });
-            values["operator"] = json!({
-                "ferriskeyApiResources": { "requests": { "cpu": api_cpu, "memory": "128Mi" } },
-            });
-            if lean(target) {
-                values["operator"]["resources"]["requests"]["memory"] = json!(LEAN_OPERATOR_MEMORY);
-                values["gateway"]["resources"]["requests"]["memory"] = json!(LEAN_ENVOY_MEMORY);
-            }
+        }
+        if lean(target) {
+            values["operator"]["resources"]["requests"]["memory"] = json!(LEAN_OPERATOR_MEMORY);
+            values["gateway"]["resources"]["requests"]["memory"] = json!(LEAN_ENVOY_MEMORY);
         }
     }
 
