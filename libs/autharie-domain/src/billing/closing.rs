@@ -4,29 +4,35 @@ use crate::{
     CoreError,
     billing::{
         BillingPeriod, Statement, StatementLine, estimate,
-        ports::{BillingAccountRepository, StatementRepository, SubscriptionRepository},
+        ports::{
+            BillingAccountRepository, BillingCadenceRepository, StatementRepository,
+            SubscriptionRepository,
+        },
         rate,
     },
     organisation::OrganisationId,
 };
 
-pub struct PeriodClose<S, A, ST> {
+pub struct PeriodClose<S, A, ST, C> {
     subscriptions: S,
     accounts: A,
     statements: ST,
+    cadences: C,
 }
 
-impl<S, A, ST> PeriodClose<S, A, ST>
+impl<S, A, ST, C> PeriodClose<S, A, ST, C>
 where
     S: SubscriptionRepository,
     A: BillingAccountRepository,
     ST: StatementRepository,
+    C: BillingCadenceRepository,
 {
-    pub fn new(subscriptions: S, accounts: A, statements: ST) -> Self {
+    pub fn new(subscriptions: S, accounts: A, statements: ST, cadences: C) -> Self {
         Self {
             subscriptions,
             accounts,
             statements,
+            cadences,
         }
     }
 
@@ -54,7 +60,8 @@ where
             .subscriptions
             .list_in_period(&organisation_id, period)
             .await?;
-        let lines = rate(period, first_period, &subscriptions);
+        let cadence = self.cadences.in_force(&organisation_id, period).await?;
+        let lines = rate(period, first_period, cadence, &subscriptions);
         let account = self.accounts.find(&organisation_id).await?;
         let Some(statement) =
             Statement::compose(organisation_id, period, lines, account.as_ref(), now)
@@ -81,7 +88,9 @@ where
             .list_in_period(&organisation_id, period)
             .await?;
 
-        Ok(estimate(period, first_period, &subscriptions, now))
+        let cadence = self.cadences.in_force(&organisation_id, period).await?;
+
+        Ok(estimate(period, first_period, cadence, &subscriptions, now))
     }
 }
 
@@ -99,11 +108,13 @@ mod tests {
     use super::*;
     use crate::{
         billing::{
-            BillingAccount, BillingAddress, BillingAddressInput, BillingDetails, BillingEmail,
-            BillingName, Money, PaymentMethodStatus, ProviderCustomerId, StatementStatus,
-            Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms, TierCode,
+            BillingAccount, BillingAddress, BillingAddressInput, BillingCadence, BillingDetails,
+            BillingEmail, BillingName, EndReason, Money, PaymentMethodStatus, ProviderCustomerId,
+            StatementStatus, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
+            TierCode,
             ports::{
-                MockBillingAccountRepository, MockStatementRepository, MockSubscriptionRepository,
+                MockBillingAccountRepository, MockBillingCadenceRepository,
+                MockStatementRepository, MockSubscriptionRepository,
             },
         },
         deployments::DeploymentId,
@@ -137,6 +148,7 @@ mod tests {
         MockSubscriptionRepository,
         MockBillingAccountRepository,
         MockStatementRepository,
+        MockBillingCadenceRepository,
     >;
 
     struct Fixture {
@@ -145,6 +157,8 @@ mod tests {
         account: Option<BillingAccount>,
         accepts: bool,
         shelf: Shelf,
+        cadence: BillingCadence,
+        asked: Arc<Mutex<Vec<BillingPeriod>>>,
     }
 
     impl Fixture {
@@ -155,7 +169,14 @@ mod tests {
                 account: None,
                 accepts: true,
                 shelf: Shelf::default(),
+                cadence: BillingCadence::Hourly,
+                asked: Arc::default(),
             }
+        }
+
+        fn billed(mut self, cadence: BillingCadence) -> Self {
+            self.cadence = cadence;
+            self
         }
 
         fn holding(mut self, subscription: Subscription) -> Self {
@@ -174,7 +195,23 @@ mod tests {
         }
 
         fn closing(&self) -> Closing {
-            PeriodClose::new(self.subscriptions(), self.accounts(), self.statements())
+            PeriodClose::new(
+                self.subscriptions(),
+                self.accounts(),
+                self.statements(),
+                self.cadences(),
+            )
+        }
+
+        fn cadences(&self) -> MockBillingCadenceRepository {
+            let mut mock = MockBillingCadenceRepository::new();
+            let cadence = self.cadence;
+            let asked = self.asked.clone();
+            mock.expect_in_force().returning(move |_, period| {
+                asked.lock().expect("not poisoned").push(period);
+                Box::pin(async move { Ok(cadence) })
+            });
+            mock
         }
 
         fn subscriptions(&self) -> MockSubscriptionRepository {
@@ -260,6 +297,7 @@ mod tests {
             terms: terms(price),
             starts_at,
             ends_at,
+            end_reason: None,
         })
         .unwrap()
     }
@@ -348,6 +386,55 @@ mod tests {
         assert_eq!(fixture.shelf.all(), vec![statement]);
     }
 
+    fn deleted_on_the_third(organisation_id: OrganisationId) -> Subscription {
+        subscription(organisation_id, deployment(7), 4900, at(10, 1, 0), None)
+            .close(at(11, 3, 0), EndReason::Deletion)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_period_closes_with_the_cadence_in_force_for_that_period() {
+        let monthly = Fixture::new().billed(BillingCadence::Monthly);
+        let held = deleted_on_the_third(monthly.organisation_id);
+        let monthly = monthly
+            .holding(held)
+            .with_account(true, PaymentMethodStatus::Valid);
+        let hourly = Fixture::new().billed(BillingCadence::Hourly);
+        let held = deleted_on_the_third(hourly.organisation_id);
+        let hourly = hourly
+            .holding(held)
+            .with_account(true, PaymentMethodStatus::Valid);
+
+        let by_the_month = close_november(&monthly).await.unwrap().unwrap();
+        let by_the_hour = close_november(&hourly).await.unwrap().unwrap();
+
+        assert_eq!(by_the_month.total(), Money::from_minor(4900));
+        assert_eq!(by_the_hour.total(), Money::from_minor(327));
+        assert_eq!(*monthly.asked.lock().unwrap(), vec![november()]);
+    }
+
+    #[tokio::test]
+    async fn the_estimate_reads_the_cadence_in_force_for_the_current_month() {
+        let fixture = Fixture::new().billed(BillingCadence::Monthly);
+        let held = subscription(
+            fixture.organisation_id,
+            deployment(7),
+            4900,
+            at(10, 1, 0),
+            None,
+        );
+        let fixture = fixture.holding(held);
+
+        let lines = fixture
+            .closing()
+            .estimate(fixture.organisation_id, january(), at(11, 10, 0))
+            .await
+            .expect("estimated");
+
+        assert_eq!(lines[0].ends_at, november().ends_at());
+        assert_eq!(*fixture.asked.lock().unwrap(), vec![november()]);
+    }
+
     #[tokio::test]
     async fn closing_the_same_period_again_gives_none_and_inserts_nothing() {
         let fixture = paying(Fixture::new());
@@ -418,6 +505,7 @@ mod tests {
             MockSubscriptionRepository::new(),
             MockBillingAccountRepository::new(),
             MockStatementRepository::new(),
+            MockBillingCadenceRepository::new(),
         );
 
         let closed = closing
@@ -556,10 +644,15 @@ mod tests {
             .with(eq(organisation_id), eq(november()))
             .times(1)
             .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+        let mut cadences = MockBillingCadenceRepository::new();
+        cadences
+            .expect_in_force()
+            .returning(|_, _| Box::pin(async { Ok(BillingCadence::Hourly) }));
         let closing = PeriodClose::new(
             subscriptions,
             MockBillingAccountRepository::new(),
             MockStatementRepository::new(),
+            cadences,
         );
 
         let lines = closing

@@ -1,5 +1,6 @@
 pub mod account;
 pub mod accounts;
+pub mod cadence;
 pub mod card;
 pub mod catalogue;
 pub mod closing;
@@ -21,6 +22,7 @@ pub use account::{
     BillingAccount, BillingAddress, BillingAddressInput, BillingDetails, BillingEmail, BillingName,
     CountryCode, PaymentMethodStatus, ProviderCustomerId, Siren, VatNumber, require_complete,
 };
+pub use cadence::{BillingCadence, CadenceSchedule, EndReason};
 pub use card::{CardSummary, CardSummaryInput};
 pub use catalogue::{
     BillingUnit, CatalogueOffer, CatalogueRefs, PaymentCatalogue, ProviderPriceId,
@@ -68,6 +70,12 @@ pub enum BillingError {
 
     #[error("'{value}' is not a payment method status")]
     InvalidPaymentMethodStatus { value: String },
+
+    #[error("'{value}' is not a billing cadence, expected monthly or hourly")]
+    InvalidBillingCadence { value: String },
+
+    #[error("'{value}' is not a subscription end reason")]
+    InvalidEndReason { value: String },
 
     #[error("'{value}' is not a statement status")]
     InvalidStatementStatus { value: String },

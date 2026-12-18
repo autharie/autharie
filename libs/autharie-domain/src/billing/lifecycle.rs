@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use crate::{
     CoreError,
     billing::{
-        BillingError, Hosting, Subscription, SubscriptionTerms, Tier, TierCode,
+        BillingError, EndReason, Hosting, Subscription, SubscriptionTerms, Tier, TierCode,
         ports::{BillingAccountRepository, BillingPolicy, SubscriptionRepository, TierRepository},
         require_complete,
     },
@@ -151,7 +151,7 @@ where
             return Ok(current);
         }
 
-        let closed = current.close(at)?;
+        let closed = current.close(at, EndReason::TierChange)?;
         self.subscriptions.close(&closed).await?;
 
         let next = closed.successor(tier.terms(), at);
@@ -164,6 +164,7 @@ where
         &self,
         deployment_id: DeploymentId,
         at: DateTime<Utc>,
+        reason: EndReason,
     ) -> Result<Option<Subscription>, CoreError> {
         let Some(current) = self
             .subscriptions
@@ -174,7 +175,7 @@ where
             return Ok(None);
         };
 
-        let closed = current.close(at)?;
+        let closed = current.close(at, reason)?;
         self.subscriptions.close(&closed).await?;
 
         Ok(Some(closed))
@@ -875,8 +876,9 @@ mod tests {
             .await
             .expect("changed");
 
-        let closed = current.close(at(10, 12)).unwrap();
+        let closed = current.close(at(10, 12), EndReason::TierChange).unwrap();
         assert_eq!(closed.ends_at(), Some(at(10, 12)));
+        assert_eq!(closed.end_reason(), Some(EndReason::TierChange));
         assert_eq!(next.starts_at(), at(10, 12));
         assert_eq!(next.terms(), &pro().terms());
         assert_eq!(next.deployment_id(), deployment.id);
@@ -974,7 +976,7 @@ mod tests {
         let organisation = organisation();
         let deployment = deployment_of(&organisation);
         let closed = subscription_of(&deployment, &free(), at(1, 0))
-            .close(at(2, 0))
+            .close(at(2, 0), EndReason::Deletion)
             .unwrap();
 
         for fixture in [
@@ -1394,14 +1396,32 @@ mod tests {
 
         let closed = fixture
             .lifecycle()
-            .close_open(deployment.id, at(5, 6))
+            .close_open(deployment.id, at(5, 6), EndReason::Deletion)
             .await
             .expect("closed")
             .expect("something was open");
 
         assert_eq!(closed.id(), current.id());
         assert_eq!(closed.ends_at(), Some(at(5, 6)));
+        assert_eq!(closed.end_reason(), Some(EndReason::Deletion));
         assert_eq!(fixture.ledger.all(), vec![Written::Closed(closed)]);
+    }
+
+    #[tokio::test]
+    async fn closing_records_the_reason_it_was_given() {
+        let organisation = organisation();
+        let deployment = deployment_of(&organisation);
+        let fixture =
+            Fixture::new(vec![pro()]).holding(subscription_of(&deployment, &pro(), at(1, 0)));
+
+        let closed = fixture
+            .lifecycle()
+            .close_open(deployment.id, at(5, 6), EndReason::BuildFailure)
+            .await
+            .expect("closed")
+            .expect("something was open");
+
+        assert_eq!(closed.end_reason(), Some(EndReason::BuildFailure));
     }
 
     #[tokio::test]
@@ -1409,7 +1429,7 @@ mod tests {
         let organisation = organisation();
         let deployment = deployment_of(&organisation);
         let closed = subscription_of(&deployment, &pro(), at(1, 0))
-            .close(at(2, 0))
+            .close(at(2, 0), EndReason::Deletion)
             .unwrap();
 
         for fixture in [
@@ -1418,7 +1438,7 @@ mod tests {
         ] {
             let answer = fixture
                 .lifecycle()
-                .close_open(deployment.id, at(5, 6))
+                .close_open(deployment.id, at(5, 6), EndReason::Deletion)
                 .await
                 .expect("nothing to fail");
 
@@ -1437,7 +1457,7 @@ mod tests {
         let organisation = organisation();
         let source = deployment_of(&organisation);
         let earlier = subscription_of(&source, &free(), at(1, 0))
-            .close(at(2, 0))
+            .close(at(2, 0), EndReason::Deletion)
             .unwrap();
         let latest = subscription_of(&source, &pro(), at(2, 0));
         let fixture = Fixture::new(vec![free(), pro(), legacy(Offer::Standard, 4900)])
@@ -1638,7 +1658,7 @@ mod tests {
         let fixture = Fixture::new(vec![free(), pro()])
             .holding(
                 subscription_of(&deployment, &free(), at(1, 0))
-                    .close(at(2, 0))
+                    .close(at(2, 0), EndReason::Deletion)
                     .unwrap(),
             )
             .holding(subscription_of(&deployment, &pro(), at(2, 0)));
