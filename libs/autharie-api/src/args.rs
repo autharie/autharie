@@ -149,7 +149,10 @@ impl Args {
             application_secret: SecretString::new(non_blank(ovh.application_secret.as_deref())?),
             consumer_key: SecretString::new(non_blank(ovh.consumer_key.as_deref())?),
             project_id: non_blank(ovh.project_id.as_deref())?,
-            flavor: non_blank(Some(&ovh.dev_flavor))?,
+            dev_flavor: non_blank(Some(&ovh.dev_flavor))?,
+            starter_flavor: non_blank(Some(&ovh.starter_flavor))?,
+            starter_nodes: ovh.starter_nodes,
+            gateway_model: non_blank(Some(&ovh.gateway_model))?,
             kube_version: non_blank(Some(&ovh.kube_version))?,
             plan: non_blank(Some(&ovh.plan))?,
             poll_interval: Duration::from_secs(self.customer_cloud.poll_interval_seconds),
@@ -158,15 +161,15 @@ impl Args {
     }
 }
 
-/// The platform's own OVHcloud project, where Dev clusters are built when a
-/// deployment is placed in an OVHcloud location.
+/// The platform's own OVHcloud project, where Dev and Starter clusters are
+/// built when a deployment is placed in an OVHcloud location.
 #[derive(Clone, clap::Args)]
 pub struct PlatformOvhArgs {
     #[arg(
         id = "platform_ovh_enabled",
         long = "platform-ovh-enabled",
         env = "AUTHARIE_PLATFORM_OVH_ENABLED",
-        long_help = "Whether Dev clusters may be built in the platform's OVHcloud project"
+        long_help = "Whether Dev and Starter clusters may be built in the platform's OVHcloud project"
     )]
     pub enabled: bool,
 
@@ -200,7 +203,7 @@ pub struct PlatformOvhArgs {
         long = "platform-ovh-consumer-key",
         env = "AUTHARIE_PLATFORM_OVH_CONSUMER_KEY",
         hide_env_values = true,
-        long_help = "A consumer key holding GET, POST and DELETE on /cloud/project/<id>/kube*"
+        long_help = "A consumer key holding GET, POST and DELETE on /cloud/project/<id>/kube*, and for Starter on /cloud/project/<id>/network/*, /cloud/project/<id>/region/* and GET on /cloud/project/<id>/vrack"
     )]
     pub consumer_key: Option<String>,
 
@@ -219,6 +222,32 @@ pub struct PlatformOvhArgs {
         default_value = "d2-4"
     )]
     pub dev_flavor: String,
+
+    #[arg(
+        id = "platform_ovh_starter_flavor",
+        long = "platform-ovh-starter-flavor",
+        env = "AUTHARIE_PLATFORM_OVH_STARTER_FLAVOR",
+        default_value = "d2-4"
+    )]
+    pub starter_flavor: String,
+
+    #[arg(
+        id = "platform_ovh_starter_nodes",
+        long = "platform-ovh-starter-nodes",
+        env = "AUTHARIE_PLATFORM_OVH_STARTER_NODES",
+        default_value_t = 3,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub starter_nodes: u32,
+
+    #[arg(
+        id = "platform_ovh_gateway_model",
+        long = "platform-ovh-gateway-model",
+        env = "AUTHARIE_PLATFORM_OVH_GATEWAY_MODEL",
+        default_value = "s",
+        long_help = "The model of the OVH gateway a Starter cluster egresses through"
+    )]
+    pub gateway_model: String,
 
     #[arg(
         id = "platform_ovh_kube_version",
@@ -247,6 +276,9 @@ impl Default for PlatformOvhArgs {
             consumer_key: None,
             project_id: None,
             dev_flavor: "d2-4".to_string(),
+            starter_flavor: "d2-4".to_string(),
+            starter_nodes: 3,
+            gateway_model: "s".to_string(),
             kube_version: "1.36".to_string(),
             plan: "free".to_string(),
         }
@@ -263,6 +295,9 @@ impl fmt::Debug for PlatformOvhArgs {
             .field("consumer_key", &format_args!("[redacted]"))
             .field("project_id", &self.project_id)
             .field("dev_flavor", &self.dev_flavor)
+            .field("starter_flavor", &self.starter_flavor)
+            .field("starter_nodes", &self.starter_nodes)
+            .field("gateway_model", &self.gateway_model)
             .field("kube_version", &self.kube_version)
             .field("plan", &self.plan)
             .finish()
@@ -1761,6 +1796,9 @@ mod tests {
         assert!(!parsed.platform_ovh.enabled);
         assert_eq!(parsed.platform_ovh.endpoint, defaults.endpoint);
         assert_eq!(parsed.platform_ovh.dev_flavor, "d2-4");
+        assert_eq!(parsed.platform_ovh.starter_flavor, "d2-4");
+        assert_eq!(parsed.platform_ovh.starter_nodes, 3);
+        assert_eq!(parsed.platform_ovh.gateway_model, "s");
         assert_eq!(parsed.platform_ovh.kube_version, "1.36");
         assert_eq!(parsed.platform_ovh.plan, "free");
         assert!(parsed.ovh_kube_config().is_none());
@@ -1771,7 +1809,8 @@ mod tests {
         let platform = || platform_args("key", "proj", "https://cp", "admin");
         let config = with_ovh(platform()).ovh_kube_config().expect("configured");
         assert_eq!(config.project_id, "project");
-        assert_eq!(config.flavor, "d2-4");
+        assert_eq!(config.dev_flavor, "d2-4");
+        assert_eq!(config.starter_nodes, 3);
         assert_eq!(config.consumer_key.expose(), "ck");
 
         let mut missing = with_ovh(platform());
