@@ -273,7 +273,7 @@ where
     };
 
     if identity.is_delegated() {
-        admit_delegated(&state, req.method(), req.uri().path()).await?;
+        admit_delegated(&state, &identity, req.method(), req.uri().path()).await?;
     }
 
     match &identity {
@@ -320,6 +320,7 @@ fn admit_api_token(identity: &Identity, path: &str) -> Result<(), MiddlewareErro
 
 async fn admit_delegated<T>(
     state: &T,
+    identity: &Identity,
     method: &axum::http::Method,
     path: &str,
 ) -> Result<(), MiddlewareError>
@@ -328,6 +329,8 @@ where
 {
     match delegated::classify(method, path).ok_or(MiddlewareError::DelegatedRouteForbidden)? {
         delegated::Target::UserOrganisations => Ok(()),
+        delegated::Target::Platform if identity.is_operator() => Ok(()),
+        delegated::Target::Platform => Err(MiddlewareError::DelegatedRouteForbidden),
         delegated::Target::Organisation(id) => {
             let enabled = state
                 .mcp_enabled(OrganisationId(id))
@@ -422,6 +425,7 @@ mod tests {
     struct FakeAuthService {
         fail: bool,
         delegated: bool,
+        operator: bool,
         mcp_enabled: bool,
         token: Option<TokenAnswer>,
         touch_fails: bool,
@@ -436,6 +440,7 @@ mod tests {
             Self {
                 fail,
                 delegated: false,
+                operator: false,
                 mcp_enabled: false,
                 token: None,
                 touch_fails: false,
@@ -451,6 +456,13 @@ mod tests {
                 delegated: true,
                 mcp_enabled,
                 ..Self::new(false)
+            }
+        }
+
+        fn delegated_operator() -> Self {
+            Self {
+                operator: true,
+                ..Self::delegated(false)
             }
         }
 
@@ -514,6 +526,11 @@ mod tests {
             self.oidc_calls.fetch_add(1, Ordering::SeqCst);
             let fail = self.fail;
             let delegated = self.delegated;
+            let roles = if self.operator {
+                vec![autharie_auth::OPERATOR_ROLE.to_string()]
+            } else {
+                vec![]
+            };
             Box::pin(async move {
                 if fail {
                     Err(CoreError::InvalidIdentity)
@@ -525,7 +542,7 @@ mod tests {
                         username: "user".to_string(),
                         email: None,
                         name: None,
-                        roles: vec![],
+                        roles,
                     }))
                 }
             })
@@ -699,6 +716,45 @@ mod tests {
         let result = call(
             FakeAuthService::delegated(true),
             delegated_request("GET", &format!("/organisations/{ORG}/members")),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(MiddlewareError::DelegatedRouteForbidden)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_operator_agent_reaches_the_backoffice() {
+        let result = call(
+            FakeAuthService::delegated_operator(),
+            delegated_request("POST", "/platform/offers"),
+        )
+        .await;
+
+        assert!(matches!(result, Ok(response) if response.status() == StatusCode::OK));
+    }
+
+    #[tokio::test]
+    async fn the_agent_of_a_member_who_does_not_operate_cannot_reach_the_backoffice() {
+        let result = call(
+            FakeAuthService::delegated(true),
+            delegated_request("GET", "/platform/offers"),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(MiddlewareError::DelegatedRouteForbidden)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_operator_agent_cannot_delete_from_the_backoffice() {
+        let result = call(
+            FakeAuthService::delegated_operator(),
+            delegated_request("DELETE", "/platform/offers/dev"),
         )
         .await;
 
