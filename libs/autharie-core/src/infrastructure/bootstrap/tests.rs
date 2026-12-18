@@ -756,6 +756,10 @@ async fn no_other_build_gets_the_dev_gateway_values() {
             blueprint: ClusterBlueprint::Starter,
         },
         BootstrapTarget::Platform {
+            provider: Provider::Ovh,
+            blueprint: ClusterBlueprint::Starter,
+        },
+        BootstrapTarget::Platform {
             provider: Provider::Scaleway,
             blueprint: ClusterBlueprint::Launch,
         },
@@ -770,10 +774,69 @@ async fn no_other_build_gets_the_dev_gateway_values() {
             "{values}"
         );
         assert!(values.get("herald").is_none(), "{values}");
+    }
+}
+
+/// @spec-devoff-9 @spec-devoff-12 @spec-devoff-13
+#[tokio::test]
+async fn a_launch_or_customer_build_keeps_the_shared_database_and_no_agents() {
+    for target in [
+        BootstrapTarget::Platform {
+            provider: Provider::Scaleway,
+            blueprint: ClusterBlueprint::Launch,
+        },
+        BootstrapTarget::Customer,
+    ] {
+        let values = chart_values(config(), target).await;
+
         assert!(values.get("sharedDatabase").is_none(), "{values}");
         assert!(values.get("agents").is_none(), "{values}");
         assert!(values.get("operator").is_none(), "{values}");
     }
+}
+
+/// @spec-ovhstarter-10
+#[tokio::test]
+async fn a_starter_build_runs_agents_without_the_shared_database_and_with_api_requests() {
+    for provider in [Provider::Scaleway, Provider::Ovh] {
+        let values = chart_values(
+            config(),
+            BootstrapTarget::Platform {
+                provider,
+                blueprint: ClusterBlueprint::Starter,
+            },
+        )
+        .await;
+
+        assert_eq!(values["agents"]["enabled"], true, "{values}");
+        assert_eq!(values["sharedDatabase"]["enabled"], false, "{values}");
+        assert_eq!(
+            values["operator"]["ferriskeyApiResources"]["requests"],
+            serde_json::json!({ "cpu": "500m", "memory": "512Mi" })
+        );
+    }
+}
+
+/// @spec-ovhstarter-10
+#[tokio::test]
+async fn only_a_starter_build_on_ovh_gets_the_lean_requests() {
+    let (keda, chart) = keda_and_chart_values(BootstrapTarget::Platform {
+        provider: Provider::Ovh,
+        blueprint: ClusterBlueprint::Starter,
+    })
+    .await;
+    assert_eq!(keda["resources"]["operator"]["requests"]["memory"], "64Mi");
+    assert_eq!(chart["operator"]["resources"]["requests"]["memory"], "64Mi");
+    assert_eq!(chart["gateway"]["resources"]["requests"]["memory"], "64Mi");
+
+    let (keda, chart) = keda_and_chart_values(BootstrapTarget::Platform {
+        provider: Provider::Scaleway,
+        blueprint: ClusterBlueprint::Starter,
+    })
+    .await;
+    assert_eq!(keda, serde_json::json!({}));
+    assert!(chart["operator"].get("resources").is_none(), "{chart}");
+    assert!(chart["gateway"].get("resources").is_none(), "{chart}");
 }
 
 /// @spec-dparch-2
@@ -968,23 +1031,32 @@ fn the_dev_values_render_host_ports_and_a_herald_without_gateway_variables() {
         dev.matches("AUTHARIE_GATEWAY_NAMESPACE\n").count(),
         starter.matches("AUTHARIE_GATEWAY_NAMESPACE\n").count(),
     );
-    // @spec-devoff-12: the Dev cluster runs the MCP gateway and the FerrisKey
-    // MCP server, and Herald knows where the gateway runs.
+    let launch = render(BootstrapTarget::Platform {
+        provider: Provider::Scaleway,
+        blueprint: ClusterBlueprint::Launch,
+    });
+
+    // @spec-devoff-12 @spec-ovhstarter-10: Dev and Starter clusters run the MCP
+    // gateway and the FerrisKey MCP server, and Herald knows where the gateway
+    // runs.
     for name in [
         "name: mcp-gateway\n",
         "MCP_GATEWAY_NAMESPACE",
         "autharie-ferriskey-mcp:",
     ] {
         assert!(dev.contains(name), "{name} missing from {dev}");
-        assert!(!starter.contains(name), "{name} in {starter}");
+        assert!(starter.contains(name), "{name} missing from {starter}");
+        assert!(!launch.contains(name), "{name} in {launch}");
     }
 
-    // @spec-devoff-13
+    // @spec-devoff-13 @spec-ovhstarter-10
     let api_resources = r#"value: "{\"requests\":{\"cpu\":\"500m\",\"memory\":\"128Mi\"}}""#;
     assert!(dev.contains(api_resources), "{dev}");
+    let starter_resources = r#"value: "{\"requests\":{\"cpu\":\"500m\",\"memory\":\"512Mi\"}}""#;
+    assert!(starter.contains(starter_resources), "{starter}");
     assert!(
-        !starter.contains("AUTHARIE_FERRISKEY_API_RESOURCES"),
-        "{starter}"
+        !launch.contains("AUTHARIE_FERRISKEY_API_RESOURCES"),
+        "{launch}"
     );
 
     // @spec-devoff-14
