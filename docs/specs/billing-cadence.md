@@ -19,6 +19,7 @@ Decisions taken on 2026-12-18:
 - Monthly applies only to a deletion. A tier change, a failed build and a suspension stay prorated.
 - A switch made by staff applies from the first day of the next month. The current month keeps its cadence.
 - Organisations that exist when this ships stay hourly. Organisations created afterwards are monthly.
+- No grace rule on the customer side: a deletion late in the month does not make the next month due. A node OVH bills for an extra month because its teardown slipped past the 1st is Autharie's cost (at most one monthly node price), watched by an alert instead.
 
 ## Glossary
 
@@ -93,6 +94,9 @@ Customer side: `GET /organisations/{id}/billing/account` gains `cadence` (the cu
 | --- | --- |
 | A customer on monthly deletes on the 1st and owes a full month without warning until the console shows the cadence. | Nathael |
 | Production organisations stay hourly: the OVH saving only applies once staff switch them. | Nathael |
+| OVH renews a monthly node that still exists on the 1st. A teardown that fails or ends after OVH's cutoff costs one month of node. Needs an alert on a deleted deployment whose OVH cluster still exists after a few minutes (separate change). | Nathael |
+| OVH's cutoff on the 1st is not confirmed: an OVHcloud US support article is reported to say 10:00 UTC, older pages say midnight without a timezone. If it falls before 00:00 UTC, a deletion just before our month ends is renewed by OVH and not billed by us. Confirm with OVH support before taking nodes by the month. | Nathael |
+| Moving Dev to a higher offer is a deletion plus a new deployment today (in-place change is refused off a shared data plane): on monthly, the customer pays both offers until the end of the month. | Nathael |
 
 ## Verify (exit)
 
