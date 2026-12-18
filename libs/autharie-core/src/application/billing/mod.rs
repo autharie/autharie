@@ -282,7 +282,7 @@ impl PaymentCatalogue for DetachedCatalogue {
 }
 
 impl AutharieService {
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn list_catalogue_offers(
         &self,
         identity: Identity,
@@ -291,12 +291,13 @@ impl AutharieService {
             tier_repository,
             DetachedCatalogue,
             PlatformRightsPolicy::new(),
+            fleet_audit_repository,
         )
         .list_offers(identity)
         .await
     }
 
-    #[transactional(tier, feature_flag)]
+    #[transactional(tier, feature_flag, fleet_audit)]
     pub async fn list_selectable_offers(&self) -> Result<Vec<Tier>, CoreError> {
         let defaults = feature_flag_repository.defaults().await?;
         let enabled: Vec<Feature> = defaults
@@ -308,6 +309,7 @@ impl AutharieService {
             tier_repository,
             DetachedCatalogue,
             PlatformRightsPolicy::new(),
+            fleet_audit_repository,
         )
         .list_selectable_offers()
         .await?
@@ -316,19 +318,24 @@ impl AutharieService {
         .collect())
     }
 
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn create_catalogue_offer<C: PaymentCatalogue>(
         &self,
         identity: Identity,
         offer: NewOffer,
         catalogue: &C,
     ) -> Result<Tier, CoreError> {
-        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .create_offer(identity, offer)
-            .await
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            catalogue,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .create_offer(identity, offer)
+        .await
     }
 
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn update_catalogue_offer<C: PaymentCatalogue>(
         &self,
         identity: Identity,
@@ -336,21 +343,31 @@ impl AutharieService {
         changes: OfferChanges,
         catalogue: &C,
     ) -> Result<Tier, CoreError> {
-        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .update_offer(identity, code, changes)
-            .await
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            catalogue,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .update_offer(identity, code, changes)
+        .await
     }
 
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn delete_catalogue_offer<C: PaymentCatalogue>(
         &self,
         identity: Identity,
         code: TierCode,
         catalogue: &C,
     ) -> Result<(), CoreError> {
-        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .delete_offer(identity, code)
-            .await
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            catalogue,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .delete_offer(identity, code)
+        .await
     }
 
     #[transactional(billing_account)]

@@ -1,14 +1,24 @@
 use std::{collections::BTreeSet, future::Future};
 
 use autharie_auth::Identity;
+use chrono::Utc;
+use serde_json::json;
 
 use crate::{
     CoreError,
+    audit::{
+        AuditChange,
+        fleet::{
+            FleetAuditAction, FleetAuditEntry, FleetAuditEntryId, FleetTarget,
+            ports::FleetAuditRepository, service::fleet_actor,
+        },
+    },
     billing::{
         BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Hosting, Money, OfferVisibility,
         PaymentCatalogue, Tier, TierCode, TierLimits, ports::TierRepository,
     },
     deployments::DeploymentKind,
+    generate_uuid_v7,
     offers::Offer,
     organisation::features::IamFeature,
     platform::{PlatformRight, ports::PlatformPolicy},
@@ -166,6 +176,22 @@ fn catalogue_offer(tier: &Tier) -> CatalogueOffer {
     }
 }
 
+/// What an entry says an offer was, limited to what an operator can change
+/// and what the customer is charged. The provider's references are left out:
+/// they say nothing about a decision and are not the operator's to read.
+fn snapshot(tier: &Tier) -> serde_json::Value {
+    json!({
+        "name": tier.name,
+        "description": tier.description,
+        "price_minor": tier.entered_price.minor(),
+        "vat_rate_bp": tier.vat_rate_bp,
+        "unit": tier.unit,
+        "limits": tier.limits,
+        "profile": tier.offer,
+        "availability": tier.availability,
+    })
+}
+
 fn unavailable(error: CoreError) -> CoreError {
     BillingError::CatalogueUnavailable {
         message: error.to_string(),
@@ -218,29 +244,56 @@ pub trait OfferAdminService: Send + Sync {
 /// The repository must belong to the caller's unit of work: an update writes the
 /// row before it calls the catalogue, and a catalogue failure returns an error
 /// so that the unit of work rolls the row back.
-pub struct OfferAdminServiceImpl<T, C, P>
+///
+/// The same goes for the fleet trail's: an entry that outlived a rolled-back
+/// change would be an account of something that never happened.
+pub struct OfferAdminServiceImpl<T, C, P, FA>
 where
     T: TierRepository,
     C: PaymentCatalogue,
     P: PlatformPolicy,
+    FA: FleetAuditRepository,
 {
     tiers: T,
     catalogue: C,
     policy: P,
+    fleet_audit: FA,
 }
 
-impl<T, C, P> OfferAdminServiceImpl<T, C, P>
+impl<T, C, P, FA> OfferAdminServiceImpl<T, C, P, FA>
 where
     T: TierRepository,
     C: PaymentCatalogue,
     P: PlatformPolicy,
+    FA: FleetAuditRepository,
 {
-    pub fn new(tiers: T, catalogue: C, policy: P) -> Self {
+    pub fn new(tiers: T, catalogue: C, policy: P, fleet_audit: FA) -> Self {
         Self {
             tiers,
             catalogue,
             policy,
+            fleet_audit,
         }
+    }
+
+    async fn record(
+        &self,
+        identity: &Identity,
+        action: FleetAuditAction,
+        code: &TierCode,
+        before: serde_json::Value,
+        after: serde_json::Value,
+    ) -> Result<(), CoreError> {
+        self.fleet_audit
+            .append(FleetAuditEntry::record(
+                FleetAuditEntryId(generate_uuid_v7()),
+                fleet_actor(identity),
+                action,
+                FleetTarget::Offer { code: code.clone() },
+                Some(AuditChange::new(before, after)?),
+                Utc::now(),
+            ))
+            .await
     }
 
     async fn push_to_catalogue(&self, before: &Tier, after: &mut Tier) -> Result<(), CoreError> {
@@ -281,11 +334,12 @@ where
     }
 }
 
-impl<T, C, P> OfferAdminService for OfferAdminServiceImpl<T, C, P>
+impl<T, C, P, FA> OfferAdminService for OfferAdminServiceImpl<T, C, P, FA>
 where
     T: TierRepository,
     C: PaymentCatalogue,
     P: PlatformPolicy,
+    FA: FleetAuditRepository,
 {
     async fn list_offers(&self, identity: Identity) -> Result<Vec<OfferOverview>, CoreError> {
         self.policy
@@ -308,7 +362,7 @@ where
 
     async fn create_offer(&self, identity: Identity, offer: NewOffer) -> Result<Tier, CoreError> {
         self.policy
-            .require(identity, PlatformRight::OperateFleet)
+            .require(identity.clone(), PlatformRight::OperateFleet)
             .await?;
 
         let mut tier = offer.into_tier()?;
@@ -328,6 +382,14 @@ where
         );
 
         self.tiers.insert(&tier).await?;
+        self.record(
+            &identity,
+            FleetAuditAction::OfferCreated,
+            &tier.code,
+            json!({}),
+            snapshot(&tier),
+        )
+        .await?;
 
         Ok(tier)
     }
@@ -339,7 +401,7 @@ where
         changes: OfferChanges,
     ) -> Result<Tier, CoreError> {
         self.policy
-            .require(identity, PlatformRight::OperateFleet)
+            .require(identity.clone(), PlatformRight::OperateFleet)
             .await?;
 
         let before = editable(self.tiers.find(&code).await?, &code)?;
@@ -351,13 +413,21 @@ where
 
         self.tiers.update(&after).await?;
         self.push_to_catalogue(&before, &mut after).await?;
+        self.record(
+            &identity,
+            FleetAuditAction::OfferUpdated,
+            &code,
+            snapshot(&before),
+            snapshot(&after),
+        )
+        .await?;
 
         Ok(after)
     }
 
     async fn delete_offer(&self, identity: Identity, code: TierCode) -> Result<(), CoreError> {
         self.policy
-            .require(identity, PlatformRight::OperateFleet)
+            .require(identity.clone(), PlatformRight::OperateFleet)
             .await?;
 
         let tier = editable(self.tiers.find(&code).await?, &code)?;
@@ -378,7 +448,15 @@ where
                 .map_err(unavailable)?;
         }
 
-        self.tiers.delete(&code).await
+        self.tiers.delete(&code).await?;
+        self.record(
+            &identity,
+            FleetAuditAction::OfferDeleted,
+            &code,
+            snapshot(&tier),
+            json!({}),
+        )
+        .await
     }
 
     async fn list_selectable_offers(&self) -> Result<Vec<Tier>, CoreError> {
@@ -401,6 +479,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        audit::fleet::{FleetActor, fixtures::Recording},
         billing::{ProviderPriceId, ProviderProductId, ports::MockTierRepository},
         platform::PlatformRights,
     };
@@ -571,11 +650,26 @@ mod tests {
         tiers: MockTierRepository,
         catalogue: Catalogue,
         holding: Holding,
-    ) -> OfferAdminServiceImpl<MockTierRepository, Catalogue, Holding> {
-        OfferAdminServiceImpl::new(tiers, catalogue, holding)
+    ) -> OfferAdminServiceImpl<MockTierRepository, Catalogue, Holding, Recording> {
+        OfferAdminServiceImpl::new(tiers, catalogue, holding, Recording::new())
     }
 
-    fn idle() -> OfferAdminServiceImpl<MockTierRepository, Catalogue, Holding> {
+    fn recorded(
+        tiers: MockTierRepository,
+        catalogue: Catalogue,
+    ) -> (
+        OfferAdminServiceImpl<MockTierRepository, Catalogue, Holding, Recording>,
+        Recording,
+    ) {
+        let trail = Recording::new();
+
+        (
+            OfferAdminServiceImpl::new(tiers, catalogue, operator(), trail.clone()),
+            trail,
+        )
+    }
+
+    fn idle() -> OfferAdminServiceImpl<MockTierRepository, Catalogue, Holding, Recording> {
         service(MockTierRepository::new(), Catalogue::default(), operator())
     }
 
@@ -1184,6 +1278,146 @@ mod tests {
             .unwrap();
 
         assert_eq!(entries(&log), ["archive prod_1 price_1", "delete pro-2026"]);
+    }
+
+    fn operator_identity(agent: Option<&str>) -> Identity {
+        Identity::User(autharie_auth::User {
+            scopes: Vec::new(),
+            act: agent.map(|client_id| autharie_auth::Actor {
+                sub: None,
+                client_id: Some(client_id.to_string()),
+            }),
+            id: "operator-1".to_string(),
+            username: "operator".to_string(),
+            email: None,
+            name: None,
+            roles: vec![],
+        })
+    }
+
+    #[tokio::test]
+    async fn creating_an_offer_records_it_in_the_fleet_trail_with_what_it_became() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, None);
+        writing(&mut tiers, &log);
+        let (service, trail) = recorded(tiers, Catalogue::working(&log));
+
+        service.create_offer(caller(), new_offer()).await.unwrap();
+
+        let entry = trail.only();
+        assert_eq!(entry.action, FleetAuditAction::OfferCreated);
+        assert_eq!(&entry.target, &FleetTarget::Offer { code: code() });
+        let change = entry.change.expect("a change");
+        assert_eq!(change.before(), &json!({}));
+        assert_eq!(change.after()["name"], "Pro");
+        assert_eq!(change.after()["price_minor"], 4900);
+        assert_eq!(change.after()["availability"], "available");
+    }
+
+    #[tokio::test]
+    async fn updating_an_offer_records_what_it_was_and_what_it_became() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, Some(stored()));
+        writing(&mut tiers, &log);
+        let (service, trail) = recorded(tiers, Catalogue::working(&log));
+
+        service
+            .update_offer(
+                caller(),
+                code(),
+                OfferChanges {
+                    name: Some("Pro plus".to_string()),
+                    ..OfferChanges::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let entry = trail.only();
+        assert_eq!(entry.action, FleetAuditAction::OfferUpdated);
+        assert_eq!(&entry.target, &FleetTarget::Offer { code: code() });
+        let change = entry.change.expect("a change");
+        assert_eq!(change.before()["name"], "Pro");
+        assert_eq!(change.after()["name"], "Pro plus");
+    }
+
+    #[tokio::test]
+    async fn deleting_an_offer_records_what_it_was() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, Some(stored()));
+        counting(&mut tiers, 0);
+        writing(&mut tiers, &log);
+        let (service, trail) = recorded(tiers, Catalogue::working(&log));
+
+        service.delete_offer(caller(), code()).await.unwrap();
+
+        let entry = trail.only();
+        assert_eq!(entry.action, FleetAuditAction::OfferDeleted);
+        assert_eq!(&entry.target, &FleetTarget::Offer { code: code() });
+        let change = entry.change.expect("a change");
+        assert_eq!(change.before()["name"], "Pro");
+        assert_eq!(change.after(), &json!({}));
+    }
+
+    #[tokio::test]
+    async fn an_update_that_changes_nothing_records_nothing() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, Some(stored()));
+        writing(&mut tiers, &log);
+        let (service, trail) = recorded(tiers, Catalogue::working(&log));
+
+        service
+            .update_offer(caller(), code(), OfferChanges::default())
+            .await
+            .unwrap();
+
+        assert!(trail.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_change_records_nothing() {
+        let log = new_log();
+
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, None);
+        writing(&mut tiers, &log);
+        let (service, trail) = recorded(tiers, Catalogue::failing(&log));
+        assert!(service.create_offer(caller(), new_offer()).await.is_err());
+        assert!(trail.entries().is_empty());
+
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, Some(stored()));
+        counting(&mut tiers, 2);
+        writing(&mut tiers, &log);
+        let (service, trail) = recorded(tiers, Catalogue::working(&log));
+        assert!(service.delete_offer(caller(), code()).await.is_err());
+        assert!(trail.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_offer_changed_by_an_agent_names_the_agent_in_the_trail() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, None);
+        writing(&mut tiers, &log);
+        let (service, trail) = recorded(tiers, Catalogue::working(&log));
+
+        service
+            .create_offer(operator_identity(Some("ops-agent")), new_offer())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            trail.only().actor,
+            FleetActor::Operator {
+                subject: "operator-1".to_string(),
+                agent: Some("ops-agent".to_string()),
+            }
+        );
     }
 
     /// @offer-editor-A4

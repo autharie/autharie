@@ -22,6 +22,7 @@ use autharie_domain::{
         },
         ports::AuditRepository,
     },
+    billing::TierCode,
     dataplane::value_objects::DataPlaneId,
     organisation::OrganisationId,
 };
@@ -468,6 +469,62 @@ async fn the_table_refuses_an_agent_on_a_system_entry() {
         "INSERT INTO fleet_audit_log \
          (id, actor_type, actor_agent_client_id, action, target_dataplane_id, recorded_at) \
          VALUES ($1, 'system', 'ops-agent', 'dataplane.drained', $2, now())",
+    )
+    .bind(id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await;
+
+    forget(&pool, &[id]).await;
+
+    assert!(refused.is_err());
+}
+
+#[tokio::test]
+async fn an_offer_entry_round_trips_as_a_code() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let target = FleetTarget::Offer {
+        code: TierCode::parse("pro-2026").expect("a valid code"),
+    };
+    let change = AuditChange::new(json!({"name": "Pro"}), json!({"name": "Pro plus"}))
+        .expect("an innocuous change");
+    let written = entry(
+        FleetAuditAction::OfferUpdated,
+        target.clone(),
+        Some(change),
+        now(),
+    );
+
+    let result: Result<FleetAuditBatch, CoreError> = with_tx(&pool, map_err, async |tx| {
+        let trail = PostgresFleetAuditRepository::new(&tx);
+        trail.append(written.clone()).await?;
+        trail.list(None, 200).await
+    })
+    .await;
+
+    let batch = result.expect("committed");
+    forget(&pool, &[written.id.0]).await;
+
+    let found = mine(&batch, &[written.id.0]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].target, target);
+    assert_eq!(found[0].action, FleetAuditAction::OfferUpdated);
+}
+
+#[tokio::test]
+async fn the_table_refuses_an_entry_naming_an_offer_and_something_else() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let id = Uuid::new_v4();
+    let refused = sqlx::query(
+        "INSERT INTO fleet_audit_log \
+         (id, actor_type, action, target_dataplane_id, target_offer_code, recorded_at) \
+         VALUES ($1, 'system', 'offer.updated', $2, 'pro-2026', now())",
     )
     .bind(id)
     .bind(Uuid::new_v4())

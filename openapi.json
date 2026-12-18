@@ -24926,7 +24926,10 @@
           "announcement.image_removed",
           "announcement.deleted",
           "location.set",
-          "location.removed"
+          "location.removed",
+          "offer.created",
+          "offer.updated",
+          "offer.deleted"
         ]
       },
       "FleetAuditEntry": {
@@ -25065,6 +25068,24 @@
               },
               "region": {
                 "$ref": "#/components/schemas/Region"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code",
+              "kind"
+            ],
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/TierCode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "offer"
+                ]
               }
             }
           }
