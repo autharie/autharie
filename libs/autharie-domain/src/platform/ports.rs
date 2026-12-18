@@ -1,9 +1,11 @@
 use std::future::Future;
 
 use autharie_auth::Identity;
+use chrono::{DateTime, Utc};
 
 use crate::{
     CoreError,
+    billing::{BillingCadence, CadenceSchedule},
     organisation::{OrganisationId, value_objects::Plan},
     platform::{
         EstatePage, EstateQuery, PlatformRight, PlatformRights, Tenant, TenantPage, TenantQuery,
@@ -85,6 +87,23 @@ pub trait TenantPlanService: Send + Sync {
         organisation_id: OrganisationId,
         plan: Plan,
     ) -> impl Future<Output = Result<Tenant, CoreError>> + Send;
+}
+
+pub trait TenantBillingCadenceService: Send + Sync {
+    fn tenant_billing_cadence(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<CadenceSchedule, CoreError>> + Send;
+
+    fn set_tenant_billing_cadence(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        cadence: BillingCadence,
+        now: DateTime<Utc>,
+    ) -> impl Future<Output = Result<CadenceSchedule, CoreError>> + Send;
 }
 
 /// What the API layer calls for the platform's own screens.

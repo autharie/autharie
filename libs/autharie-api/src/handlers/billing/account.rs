@@ -2,13 +2,14 @@ use autharie_auth::Identity;
 use autharie_core::{
     CoreError,
     billing::{
-        BillingAccount, BillingAddress, BillingAddressInput, BillingDetails, BillingEmail,
-        BillingError, BillingName, PaymentMethodStatus, Siren, VatNumber,
+        BillingAccount, BillingAddress, BillingAddressInput, BillingCadence, BillingDetails,
+        BillingEmail, BillingError, BillingName, PaymentMethodStatus, Siren, VatNumber,
     },
     organisation::OrganisationId,
 };
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -67,10 +68,11 @@ pub struct BillingAccountResponse {
     pub payment_method: PaymentMethodStatus,
     pub card: Option<CardResponse>,
     pub complete: bool,
+    pub cadence: BillingCadence,
 }
 
-impl From<&BillingAccount> for BillingAccountResponse {
-    fn from(account: &BillingAccount) -> Self {
+impl BillingAccountResponse {
+    pub fn of(account: &BillingAccount, cadence: BillingCadence) -> Self {
         let details = &account.details;
 
         Self {
@@ -99,6 +101,7 @@ impl From<&BillingAccount> for BillingAccountResponse {
                 exp_year: card.exp_year(),
             }),
             complete: account.is_complete(),
+            cadence,
         }
     }
 }
@@ -157,10 +160,14 @@ pub async fn get_billing_account_handler(
 ) -> Result<Response<BillingAccountResponse>, ApiError> {
     let account = state
         .service
-        .billing_account(identity, OrganisationId(organisation_id))
+        .billing_account(identity.clone(), OrganisationId(organisation_id))
+        .await?;
+    let cadence = state
+        .service
+        .billing_cadence(identity, OrganisationId(organisation_id), Utc::now())
         .await?;
 
-    Ok(Response::OK(BillingAccountResponse::from(&account)))
+    Ok(Response::OK(BillingAccountResponse::of(&account, cadence)))
 }
 
 #[utoipa::path(
@@ -195,10 +202,19 @@ pub async fn put_billing_account_handler(
 
     let account = state
         .service
-        .save_billing_account(identity, OrganisationId(organisation_id), details, provider)
+        .save_billing_account(
+            identity.clone(),
+            OrganisationId(organisation_id),
+            details,
+            provider,
+        )
+        .await?;
+    let cadence = state
+        .service
+        .billing_cadence(identity, OrganisationId(organisation_id), Utc::now())
         .await?;
 
-    Ok(Response::OK(BillingAccountResponse::from(&account)))
+    Ok(Response::OK(BillingAccountResponse::of(&account, cadence)))
 }
 
 #[cfg(test)]
@@ -300,6 +316,18 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_names_the_cadence_it_was_given() {
+        let details = BillingDetails::try_from(&request()).expect("valid details");
+        let account = BillingAccount::new(OrganisationId::new(), details);
+
+        let answer =
+            serde_json::to_value(BillingAccountResponse::of(&account, BillingCadence::Hourly))
+                .expect("a serializable answer");
+
+        assert_eq!(answer["cadence"], "hourly");
+    }
+
+    #[test]
     fn the_answer_carries_no_provider_identifier() {
         let details = BillingDetails::try_from(&request()).expect("valid details");
         let account = BillingAccount {
@@ -308,8 +336,11 @@ mod tests {
             ..BillingAccount::new(OrganisationId::new(), details)
         };
 
-        let answer = serde_json::to_string(&BillingAccountResponse::from(&account))
-            .expect("a serializable answer");
+        let answer = serde_json::to_string(&BillingAccountResponse::of(
+            &account,
+            BillingCadence::Monthly,
+        ))
+        .expect("a serializable answer");
 
         assert!(!answer.contains("cus_secret"), "{answer}");
         assert!(answer.contains("\"complete\":true"), "{answer}");
@@ -334,8 +365,11 @@ mod tests {
             ..BillingAccount::new(OrganisationId::new(), details)
         };
 
-        let answer = serde_json::to_string(&BillingAccountResponse::from(&account))
-            .expect("a serializable answer");
+        let answer = serde_json::to_string(&BillingAccountResponse::of(
+            &account,
+            BillingCadence::Monthly,
+        ))
+        .expect("a serializable answer");
 
         assert!(
             answer.contains(
@@ -350,8 +384,11 @@ mod tests {
         let details = BillingDetails::try_from(&request()).expect("valid details");
         let account = BillingAccount::new(OrganisationId::new(), details);
 
-        let answer = serde_json::to_string(&BillingAccountResponse::from(&account))
-            .expect("a serializable answer");
+        let answer = serde_json::to_string(&BillingAccountResponse::of(
+            &account,
+            BillingCadence::Monthly,
+        ))
+        .expect("a serializable answer");
 
         assert!(answer.contains("\"card\":null"), "{answer}");
     }

@@ -173,6 +173,7 @@ mod tests {
             },
             starts_at: at(1),
             ends_at,
+            end_reason: None,
         })
         .expect("a subscription")
     }
