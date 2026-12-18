@@ -6,7 +6,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    billing::{BillingError, Money, tier::TierCode},
+    billing::{BillingError, EndReason, Money, tier::TierCode},
     deployments::DeploymentId,
     generate_uuid_v7,
     offers::Offer,
@@ -68,6 +68,7 @@ pub struct Subscription {
     terms: SubscriptionTerms,
     starts_at: DateTime<Utc>,
     ends_at: Option<DateTime<Utc>>,
+    end_reason: Option<EndReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +79,7 @@ pub struct SubscriptionParts {
     pub terms: SubscriptionTerms,
     pub starts_at: DateTime<Utc>,
     pub ends_at: Option<DateTime<Utc>>,
+    pub end_reason: Option<EndReason>,
 }
 
 impl TryFrom<SubscriptionParts> for Subscription {
@@ -98,6 +100,7 @@ impl TryFrom<SubscriptionParts> for Subscription {
             terms: parts.terms,
             starts_at: parts.starts_at,
             ends_at: parts.ends_at,
+            end_reason: parts.end_reason,
         })
     }
 }
@@ -128,10 +131,11 @@ impl Subscription {
             terms,
             starts_at: at,
             ends_at: None,
+            end_reason: None,
         }
     }
 
-    pub fn close(self, at: DateTime<Utc>) -> Result<Self, BillingError> {
+    pub fn close(self, at: DateTime<Utc>, reason: EndReason) -> Result<Self, BillingError> {
         if self.ends_at.is_some() {
             return Err(BillingError::SubscriptionClosed { id: self.id.0 });
         }
@@ -142,6 +146,7 @@ impl Subscription {
 
         Ok(Self {
             ends_at: Some(at),
+            end_reason: Some(reason),
             ..self
         })
     }
@@ -172,6 +177,10 @@ impl Subscription {
 
     pub fn ends_at(&self) -> Option<DateTime<Utc>> {
         self.ends_at
+    }
+
+    pub fn end_reason(&self) -> Option<EndReason> {
+        self.end_reason
     }
 
     pub fn is_open(&self) -> bool {
@@ -233,7 +242,7 @@ mod tests {
         let subscription = open_at(5);
         let id = subscription.id();
 
-        let closed = subscription.close(at(9, 12)).unwrap();
+        let closed = subscription.close(at(9, 12), EndReason::Deletion).unwrap();
 
         assert_eq!(closed.id(), id);
         assert_eq!(closed.ends_at(), Some(at(9, 12)));
@@ -241,19 +250,27 @@ mod tests {
     }
 
     #[test]
+    fn closing_keeps_the_reason_it_was_given() {
+        let closed = open_at(5).close(at(9, 12), EndReason::TierChange).unwrap();
+
+        assert_eq!(closed.end_reason(), Some(EndReason::TierChange));
+        assert_eq!(open_at(5).end_reason(), None);
+    }
+
+    #[test]
     fn closing_at_the_start_instant_is_allowed() {
-        let closed = open_at(5).close(at(5, 0)).unwrap();
+        let closed = open_at(5).close(at(5, 0), EndReason::Deletion).unwrap();
 
         assert_eq!(closed.ends_at(), Some(at(5, 0)));
     }
 
     #[test]
     fn closing_twice_names_the_subscription() {
-        let closed = open_at(5).close(at(9, 0)).unwrap();
+        let closed = open_at(5).close(at(9, 0), EndReason::Deletion).unwrap();
         let id = closed.id();
 
         assert_eq!(
-            closed.close(at(10, 0)),
+            closed.close(at(10, 0), EndReason::Deletion),
             Err(BillingError::SubscriptionClosed { id: id.0 })
         );
     }
@@ -261,7 +278,7 @@ mod tests {
     #[test]
     fn closing_before_the_start_is_refused() {
         assert_eq!(
-            open_at(5).close(at(4, 23)),
+            open_at(5).close(at(4, 23), EndReason::Deletion),
             Err(BillingError::SubscriptionEndsBeforeStart)
         );
     }
@@ -291,6 +308,7 @@ mod tests {
             terms: terms(4900),
             starts_at: at(5, 0),
             ends_at: Some(at(4, 0)),
+            end_reason: None,
         };
 
         assert_eq!(
@@ -310,6 +328,7 @@ mod tests {
             terms: terms(4900),
             starts_at: at(5, 0),
             ends_at: Some(at(5, 0)),
+            end_reason: None,
         };
 
         assert!(Subscription::try_from(parts).is_ok());
@@ -317,7 +336,7 @@ mod tests {
 
     #[test]
     fn parts_rebuild_the_subscription_they_came_from() {
-        let closed = open_at(5).close(at(9, 0)).unwrap();
+        let closed = open_at(5).close(at(9, 0), EndReason::Deletion).unwrap();
 
         let parts = SubscriptionParts {
             id: closed.id(),
@@ -326,6 +345,7 @@ mod tests {
             terms: closed.terms().clone(),
             starts_at: closed.starts_at(),
             ends_at: closed.ends_at(),
+            end_reason: closed.end_reason(),
         };
 
         assert_eq!(Subscription::try_from(parts), Ok(closed));
@@ -342,7 +362,7 @@ mod tests {
 
     #[test]
     fn a_closed_subscription_is_valid_until_its_end_exclusive() {
-        let closed = open_at(5).close(at(9, 0)).unwrap();
+        let closed = open_at(5).close(at(9, 0), EndReason::Deletion).unwrap();
 
         assert!(closed.is_valid_at(at(8, 23)));
         assert!(!closed.is_valid_at(at(9, 0)));
@@ -359,7 +379,7 @@ mod tests {
 
     #[test]
     fn the_segment_of_a_closed_subscription_stops_at_its_end() {
-        let closed = open_at(5).close(at(9, 0)).unwrap();
+        let closed = open_at(5).close(at(9, 0), EndReason::Deletion).unwrap();
 
         let segment = closed.segment(at(1, 0), at(30, 0)).unwrap();
 
@@ -369,7 +389,7 @@ mod tests {
 
     #[test]
     fn the_segment_is_cut_to_the_window() {
-        let closed = open_at(5).close(at(25, 0)).unwrap();
+        let closed = open_at(5).close(at(25, 0), EndReason::Deletion).unwrap();
 
         let segment = closed.segment(at(10, 0), at(20, 0)).unwrap();
 
@@ -379,7 +399,7 @@ mod tests {
 
     #[test]
     fn there_is_no_segment_outside_the_window() {
-        let closed = open_at(5).close(at(9, 0)).unwrap();
+        let closed = open_at(5).close(at(9, 0), EndReason::Deletion).unwrap();
 
         assert_eq!(closed.segment(at(9, 0), at(30, 0)), None);
         assert_eq!(closed.segment(at(10, 0), at(30, 0)), None);
@@ -388,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_subscription_closed_at_its_start_has_no_segment() {
-        let closed = open_at(5).close(at(5, 0)).unwrap();
+        let closed = open_at(5).close(at(5, 0), EndReason::Deletion).unwrap();
 
         assert_eq!(closed.segment(at(1, 0), at(30, 0)), None);
     }

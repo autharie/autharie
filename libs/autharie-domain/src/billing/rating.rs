@@ -3,7 +3,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::billing::{
-    BillingPeriod, Money,
+    BillingCadence, BillingPeriod, EndReason, Money,
     statement::StatementLine,
     subscription::{Segment, Subscription},
 };
@@ -11,18 +11,20 @@ use crate::billing::{
 pub fn rate(
     period: BillingPeriod,
     first_period: BillingPeriod,
+    cadence: BillingCadence,
     subscriptions: &[Subscription],
 ) -> Vec<StatementLine> {
     if period < first_period {
         return Vec::new();
     }
 
-    lines_until(period, subscriptions, period.ends_at())
+    lines_until(period, cadence, subscriptions, period.ends_at())
 }
 
 pub fn estimate(
     period: BillingPeriod,
     first_period: BillingPeriod,
+    cadence: BillingCadence,
     subscriptions: &[Subscription],
     now: DateTime<Utc>,
 ) -> Vec<StatementLine> {
@@ -30,18 +32,19 @@ pub fn estimate(
         return Vec::new();
     }
 
-    lines_until(period, subscriptions, period.ends_at().min(now))
+    lines_until(period, cadence, subscriptions, period.ends_at().min(now))
 }
 
 fn lines_until(
     period: BillingPeriod,
+    cadence: BillingCadence,
     subscriptions: &[Subscription],
     until: DateTime<Utc>,
 ) -> Vec<StatementLine> {
     let mut lines: Vec<StatementLine> = subscriptions
         .iter()
         .filter(|subscription| subscription.terms().is_billable())
-        .filter_map(|subscription| line_of(subscription, period, until))
+        .filter_map(|subscription| line_of(subscription, period, cadence, until))
         .collect();
 
     lines.sort_by_key(|line| {
@@ -59,11 +62,19 @@ fn lines_until(
 fn line_of(
     subscription: &Subscription,
     period: BillingPeriod,
+    cadence: BillingCadence,
     until: DateTime<Utc>,
 ) -> Option<StatementLine> {
-    let segment = subscription
-        .segment(period.starts_at(), until)
-        .filter(|segment| segment.seconds() > 0)?;
+    let segment = if cadence == BillingCadence::Monthly && runs_to_the_end(subscription, period) {
+        Segment {
+            starts_at: subscription.starts_at().max(period.starts_at()),
+            ends_at: period.ends_at(),
+        }
+        .into()
+    } else {
+        subscription.segment(period.starts_at(), until)
+    }
+    .filter(|segment| segment.seconds() > 0)?;
     let covered_seconds = segment.seconds();
     let terms = subscription.terms();
 
@@ -79,6 +90,15 @@ fn line_of(
             .monthly_price
             .prorate(covered_seconds, period.seconds()),
     })
+}
+
+fn runs_to_the_end(subscription: &Subscription, period: BillingPeriod) -> bool {
+    match subscription.ends_at() {
+        None => true,
+        Some(ends_at) => {
+            subscription.end_reason() == Some(EndReason::Deletion) && ends_at > period.starts_at()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -167,6 +187,7 @@ mod tests {
             terms: terms(price),
             starts_at,
             ends_at,
+            end_reason: None,
         })
         .unwrap()
     }
@@ -179,7 +200,12 @@ mod tests {
     fn a_subscription_opened_mid_month_is_invoiced_for_the_seconds_left() {
         let subscriptions = [open(4900, at(2026, 11, 10, 12, 30, 15))];
 
-        let lines = rate(november(), january(), &subscriptions);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &subscriptions,
+        );
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].starts_at, at(2026, 11, 10, 12, 30, 15));
@@ -198,14 +224,27 @@ mod tests {
         let ends_at = at(2026, 11, 10, 10, 0, 0) + chrono::Duration::milliseconds(700);
         let subscriptions = [subscription(deployment(7), 4900, starts_at, Some(ends_at))];
 
-        assert!(rate(november(), january(), &subscriptions).is_empty());
+        assert!(
+            rate(
+                november(),
+                january(),
+                BillingCadence::Hourly,
+                &subscriptions
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn a_subscription_held_all_month_is_invoiced_its_whole_price() {
         let subscriptions = [open(4900, at(2026, 9, 3, 8, 0, 0))];
 
-        let lines = rate(november(), january(), &subscriptions);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &subscriptions,
+        );
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].covered_seconds, november().seconds());
@@ -219,9 +258,14 @@ mod tests {
         let before = subscription(deployment(7), 2900, at(2026, 10, 1, 0, 0, 0), None);
         let switch = at(2026, 11, 10, 8, 0, 0);
         let after = before.successor(terms(9900), switch);
-        let before = before.close(switch).unwrap();
+        let before = before.close(switch, EndReason::TierChange).unwrap();
 
-        let lines = rate(november(), january(), &[after, before]);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &[after, before],
+        );
 
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].monthly_price, Money::from_minor(2900));
@@ -247,7 +291,12 @@ mod tests {
             Some(deleted),
         )];
 
-        let lines = rate(november(), january(), &subscriptions);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &subscriptions,
+        );
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].ends_at, deleted);
@@ -262,7 +311,15 @@ mod tests {
             subscription(deployment(8), 0, at(2026, 11, 2, 0, 0, 0), None),
         ];
 
-        assert_eq!(rate(november(), january(), &subscriptions), Vec::new());
+        assert_eq!(
+            rate(
+                november(),
+                january(),
+                BillingCadence::Hourly,
+                &subscriptions
+            ),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -270,7 +327,12 @@ mod tests {
         let paid = subscription(deployment(8), 4900, at(2026, 10, 1, 0, 0, 0), None);
         let subscriptions = [open(0, at(2026, 10, 1, 0, 0, 0)), paid.clone()];
 
-        let lines = rate(november(), january(), &subscriptions);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &subscriptions,
+        );
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].subscription_id, paid.id());
@@ -281,11 +343,21 @@ mod tests {
         let subscriptions = [open(4900, at(2026, 9, 1, 0, 0, 0))];
 
         assert_eq!(
-            rate(november(), november().next(), &subscriptions),
+            rate(
+                november(),
+                november().next(),
+                BillingCadence::Hourly,
+                &subscriptions
+            ),
             Vec::new()
         );
         assert_eq!(
-            rate(november().previous(), november(), &subscriptions),
+            rate(
+                november().previous(),
+                november(),
+                BillingCadence::Hourly,
+                &subscriptions
+            ),
             Vec::new()
         );
     }
@@ -294,7 +366,12 @@ mod tests {
     fn the_first_period_itself_is_invoiced() {
         let subscriptions = [open(4900, at(2026, 9, 1, 0, 0, 0))];
 
-        let lines = rate(november(), november(), &subscriptions);
+        let lines = rate(
+            november(),
+            november(),
+            BillingCadence::Hourly,
+            &subscriptions,
+        );
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].amount, Money::from_minor(4900));
@@ -306,9 +383,14 @@ mod tests {
         let restarted = at(2026, 11, 20, 0, 0, 0);
         let running = subscription(deployment(7), 4900, at(2026, 10, 1, 0, 0, 0), None);
         let resumed = running.successor(terms(4900), restarted);
-        let running = running.close(stopped).unwrap();
+        let running = running.close(stopped, EndReason::Suspension).unwrap();
 
-        let lines = rate(november(), january(), &[running, resumed]);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &[running, resumed],
+        );
 
         let gap = (restarted - stopped).num_seconds();
         assert_eq!(lines.len(), 2);
@@ -326,7 +408,12 @@ mod tests {
     fn an_exact_half_rounds_up() {
         let subscriptions = [open(4901, at(2026, 11, 16, 0, 0, 0))];
 
-        let lines = rate(november(), january(), &subscriptions);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &subscriptions,
+        );
 
         assert_eq!(lines[0].covered_seconds, 1_296_000);
         assert_eq!(lines[0].amount, Money::from_minor(2451));
@@ -336,8 +423,18 @@ mod tests {
     fn just_under_a_half_rounds_down_and_a_half_rounds_up() {
         let opened = at(2026, 11, 30, 16, 48, 0);
 
-        let below = rate(november(), january(), &[open(4949, opened)]);
-        let half = rate(november(), january(), &[open(4950, opened)]);
+        let below = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &[open(4949, opened)],
+        );
+        let half = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &[open(4950, opened)],
+        );
 
         assert_eq!(below[0].covered_seconds, 25_920);
         assert_eq!(below[0].amount, Money::from_minor(49));
@@ -349,9 +446,14 @@ mod tests {
         let switch = at(2026, 11, 16, 0, 0, 0);
         let first = subscription(deployment(7), 4901, at(2026, 10, 1, 0, 0, 0), None);
         let second = first.successor(terms(4901), switch);
-        let first = first.close(switch).unwrap();
+        let first = first.close(switch, EndReason::TierChange).unwrap();
 
-        let lines = rate(november(), january(), &[first, second]);
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &[first, second],
+        );
 
         assert_eq!(lines[0].amount, Money::from_minor(2451));
         assert_eq!(lines[1].amount, Money::from_minor(2451));
@@ -373,7 +475,15 @@ mod tests {
             open(4900, at(2026, 12, 1, 0, 0, 0)),
         ];
 
-        assert_eq!(rate(november(), january(), &subscriptions), Vec::new());
+        assert_eq!(
+            rate(
+                november(),
+                january(),
+                BillingCadence::Hourly,
+                &subscriptions
+            ),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -390,6 +500,7 @@ mod tests {
         let lines = rate(
             november(),
             january(),
+            BillingCadence::Hourly,
             &[late.clone(), early.clone(), other.clone()],
         );
 
@@ -404,6 +515,7 @@ mod tests {
         let lines = estimate(
             november(),
             january(),
+            BillingCadence::Hourly,
             &subscriptions,
             at(2026, 11, 16, 0, 0, 0),
         );
@@ -427,6 +539,7 @@ mod tests {
         let lines = estimate(
             november(),
             january(),
+            BillingCadence::Hourly,
             &subscriptions,
             at(2026, 11, 16, 0, 0, 0),
         );
@@ -443,6 +556,7 @@ mod tests {
             estimate(
                 november(),
                 january(),
+                BillingCadence::Hourly,
                 &subscriptions,
                 november().starts_at()
             ),
@@ -452,6 +566,7 @@ mod tests {
             estimate(
                 november(),
                 january(),
+                BillingCadence::Hourly,
                 &subscriptions,
                 at(2026, 10, 15, 0, 0, 0)
             ),
@@ -475,10 +590,16 @@ mod tests {
             estimate(
                 november(),
                 january(),
+                BillingCadence::Hourly,
                 &subscriptions,
                 at(2027, 3, 1, 0, 0, 0)
             ),
-            rate(november(), january(), &subscriptions)
+            rate(
+                november(),
+                january(),
+                BillingCadence::Hourly,
+                &subscriptions
+            )
         );
     }
 
@@ -490,6 +611,7 @@ mod tests {
             estimate(
                 november(),
                 november().next(),
+                BillingCadence::Hourly,
                 &subscriptions,
                 at(2026, 11, 16, 0, 0, 0)
             ),
@@ -541,6 +663,264 @@ mod tests {
         assert_eq!(invoice.amount, Money::from_minor(4900));
     }
 
+    fn ended(
+        deployment_id: DeploymentId,
+        price: i64,
+        starts_at: DateTime<Utc>,
+        ends_at: DateTime<Utc>,
+        reason: EndReason,
+    ) -> Subscription {
+        subscription(deployment_id, price, starts_at, None)
+            .close(ends_at, reason)
+            .unwrap()
+    }
+
+    /// @spec-cadence-1
+    #[test]
+    fn monthly_bills_an_open_subscription_from_its_opening_to_the_end_of_the_month() {
+        let subscriptions = [open(4900, at(2026, 11, 18, 0, 0, 0))];
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &subscriptions,
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].starts_at, at(2026, 11, 18, 0, 0, 0));
+        assert_eq!(lines[0].ends_at, at(2026, 12, 1, 0, 0, 0));
+        assert_eq!(lines[0].covered_seconds, 13 * 86_400);
+        assert_eq!(lines[0].amount, Money::from_minor(2123));
+    }
+
+    /// @spec-cadence-2
+    #[test]
+    fn monthly_bills_the_whole_month_to_a_subscription_deleted_on_the_third() {
+        let subscriptions = [ended(
+            deployment(7),
+            4900,
+            at(2026, 9, 10, 0, 0, 0),
+            at(2026, 11, 3, 0, 0, 0),
+            EndReason::Deletion,
+        )];
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &subscriptions,
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].starts_at, november().starts_at());
+        assert_eq!(lines[0].ends_at, november().ends_at());
+        assert_eq!(lines[0].covered_seconds, november().seconds());
+        assert_eq!(lines[0].amount, Money::from_minor(4900));
+    }
+
+    /// @spec-cadence-3
+    #[test]
+    fn monthly_bills_a_first_month_deletion_from_the_opening_to_the_end_of_the_month() {
+        let subscriptions = [ended(
+            deployment(7),
+            4900,
+            at(2026, 11, 18, 0, 0, 0),
+            at(2026, 11, 19, 0, 0, 0),
+            EndReason::Deletion,
+        )];
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &subscriptions,
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].starts_at, at(2026, 11, 18, 0, 0, 0));
+        assert_eq!(lines[0].ends_at, november().ends_at());
+        assert_eq!(lines[0].covered_seconds, 13 * 86_400);
+    }
+
+    /// @spec-cadence-4
+    #[test]
+    fn monthly_prorates_the_old_tier_to_the_change_and_runs_the_new_one_to_the_end() {
+        let before = subscription(deployment(7), 2900, at(2026, 10, 1, 0, 0, 0), None);
+        let switch = at(2026, 11, 10, 8, 0, 0);
+        let after = before.successor(terms(9900), switch);
+        let before = before.close(switch, EndReason::TierChange).unwrap();
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &[after, before],
+        );
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].monthly_price, Money::from_minor(2900));
+        assert_eq!(lines[0].starts_at, november().starts_at());
+        assert_eq!(lines[0].ends_at, switch);
+        assert_eq!(lines[1].monthly_price, Money::from_minor(9900));
+        assert_eq!(lines[1].starts_at, switch);
+        assert_eq!(lines[1].ends_at, november().ends_at());
+        assert_eq!(
+            lines.iter().map(|line| line.covered_seconds).sum::<i64>(),
+            november().seconds()
+        );
+    }
+
+    /// @spec-cadence-5
+    #[test]
+    fn monthly_bills_a_failed_build_for_the_hour_it_lasted() {
+        let created = at(2026, 11, 18, 9, 0, 0);
+        let subscriptions = [ended(
+            deployment(7),
+            4900,
+            created,
+            created + Duration::hours(1),
+            EndReason::BuildFailure,
+        )];
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &subscriptions,
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].starts_at, created);
+        assert_eq!(lines[0].ends_at, created + Duration::hours(1));
+        assert_eq!(lines[0].covered_seconds, 3_600);
+    }
+
+    /// @spec-cadence-6
+    #[test]
+    fn monthly_stops_a_suspended_subscription_on_the_day_of_the_suspension() {
+        let suspended = at(2026, 11, 12, 0, 0, 0);
+        let subscriptions = [ended(
+            deployment(7),
+            4900,
+            at(2026, 10, 1, 0, 0, 0),
+            suspended,
+            EndReason::Suspension,
+        )];
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &subscriptions,
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ends_at, suspended);
+        assert_eq!(lines[0].covered_seconds, 11 * 86_400);
+    }
+
+    /// @spec-cadence-7
+    #[test]
+    fn hourly_stops_a_deleted_subscription_on_the_day_of_the_deletion() {
+        let deleted = at(2026, 11, 3, 0, 0, 0);
+        let subscriptions = [ended(
+            deployment(7),
+            4900,
+            at(2026, 9, 10, 0, 0, 0),
+            deleted,
+            EndReason::Deletion,
+        )];
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &subscriptions,
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ends_at, deleted);
+        assert_eq!(lines[0].covered_seconds, 2 * 86_400);
+    }
+
+    /// @spec-cadence-8
+    #[test]
+    fn monthly_rates_a_subscription_closed_with_no_end_reason_by_the_hour() {
+        let deleted = at(2026, 11, 3, 0, 0, 0);
+        let subscriptions = [subscription(
+            deployment(7),
+            4900,
+            at(2026, 9, 10, 0, 0, 0),
+            Some(deleted),
+        )];
+
+        let lines = rate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &subscriptions,
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ends_at, deleted);
+        assert_eq!(lines[0].covered_seconds, 2 * 86_400);
+    }
+
+    #[test]
+    fn monthly_does_not_bill_a_month_the_deleted_subscription_did_not_touch() {
+        let subscriptions = [ended(
+            deployment(7),
+            4900,
+            at(2026, 9, 10, 0, 0, 0),
+            at(2026, 10, 20, 0, 0, 0),
+            EndReason::Deletion,
+        )];
+
+        assert_eq!(
+            rate(
+                november(),
+                january(),
+                BillingCadence::Monthly,
+                &subscriptions
+            ),
+            Vec::new()
+        );
+    }
+
+    /// @spec-cadence-13
+    #[test]
+    fn a_monthly_estimate_shows_an_open_subscription_up_to_the_end_of_the_month() {
+        let subscriptions = [open(4900, at(2026, 11, 18, 0, 0, 0))];
+
+        let lines = estimate(
+            november(),
+            january(),
+            BillingCadence::Monthly,
+            &subscriptions,
+            at(2026, 11, 20, 0, 0, 0),
+        );
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ends_at, november().ends_at());
+        assert_eq!(lines[0].covered_seconds, 13 * 86_400);
+    }
+
+    #[test]
+    fn an_hourly_estimate_still_stops_at_now() {
+        let subscriptions = [open(4900, at(2026, 11, 18, 0, 0, 0))];
+
+        let lines = estimate(
+            november(),
+            january(),
+            BillingCadence::Hourly,
+            &subscriptions,
+            at(2026, 11, 20, 0, 0, 0),
+        );
+
+        assert_eq!(lines[0].ends_at, at(2026, 11, 20, 0, 0, 0));
+    }
+
     #[derive(Debug, Clone)]
     struct Draw {
         deployment: u8,
@@ -585,6 +965,7 @@ mod tests {
                     ends_at: draw
                         .length
                         .map(|length| starts_at + Duration::seconds(length)),
+                    end_reason: None,
                 })
                 .unwrap()
             })
@@ -607,7 +988,91 @@ mod tests {
             })
     }
 
+    fn reason_strategy() -> impl Strategy<Value = Option<EndReason>> {
+        prop::option::of(prop_oneof![
+            Just(EndReason::Deletion),
+            Just(EndReason::TierChange),
+            Just(EndReason::BuildFailure),
+            Just(EndReason::Suspension),
+        ])
+    }
+
+    type ReasonedDraw = (i64, i64, i64, Option<i64>, Option<EndReason>);
+
+    fn reasoned(period: BillingPeriod, draws: &[ReasonedDraw]) -> Vec<Subscription> {
+        draws
+            .iter()
+            .enumerate()
+            .map(|(index, (deployment_id, price, start, length, reason))| {
+                let starts_at = period.starts_at() + Duration::seconds(*start);
+                let open = Subscription::try_from(SubscriptionParts {
+                    id: SubscriptionId(Uuid::from_u128(index as u128 + 1)),
+                    organisation_id: OrganisationId(Uuid::from_u128(1)),
+                    deployment_id: deployment(*deployment_id as u128 + 1),
+                    terms: terms(*price),
+                    starts_at,
+                    ends_at: None,
+                    end_reason: None,
+                })
+                .unwrap();
+
+                match length {
+                    Some(length) => open
+                        .close(
+                            starts_at + Duration::seconds(*length),
+                            reason.unwrap_or(EndReason::Deletion),
+                        )
+                        .unwrap(),
+                    None => open,
+                }
+            })
+            .collect()
+    }
+
     proptest! {
+        /// @spec-cadence-14
+        #[test]
+        fn monthly_bills_at_least_what_hourly_bills_and_at_most_the_full_price_per_line(
+            period in period_strategy(),
+            draws in prop::collection::vec(
+                (
+                    0i64..4,
+                    1i64..=20_000,
+                    -5_184_000i64..=7_776_000,
+                    prop::option::of(0i64..=5_000_000),
+                    reason_strategy(),
+                ),
+                0..8,
+            ),
+        ) {
+            let subscriptions = reasoned(period, &draws);
+            let monthly = rate(period, period, BillingCadence::Monthly, &subscriptions);
+            let hourly = rate(period, period, BillingCadence::Hourly, &subscriptions);
+
+            prop_assert!(
+                monthly.iter().map(|line| line.amount).sum::<Money>()
+                    >= hourly.iter().map(|line| line.amount).sum::<Money>()
+            );
+
+            for line in &monthly {
+                prop_assert!(line.amount <= line.monthly_price);
+                prop_assert!(line.covered_seconds <= period.seconds());
+                let held = subscriptions
+                    .iter()
+                    .find(|subscription| subscription.id() == line.subscription_id)
+                    .unwrap();
+                prop_assert!(line.starts_at >= held.starts_at());
+            }
+
+            for line in &hourly {
+                let matching = monthly
+                    .iter()
+                    .find(|other| other.subscription_id == line.subscription_id)
+                    .expect("monthly never drops a line hourly bills");
+                prop_assert!(matching.amount >= line.amount);
+            }
+        }
+
         #[test]
         fn rating_is_deterministic_whatever_the_input_order(
             (period, ordered, shuffled) in scenario(),
@@ -616,13 +1081,13 @@ mod tests {
             let first_period = period.previous();
             let now = period.starts_at() + Duration::seconds(now_offset);
 
-            let lines = rate(period, first_period, &ordered);
-            prop_assert_eq!(&lines, &rate(period, first_period, &ordered));
-            prop_assert_eq!(&lines, &rate(period, first_period, &shuffled));
+            let lines = rate(period, first_period, BillingCadence::Hourly, &ordered);
+            prop_assert_eq!(&lines, &rate(period, first_period, BillingCadence::Hourly, &ordered));
+            prop_assert_eq!(&lines, &rate(period, first_period, BillingCadence::Hourly, &shuffled));
 
-            let estimated = estimate(period, first_period, &ordered, now);
-            prop_assert_eq!(&estimated, &estimate(period, first_period, &ordered, now));
-            prop_assert_eq!(&estimated, &estimate(period, first_period, &shuffled, now));
+            let estimated = estimate(period, first_period, BillingCadence::Hourly, &ordered, now);
+            prop_assert_eq!(&estimated, &estimate(period, first_period, BillingCadence::Hourly, &ordered, now));
+            prop_assert_eq!(&estimated, &estimate(period, first_period, BillingCadence::Hourly, &shuffled, now));
         }
 
         #[test]
@@ -660,7 +1125,7 @@ mod tests {
                 })
                 .collect();
 
-            let lines = rate(period, period, &subscriptions);
+            let lines = rate(period, period, BillingCadence::Hourly, &subscriptions);
 
             prop_assert_eq!(
                 lines.iter().map(|line| line.covered_seconds).sum::<i64>(),
@@ -694,7 +1159,7 @@ mod tests {
                 subscriptions.push(subscription(deployment(7), *price, starts_at, closing));
             }
 
-            let lines = rate(period, period, &subscriptions);
+            let lines = rate(period, period, BillingCadence::Hourly, &subscriptions);
 
             prop_assert!(
                 lines.iter().map(|line| line.covered_seconds).sum::<i64>() <= period.seconds()

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE billing_subscriptions SET ends_at = $2, end_reason = $3\n                WHERE id = $1 AND ends_at IS NULL\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "59ebe422251dc1c3864fff5da837759866a704226b3b77d0c41ff326ff0e1ce1"
+}

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT cadence, effective_from\n                FROM billing_cadences\n                WHERE organisation_id = $1 AND effective_from > $2\n                ORDER BY effective_from\n                LIMIT 1\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "cadence",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "effective_from",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "3d12597f3878c016168896e162f420978a115a70cba3163e20a452f5cf774707"
+}

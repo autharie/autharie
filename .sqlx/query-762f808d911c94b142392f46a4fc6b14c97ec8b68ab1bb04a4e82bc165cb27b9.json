@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO billing_cadences (organisation_id, cadence, effective_from)\n                VALUES ($1, $2, $3)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "762f808d911c94b142392f46a4fc6b14c97ec8b68ab1bb04a4e82bc165cb27b9"
+}

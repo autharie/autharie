@@ -17243,6 +17243,180 @@
         ]
       }
     },
+    "/platform/organisations/{organisation_id}/billing-cadence": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read how an organisation is billed",
+        "description": "The cadence in force this month, and the switch that takes effect from the first day of a later month, if one is pending.",
+        "operationId": "get_tenant_billing_cadence_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The cadence in force and the pending switch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingCadenceResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Acting on a tenant is a separate right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "switch how an organisation is billed",
+        "description": "The switch applies from the first day of the next month: the month in progress keeps its cadence. Setting the cadence already in force removes a pending switch.",
+        "operationId": "set_tenant_billing_cadence_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBillingCadenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The cadence in force and the pending switch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingCadenceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such cadence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Acting on a tenant is a separate right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/organisations/{organisation_id}/features": {
       "get": {
         "tags": [
@@ -21704,11 +21878,15 @@
           "email",
           "address",
           "payment_method",
-          "complete"
+          "complete",
+          "cadence"
         ],
         "properties": {
           "address": {
             "$ref": "#/components/schemas/BillingAddressBody"
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/BillingCadence"
           },
           "card": {
             "oneOf": [
@@ -21773,6 +21951,34 @@
           },
           "postal_code": {
             "type": "string"
+          }
+        }
+      },
+      "BillingCadence": {
+        "type": "string",
+        "enum": [
+          "monthly",
+          "hourly"
+        ]
+      },
+      "BillingCadenceResponse": {
+        "type": "object",
+        "required": [
+          "current"
+        ],
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/BillingCadence"
+          },
+          "next": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PendingCadence"
+              }
+            ]
           }
         }
       },
@@ -28336,6 +28542,21 @@
           "failing"
         ]
       },
+      "PendingCadence": {
+        "type": "object",
+        "required": [
+          "cadence",
+          "from"
+        ],
+        "properties": {
+          "cadence": {
+            "$ref": "#/components/schemas/BillingCadence"
+          },
+          "from": {
+            "$ref": "#/components/schemas/BillingPeriod"
+          }
+        }
+      },
       "PendingCredential": {
         "type": "object",
         "required": [
@@ -30214,6 +30435,18 @@
             "type": "string",
             "description": "A real zone rather than an offset: 02:30 local means 02:30 after a\ndaylight saving change too, and an offset cannot say that.",
             "example": "Europe/Paris"
+          }
+        }
+      },
+      "SetBillingCadenceRequest": {
+        "type": "object",
+        "required": [
+          "cadence"
+        ],
+        "properties": {
+          "cadence": {
+            "type": "string",
+            "description": "`monthly` or `hourly`."
           }
         }
       },

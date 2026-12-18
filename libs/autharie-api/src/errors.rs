@@ -887,6 +887,8 @@ impl From<CoreError> for ApiError {
                 | BillingError::InvalidBillingUnit { .. }
                 | BillingError::InvalidPaymentMethodStatus { .. }
                 | BillingError::InvalidStatementStatus { .. }
+                | BillingError::InvalidBillingCadence { .. }
+                | BillingError::InvalidEndReason { .. }
                 | BillingError::InvalidProviderReference { .. },
             )
             | CoreError::Key(
@@ -2032,6 +2034,12 @@ mod tests {
                 value: "x".to_string(),
             },
             BillingError::InvalidStatementStatus {
+                value: "x".to_string(),
+            },
+            BillingError::InvalidBillingCadence {
+                value: "x".to_string(),
+            },
+            BillingError::InvalidEndReason {
                 value: "x".to_string(),
             },
             BillingError::InvalidProviderReference {

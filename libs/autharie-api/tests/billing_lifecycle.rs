@@ -29,8 +29,8 @@ use autharie_core::{
     AutharieService, PlatformCatalog, PostgresClusterQueue,
     backups::{BucketName, StoreEncryption},
     billing::{
-        BillingPeriod, Money, Subscription, SubscriptionId, SubscriptionParts, SubscriptionTerms,
-        TierCode, rate,
+        BillingCadence, BillingPeriod, EndReason, Money, Subscription, SubscriptionId,
+        SubscriptionParts, SubscriptionTerms, TierCode, rate,
     },
     clusters::ClusterQueue,
     dataplane::{
@@ -2743,6 +2743,15 @@ async fn a_failed_build_ends_the_subscription_at_the_failure_and_bills_the_time_
             "{starts_at} to {ends_at}"
         );
 
+        let stored_reason: Option<String> = sqlx::query_scalar(
+            "SELECT end_reason FROM billing_subscriptions WHERE deployment_id = $1",
+        )
+        .bind(deployment)
+        .fetch_one(&installation.pool)
+        .await
+        .expect("the reason");
+        assert_eq!(stored_reason.as_deref(), Some("build_failure"));
+
         let subscription = Subscription::try_from(SubscriptionParts {
             id: SubscriptionId(Uuid::new_v4()),
             organisation_id: OrganisationId(organisation),
@@ -2755,12 +2764,14 @@ async fn a_failed_build_ends_the_subscription_at_the_failure_and_bills_the_time_
             },
             starts_at: *starts_at,
             ends_at: Some(*ends_at),
+            end_reason: Some(EndReason::BuildFailure),
         })
         .expect("a subscription");
         let period = BillingPeriod::containing(*ends_at);
         let lines = rate(
             period,
             BillingPeriod::containing(*starts_at),
+            BillingCadence::Monthly,
             &[subscription],
         );
         let [line] = lines.as_slice() else {

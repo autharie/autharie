@@ -572,6 +572,7 @@ impl Installation {
             "DELETE FROM deployments WHERE organisation_id = $1",
             "DELETE FROM billing_subscriptions WHERE organisation_id = $1",
             "DELETE FROM billing_accounts WHERE organisation_id = $1",
+            "DELETE FROM billing_cadences WHERE organisation_id = $1",
             "DELETE FROM organisations WHERE id = $1",
         ] {
             sqlx::query(statement)
@@ -793,6 +794,14 @@ async fn a_member_who_may_not_manage_billing_changes_nothing() {
 #[tokio::test]
 async fn the_current_month_is_an_estimate_of_what_has_been_used_so_far() {
     scenario(async |installation| {
+        sqlx::query(
+            "INSERT INTO billing_cadences (organisation_id, cadence, effective_from) \
+             VALUES ($1, 'hourly', '2000-01')",
+        )
+        .bind(installation.organisation)
+        .execute(&installation.pool)
+        .await
+        .expect("an hourly organisation");
         let tier = installation.paid_tier(99_900).await;
         let deployment = Uuid::new_v4();
         installation

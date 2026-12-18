@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use crate::{
     CoreError,
     billing::{
-        BillingError, BillingSuspension, BillingSuspensionId, PaymentMethodStatus,
+        BillingError, BillingSuspension, BillingSuspensionId, EndReason, PaymentMethodStatus,
         ProviderCustomerId, ProviderInvoiceId, ProviderPaymentMethodId, Statement, StatementId,
         StatementStatus, Subscription,
         ports::{
@@ -286,7 +286,7 @@ where
             return Ok(());
         };
 
-        let closed = open.close(now)?;
+        let closed = open.close(now, EndReason::Suspension)?;
         self.subscriptions.close(&closed).await
     }
 
@@ -844,6 +844,7 @@ mod tests {
             terms: terms(price),
             starts_at: at(1),
             ends_at,
+            end_reason: None,
         })
         .unwrap()
     }
@@ -1386,6 +1387,13 @@ mod tests {
                 .map(Subscription::deployment_id)
                 .collect::<Vec<_>>()
                 == vec![deployment(3)]
+        }));
+        assert!(fixture.world.with(|world| {
+            world
+                .subscriptions
+                .iter()
+                .filter(|subscription| !subscription.is_open())
+                .all(|subscription| subscription.end_reason() == Some(EndReason::Suspension))
         }));
     }
 

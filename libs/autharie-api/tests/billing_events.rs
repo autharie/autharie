@@ -980,6 +980,13 @@ async fn an_event_nobody_cares_about_is_acknowledged_and_remembered() {
 async fn a_payment_method_the_customer_added_becomes_the_default() {
     scenario("active", "missing", async |installation| {
         let server = MockServer::start();
+        let _card = server.mock(|when, then| {
+            when.method(GET).path("/v1/payment_methods/pm_77");
+            then.status(200).json_body(json!({
+                "id": "pm_77",
+                "card": {"brand": "visa", "last4": "4242", "exp_month": 12, "exp_year": 2030}
+            }));
+        });
         let default = server.mock(|when, then| {
             when.method(POST)
                 .path(format!("/v1/customers/{}", installation.customer))
@@ -1008,6 +1015,13 @@ async fn a_payment_method_the_customer_added_becomes_the_default() {
 async fn a_failure_applying_an_event_records_nothing_so_the_provider_retries() {
     scenario("active", "missing", async |installation| {
         let server = MockServer::start();
+        let _card = server.mock(|when, then| {
+            when.method(GET).path("/v1/payment_methods/pm_88");
+            then.status(200).json_body(json!({
+                "id": "pm_88",
+                "card": {"brand": "visa", "last4": "4242", "exp_month": 12, "exp_year": 2030}
+            }));
+        });
         let path = format!("/v1/customers/{}", installation.customer);
         let mut refusing: Mock<'_> = server.mock(|when, then| {
             when.method(POST).path(path.clone());

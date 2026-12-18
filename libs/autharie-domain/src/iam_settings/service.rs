@@ -642,7 +642,7 @@ mod tests {
     async fn a_closed_subscription_still_decides_what_the_deployment_may_set() {
         let writes = Writes::default();
         let closed = subscription_opening(&[IamFeature::Branding])
-            .close(Utc::now())
+            .close(Utc::now(), crate::billing::EndReason::Deletion)
             .expect("closable");
         let subject = service_holding(
             Some(deployment()),

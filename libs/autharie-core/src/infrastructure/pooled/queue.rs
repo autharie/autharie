@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use autharie_domain::{
     CoreError,
-    billing::lifecycle::SubscriptionLifecycle,
+    billing::{EndReason, lifecycle::SubscriptionLifecycle},
     dataplane::{
         entities::DataPlane,
         ports::DataPlaneRepository,
@@ -64,7 +64,7 @@ async fn close_subscription_of_exclusive(
         PostgresBillingAccountRepository::new(tx),
         AuthariePolicy::new(permissions_in(tx)),
     )
-    .close_open(deployment_id, Utc::now())
+    .close_open(deployment_id, Utc::now(), EndReason::BuildFailure)
     .await?;
 
     Ok(())

@@ -14,6 +14,10 @@ use crate::{
             remove_announcement_image_handler, set_announcement_image_handler,
             unpublish_announcement_handler, update_announcement_handler,
         },
+        billing_cadence::{
+            __path_get_tenant_billing_cadence_handler, __path_set_tenant_billing_cadence_handler,
+            get_tenant_billing_cadence_handler, set_tenant_billing_cadence_handler,
+        },
         build_dataplane::{__path_build_dataplane_handler, build_dataplane_handler},
         dataplane_access::{
             __path_get_dataplane_access_handler, __path_set_dataplane_access_handler,
@@ -78,6 +82,7 @@ use crate::{
 };
 
 pub mod announcements;
+pub mod billing_cadence;
 pub mod build_dataplane;
 pub mod dataplane_access;
 pub mod dataplane_upgrades;
@@ -146,6 +151,8 @@ pub mod signals;
         list_tenants_handler,
         get_tenant_handler,
         move_tenant_plan_handler,
+        get_tenant_billing_cadence_handler,
+        set_tenant_billing_cadence_handler,
         my_rights_handler,
     ),
     tags(
@@ -200,6 +207,8 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(list_tenants_handler)
         .typed_get(get_tenant_handler)
         .typed_put(move_tenant_plan_handler)
+        .typed_get(get_tenant_billing_cadence_handler)
+        .typed_put(set_tenant_billing_cadence_handler)
         .typed_get(my_rights_handler)
         .layer(from_fn_with_state(
             app_state.clone(),

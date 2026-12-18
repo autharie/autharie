@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,\n                       features, starts_at, ends_at\n                FROM billing_subscriptions\n                WHERE organisation_id = $1\n                  AND validity && tstzrange($2, $3, '[)')\n                ORDER BY deployment_id, starts_at\n                ",
+  "query": "\n                SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,\n                       features, starts_at, ends_at, end_reason\n                FROM billing_subscriptions\n                WHERE organisation_id = $1\n                  AND ends_at IS NULL\n                  AND monthly_price_minor > 0\n                ORDER BY deployment_id, starts_at\n                ",
   "describe": {
     "columns": [
       {
@@ -47,13 +47,16 @@
         "ordinal": 8,
         "name": "ends_at",
         "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "end_reason",
+        "type_info": "Text"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Timestamptz",
-        "Timestamptz"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -65,8 +68,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "c5cb6bb369daded0afd4eb1df428c7c896d4e618a5d98a7e91aa3d3d1f1078d5"
+  "hash": "08ad015dba2ee57f0e5d1549e07558d95eed5e1dc9936ef7bb0ab974f6be7263"
 }
