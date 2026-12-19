@@ -13,7 +13,7 @@ use autharie_domain::{
         shape::ClusterShape,
         value_objects::{Capacity, DataPlaneAllocation, DataPlaneId},
     },
-    deployments::{DeploymentStatus, ports::DeploymentRepository},
+    deployments::ports::DeploymentRepository,
     generate_uuid_v7,
 };
 use autharie_macros::repository;
@@ -372,7 +372,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             LEFT JOIN deployments d ON d.id = dp.deployment_id
             WHERE dp.mode = 'exclusive'
               AND dp.status IN ('disabled', 'failed')
-              AND (d.id IS NULL OR d.status = 'deleted')
+              AND d.id IS NULL
               AND (dp.provisioning_claimed_until IS NULL
                    OR dp.provisioning_claimed_until < now())
               AND NOT EXISTS (
@@ -389,7 +389,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .fetch_all(&mut ***tx)
         .await
         .map_err(database_error(
-            "list released exclusive data planes of deleted deployments",
+            "list released exclusive data planes of purged deployments",
         ))?;
 
         Ok(ids.into_iter().map(DataPlaneId).collect())
@@ -406,10 +406,11 @@ impl<'tx> PostgresClusterClaims<'tx> {
         if data_plane.ensure_removable().is_err() {
             return Ok(false);
         }
-        let deployment = PostgresDeploymentRepository::new(&self.tx)
+        if PostgresDeploymentRepository::new(&self.tx)
             .get_by_id(deployment_id)
-            .await?;
-        if deployment.is_some_and(|deployment| deployment.status != DeploymentStatus::Deleted) {
+            .await?
+            .is_some()
+        {
             return Ok(false);
         }
 

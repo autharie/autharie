@@ -1531,6 +1531,14 @@ async fn delete_and_confirm(pool: &PgPool, deployment: DeploymentId) {
     .expect("the deployment was deleted and confirmed");
 }
 
+async fn purge(pool: &PgPool, deployment: DeploymentId) {
+    sqlx::query("DELETE FROM deployments WHERE id = $1")
+        .bind(deployment.0)
+        .execute(pool)
+        .await
+        .expect("the deployment was purged");
+}
+
 async fn disable_plane(pool: &PgPool, id: DataPlaneId) {
     with_tx(pool, db_error, async |tx: SharedTx<'_>| {
         PostgresClusterClaims::new(&tx).disable(&id).await
@@ -1560,7 +1568,8 @@ async fn release(pool: &PgPool, id: DataPlaneId, resource: &ProvisionedResource)
 }
 
 #[tokio::test]
-async fn a_disabled_exclusive_plane_of_a_deleted_deployment_is_removed_with_a_system_audit_entry() {
+async fn a_disabled_exclusive_plane_is_kept_until_its_deployment_is_purged_then_removed_with_a_system_audit_entry()
+ {
     let _serial = COMMITTED.lock().await;
     let Some(pool) = pool().await else { return };
     let account = seed_account(&pool).await;
@@ -1569,6 +1578,12 @@ async fn a_disabled_exclusive_plane_of_a_deleted_deployment_is_removed_with_a_sy
     delete_and_confirm(&pool, deployment).await;
     disable_plane(&pool, plane).await;
     release(&pool, plane, &resource).await;
+
+    assert!(removable(&pool).await.is_empty());
+    assert!(!remove_released(&pool, plane).await);
+    assert!(plane_exists(&pool, plane).await);
+
+    purge(&pool, deployment).await;
 
     assert_eq!(removable(&pool).await, vec![plane]);
     assert!(remove_released(&pool, plane).await);
@@ -1581,13 +1596,17 @@ async fn a_disabled_exclusive_plane_of_a_deleted_deployment_is_removed_with_a_sy
 }
 
 #[tokio::test]
-async fn a_failed_exclusive_plane_of_a_deleted_deployment_is_cleaned_up() {
+async fn a_failed_exclusive_plane_of_a_purged_deployment_is_cleaned_up() {
     let _serial = COMMITTED.lock().await;
     let Some(pool) = pool().await else { return };
     let account = seed_account(&pool).await;
     let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
     fail_plane(&pool, plane).await;
     delete_and_confirm(&pool, deployment).await;
+
+    assert!(removable(&pool).await.is_empty());
+
+    purge(&pool, deployment).await;
 
     assert_eq!(removable(&pool).await, vec![plane]);
     assert!(remove_released(&pool, plane).await);
@@ -1663,6 +1682,7 @@ async fn an_exclusive_plane_still_holding_infrastructure_is_kept_for_the_next_pa
     let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
     let resource = record(&pool, plane, "starter-cluster").await;
     delete_and_confirm(&pool, deployment).await;
+    purge(&pool, deployment).await;
     disable_plane(&pool, plane).await;
 
     assert!(removable(&pool).await.is_empty());
