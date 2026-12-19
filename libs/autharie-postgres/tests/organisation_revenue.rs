@@ -6,7 +6,7 @@ use autharie_domain::{
 };
 use autharie_persistence::{SharedTx, in_scratch_tx};
 use autharie_postgres::revenue::PostgresRevenueRepository;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use uuid::Uuid;
 
 mod support;
@@ -199,7 +199,7 @@ async fn a_deployment_that_never_ran_is_listed_but_earns_nothing() {
 
     let outcome: Result<(), CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
         let repository = PostgresRevenueRepository::new(&tx);
-        let as_of = Utc::now();
+        let as_of = Utc::now().trunc_subsecs(6);
         let day = |days: i64| as_of - Duration::days(days);
         let tier = format!("pro-{}", Uuid::new_v4().simple());
         a_tier(&tx, &tier, 900).await?;
@@ -239,7 +239,7 @@ async fn an_ended_subscription_is_listed_with_its_reason_but_not_in_the_mrr() {
 
     let outcome: Result<(), CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
         let repository = PostgresRevenueRepository::new(&tx);
-        let as_of = Utc::now();
+        let as_of = Utc::now().trunc_subsecs(6);
         let day = |days: i64| as_of - Duration::days(days);
         let tier = format!("pro-{}", Uuid::new_v4().simple());
         let free = format!("free-{}", Uuid::new_v4().simple());
@@ -327,7 +327,7 @@ async fn another_organisations_rows_are_ignored() {
 
     let outcome: Result<(), CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
         let repository = PostgresRevenueRepository::new(&tx);
-        let as_of = Utc::now();
+        let as_of = Utc::now().trunc_subsecs(6);
         let tier = format!("pro-{}", Uuid::new_v4().simple());
         a_tier(&tx, &tier, 900).await?;
         let (ours, _) = an_organisation(&tx, false).await?;
@@ -368,7 +368,7 @@ async fn a_purged_deployment_has_no_name_but_keeps_its_subscription() {
 
     let outcome: Result<(), CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
         let repository = PostgresRevenueRepository::new(&tx);
-        let as_of = Utc::now();
+        let as_of = Utc::now().trunc_subsecs(6);
         let tier = format!("pro-{}", Uuid::new_v4().simple());
         a_tier(&tx, &tier, 900).await?;
         let (organisation, _) = an_organisation(&tx, false).await?;
