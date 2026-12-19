@@ -22,9 +22,17 @@ pub struct AuditEntryId(pub Uuid);
 /// made for a narrower purpose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub enum AuditActor {
-    User { user_id: Uuid },
+    /// `agent` is the client id of the AI agent that made the call with a
+    /// token exchanged from this user's, when one did.
+    User {
+        user_id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
     System,
-    Api { client_id: String },
+    Api {
+        client_id: String,
+    },
 }
 
 /// Namespaced, like `action::ActionType` (e.g. `"deployment.maintenance_window.updated"`).
@@ -197,6 +205,7 @@ mod tests {
             OrganisationId(Uuid::new_v4()),
             AuditActor::User {
                 user_id: Uuid::new_v4(),
+                agent: None,
             },
             AuditAction("deployment.maintenance_window.updated".to_string()),
             AuditTarget {
@@ -213,6 +222,7 @@ mod tests {
         let system = AuditActor::System;
         let human = AuditActor::User {
             user_id: Uuid::new_v4(),
+            agent: None,
         };
 
         assert_ne!(system, human);

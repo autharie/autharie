@@ -21427,16 +21427,24 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "`agent` is the client id of the AI agent that made the call with a\ntoken exchanged from this user's, when one did.",
             "required": [
               "User"
             ],
             "properties": {
               "User": {
                 "type": "object",
+                "description": "`agent` is the client id of the AI agent that made the call with a\ntoken exchanged from this user's, when one did.",
                 "required": [
                   "user_id"
                 ],
                 "properties": {
+                  "agent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "user_id": {
                     "type": "string",
                     "format": "uuid"
@@ -24834,11 +24842,18 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "`agent` is the client id of the AI agent that made the call with a\ntoken exchanged from this operator's, when one did.",
             "required": [
               "subject",
               "kind"
             ],
             "properties": {
+              "agent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "type": "string",
                 "enum": [
@@ -24911,7 +24926,10 @@
           "announcement.image_removed",
           "announcement.deleted",
           "location.set",
-          "location.removed"
+          "location.removed",
+          "offer.created",
+          "offer.updated",
+          "offer.deleted"
         ]
       },
       "FleetAuditEntry": {
@@ -25050,6 +25068,24 @@
               },
               "region": {
                 "$ref": "#/components/schemas/Region"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code",
+              "kind"
+            ],
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/TierCode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "offer"
+                ]
               }
             }
           }

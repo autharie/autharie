@@ -128,6 +128,7 @@ async fn an_entry_survives_a_round_trip() {
     let written = fixture.entry(
         AuditActor::User {
             user_id: fixture.user_id,
+            agent: None,
         },
         "deployment.maintenance_window.updated",
         Some(change.clone()),
@@ -152,7 +153,8 @@ async fn an_entry_survives_a_round_trip() {
     assert_eq!(
         found.actor,
         AuditActor::User {
-            user_id: fixture.user_id
+            user_id: fixture.user_id,
+            agent: None,
         }
     );
     assert_eq!(
@@ -351,4 +353,76 @@ async fn an_api_actor_round_trips_its_client_id() {
             client_id: "herald-service".to_string()
         }
     );
+}
+
+#[tokio::test]
+async fn the_agent_that_acted_for_a_user_round_trips() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let fixture = Fixture::new("agent-round-trip");
+    clean(&pool, &fixture).await;
+    seed(&pool, &fixture).await;
+
+    let acting_alone = fixture.entry(
+        AuditActor::User {
+            user_id: fixture.user_id,
+            agent: None,
+        },
+        "organisation.plan.changed",
+        None,
+        now() - chrono::Duration::seconds(1),
+    );
+    let through_agent = fixture.entry(
+        AuditActor::User {
+            user_id: fixture.user_id,
+            agent: Some("ops-agent".to_string()),
+        },
+        "organisation.plan.changed",
+        None,
+        now(),
+    );
+
+    let result: Result<AuditBatch, CoreError> = with_tx(&pool, map_err, async |tx| {
+        let audit = PostgresAuditRepository::new(&tx);
+        audit.append(acting_alone.clone()).await?;
+        audit.append(through_agent.clone()).await?;
+        audit
+            .list_for_organisation(fixture.organisation_id, None, 10)
+            .await
+    })
+    .await;
+
+    let batch = result.expect("committed");
+    clean(&pool, &fixture).await;
+
+    assert_eq!(batch.entries.len(), 2);
+    assert_eq!(batch.entries[0].actor, through_agent.actor);
+    assert_eq!(batch.entries[1].actor, acting_alone.actor);
+}
+
+#[tokio::test]
+async fn the_table_refuses_an_agent_on_a_system_entry() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let fixture = Fixture::new("agent-on-system");
+    clean(&pool, &fixture).await;
+    seed(&pool, &fixture).await;
+
+    let refused = sqlx::query(
+        "INSERT INTO audit_log \
+         (id, organisation_id, actor_type, actor_agent_client_id, action, target_kind, \
+          target_id, recorded_at) \
+         VALUES ($1, $2, 'system', 'ops-agent', 'organisation.plan.changed', 'organisation', \
+          $2, now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fixture.organisation_id.0)
+    .execute(&pool)
+    .await;
+
+    clean(&pool, &fixture).await;
+
+    assert!(refused.is_err());
 }

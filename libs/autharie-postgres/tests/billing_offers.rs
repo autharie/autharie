@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use autharie_auth::Identity;
 use autharie_domain::{
     CoreError,
+    audit::fleet::{FleetActor, FleetAuditAction, FleetTarget, ports::FleetAuditRepository},
     billing::{
         BillingError, BillingUnit, CatalogueOffer, CatalogueRefs, Money, OfferVisibility,
         PaymentCatalogue, ProviderPriceId, ProviderProductId, TierCode, TierLimits,
@@ -15,7 +16,10 @@ use autharie_domain::{
     quotas::ports::QuotaRepository,
 };
 use autharie_persistence::{SharedTx, in_scratch_tx, with_tx};
-use autharie_postgres::{billing::PostgresTierRepository, quotas::PostgresQuotaRepository};
+use autharie_postgres::{
+    audit::PostgresFleetAuditRepository, billing::PostgresTierRepository,
+    quotas::PostgresQuotaRepository,
+};
 use uuid::Uuid;
 
 mod support;
@@ -174,6 +178,7 @@ async fn an_offer_is_stored_updated_counted_and_deleted() {
             PostgresTierRepository::new(&tx),
             Catalogue::working(),
             Operator,
+            PostgresFleetAuditRepository::new(&tx),
         );
         let tiers = PostgresTierRepository::new(&tx);
 
@@ -239,12 +244,117 @@ async fn an_offer_is_stored_updated_counted_and_deleted() {
 }
 
 #[tokio::test]
+async fn creating_updating_and_deleting_an_offer_each_leave_an_entry_in_the_fleet_trail() {
+    let Some(()) = scratch(async |tx| {
+        let service = OfferAdminServiceImpl::new(
+            PostgresTierRepository::new(&tx),
+            Catalogue::working(),
+            Operator,
+            PostgresFleetAuditRepository::new(&tx),
+        );
+        let agent = Identity::User(autharie_auth::User {
+            scopes: Vec::new(),
+            act: Some(autharie_auth::Actor {
+                sub: None,
+                client_id: Some("ops-agent".to_string()),
+            }),
+            id: "operator-1".to_string(),
+            username: "operator".to_string(),
+            email: None,
+            name: None,
+            roles: vec![],
+        });
+
+        service.create_offer(agent.clone(), new_offer()).await?;
+        service
+            .update_offer(
+                agent.clone(),
+                code(),
+                OfferChanges {
+                    name: Some("Renamed".to_string()),
+                    ..OfferChanges::default()
+                },
+            )
+            .await?;
+        service.delete_offer(agent, code()).await?;
+
+        let trail = PostgresFleetAuditRepository::new(&tx)
+            .list(None, 200)
+            .await?;
+        let mut mine: Vec<_> = trail
+            .entries
+            .iter()
+            .filter(|entry| entry.target == FleetTarget::Offer { code: code() })
+            .collect();
+        mine.sort_by_key(|entry| entry.recorded_at);
+
+        assert_eq!(
+            mine.iter().map(|entry| entry.action).collect::<Vec<_>>(),
+            [
+                FleetAuditAction::OfferCreated,
+                FleetAuditAction::OfferUpdated,
+                FleetAuditAction::OfferDeleted
+            ]
+        );
+        for entry in &mine {
+            assert_eq!(
+                entry.actor,
+                FleetActor::Operator {
+                    subject: "operator-1".to_string(),
+                    agent: Some("ops-agent".to_string()),
+                }
+            );
+        }
+        let updated = mine[1].change.as_ref().expect("a change");
+        assert_eq!(updated.before()["name"], "Editor offer");
+        assert_eq!(updated.after()["name"], "Renamed");
+
+        Ok(())
+    })
+    .await
+    else {
+        return;
+    };
+}
+
+#[tokio::test]
+async fn a_catalogue_failure_leaves_no_entry_in_the_fleet_trail() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let outcome = with_tx(&pool, map_err, async |tx| {
+        let trail = PostgresFleetAuditRepository::new(&tx);
+        let failing = OfferAdminServiceImpl::new(
+            PostgresTierRepository::new(&tx),
+            Catalogue::failing(),
+            Operator,
+            PostgresFleetAuditRepository::new(&tx),
+        );
+
+        assert!(failing.create_offer(caller(), new_offer()).await.is_err());
+
+        let entries = trail.list(None, 200).await?.entries;
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.target != FleetTarget::Offer { code: code() })
+        );
+        Err::<(), _>(CoreError::InternalError("rolled back".to_string()))
+    })
+    .await;
+
+    assert!(outcome.is_err());
+}
+
+#[tokio::test]
 async fn an_availability_is_stored_and_read_back() {
     let Some(()) = scratch(async |tx| {
         let service = OfferAdminServiceImpl::new(
             PostgresTierRepository::new(&tx),
             Catalogue::working(),
             Operator,
+            PostgresFleetAuditRepository::new(&tx),
         );
         let tiers = PostgresTierRepository::new(&tx);
 
@@ -296,6 +406,7 @@ async fn a_catalogue_failure_leaves_nothing_behind_once_the_unit_of_work_is_drop
             PostgresTierRepository::new(&tx),
             Catalogue::working(),
             Operator,
+            PostgresFleetAuditRepository::new(&tx),
         );
         working.create_offer(caller(), new_offer()).await?;
         assert!(tiers.find(&code()).await?.is_some());
@@ -304,6 +415,7 @@ async fn a_catalogue_failure_leaves_nothing_behind_once_the_unit_of_work_is_drop
             PostgresTierRepository::new(&tx),
             Catalogue::failing(),
             Operator,
+            PostgresFleetAuditRepository::new(&tx),
         )
         .update_offer(
             caller(),
@@ -356,6 +468,7 @@ async fn the_migration_keeps_the_legacy_rows_legacy_and_their_quotas_unchanged()
             PostgresTierRepository::new(&tx),
             Catalogue::working(),
             Operator,
+            PostgresFleetAuditRepository::new(&tx),
         );
         service.create_offer(caller(), new_offer()).await?;
         let on_editor = DeploymentId(Uuid::new_v4());

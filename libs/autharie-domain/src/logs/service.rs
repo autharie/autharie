@@ -533,7 +533,7 @@ mod tests {
         let written = audit.0.lock().expect("not poisoned");
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].action.0, "deployment.logs.read");
-        assert!(matches!(written[0].actor, AuditActor::User { user_id } if user_id == USER));
+        assert!(matches!(written[0].actor, AuditActor::User { user_id, .. } if user_id == USER));
         assert_eq!(written[0].target.id, DEPLOYMENT);
     }
 
