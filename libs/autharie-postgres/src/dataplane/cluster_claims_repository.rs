@@ -1,13 +1,30 @@
 use autharie_domain::{
     CoreError,
+    audit::{
+        AuditChange,
+        fleet::{
+            FleetActor, FleetAuditAction, FleetAuditEntry, FleetAuditEntryId, FleetTarget,
+            ports::FleetAuditRepository,
+        },
+    },
     dataplane::{
         entities::DataPlane,
+        ports::{DataPlaneRepository, Removal},
         shape::ClusterShape,
-        value_objects::{Capacity, DataPlaneId},
+        value_objects::{Capacity, DataPlaneAllocation, DataPlaneId},
     },
+    deployments::{DeploymentStatus, ports::DeploymentRepository},
+    generate_uuid_v7,
 };
 use autharie_macros::repository;
 use autharie_persistence::SharedTx;
+use chrono::Utc;
+use serde_json::json;
+
+use crate::{
+    audit::PostgresFleetAuditRepository, dataplane::PostgresDataPlaneRepository,
+    deployments::PostgresDeploymentRepository,
+};
 
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[repository(domain = ClusterClaims, backend = Postgres)]
@@ -344,6 +361,77 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .map_err(database_error("list data planes to tear down"))?;
 
         Ok(ids.into_iter().map(DataPlaneId).collect())
+    }
+
+    pub async fn removable(&self, limit: i64) -> Result<Vec<DataPlaneId>, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let ids = sqlx::query_scalar!(
+            r#"
+            SELECT dp.id AS "id!"
+            FROM data_planes dp
+            LEFT JOIN deployments d ON d.id = dp.deployment_id
+            WHERE dp.mode = 'exclusive'
+              AND dp.status IN ('disabled', 'failed')
+              AND (d.id IS NULL OR d.status = 'deleted')
+              AND (dp.provisioning_claimed_until IS NULL
+                   OR dp.provisioning_claimed_until < now())
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM cluster_inventory ci
+                  WHERE ci.data_plane_id = dp.id
+                    AND ci.released_at IS NULL
+              )
+            ORDER BY dp.created_at
+            LIMIT $1
+            "#,
+            limit
+        )
+        .fetch_all(&mut ***tx)
+        .await
+        .map_err(database_error(
+            "list released exclusive data planes of deleted deployments",
+        ))?;
+
+        Ok(ids.into_iter().map(DataPlaneId).collect())
+    }
+
+    pub async fn remove_released(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
+        let data_planes = PostgresDataPlaneRepository::new(&self.tx);
+        let Some(data_plane) = data_planes.find_by_id(id).await? else {
+            return Ok(false);
+        };
+        let DataPlaneAllocation::Exclusive { deployment_id, .. } = data_plane.allocation else {
+            return Ok(false);
+        };
+        if data_plane.ensure_removable().is_err() {
+            return Ok(false);
+        }
+        let deployment = PostgresDeploymentRepository::new(&self.tx)
+            .get_by_id(deployment_id)
+            .await?;
+        if deployment.is_some_and(|deployment| deployment.status != DeploymentStatus::Deleted) {
+            return Ok(false);
+        }
+
+        match data_planes.remove(id).await? {
+            Removal::InfrastructureRemains => Ok(false),
+            Removal::Removed => {
+                PostgresFleetAuditRepository::new(&self.tx)
+                    .append(FleetAuditEntry::record(
+                        FleetAuditEntryId(generate_uuid_v7()),
+                        FleetActor::System,
+                        FleetAuditAction::DataPlaneRemoved,
+                        FleetTarget::DataPlane { id: *id },
+                        Some(AuditChange::new(
+                            json!({ "status": data_plane.status.to_string() }),
+                            json!({ "status": "removed" }),
+                        )?),
+                        Utc::now(),
+                    ))
+                    .await?;
+                Ok(true)
+            }
+        }
     }
 
     pub async fn disable(&self, id: &DataPlaneId) -> Result<bool, CoreError> {

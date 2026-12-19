@@ -1470,3 +1470,245 @@ async fn a_failed_reshape_clears_the_pending_shape_and_keeps_the_plane_as_it_was
     assert!(claim_reshapes(&pool, 3600.0).await.is_empty());
     wipe(&pool).await;
 }
+
+async fn removable(pool: &PgPool) -> Vec<DataPlaneId> {
+    let listed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx).removable(1000).await
+    })
+    .await
+    .expect("the listing ran");
+    mine(pool, listed).await
+}
+
+async fn remove_released(pool: &PgPool, id: DataPlaneId) -> bool {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx).remove_released(&id).await
+    })
+    .await
+    .expect("the removal ran")
+}
+
+async fn plane_exists(pool: &PgPool, id: DataPlaneId) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM data_planes WHERE id = $1)")
+        .bind(id.0)
+        .fetch_one(pool)
+        .await
+        .expect("the existence read ran")
+}
+
+async fn deployment_exists(pool: &PgPool, id: DeploymentId) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deployments WHERE id = $1)")
+        .bind(id.0)
+        .fetch_one(pool)
+        .await
+        .expect("the existence read ran")
+}
+
+async fn removal_entries(pool: &PgPool, id: DataPlaneId) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM fleet_audit_log \
+         WHERE target_dataplane_id = $1 AND action = 'dataplane.removed' \
+           AND actor_type = 'system'",
+    )
+    .bind(id.0)
+    .fetch_one(pool)
+    .await
+    .expect("the audit read ran")
+}
+
+async fn delete_and_confirm(pool: &PgPool, deployment: DeploymentId) {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        let deployments = PostgresDeploymentRepository::new(&tx);
+        deployments.delete(deployment).await?;
+        let mut confirmed = deployments
+            .get_by_id(deployment)
+            .await?
+            .expect("the deployment exists");
+        assert!(confirmed.confirm_deletion(Utc::now()));
+        deployments.update(confirmed).await
+    })
+    .await
+    .expect("the deployment was deleted and confirmed");
+}
+
+async fn disable_plane(pool: &PgPool, id: DataPlaneId) {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx).disable(&id).await
+    })
+    .await
+    .expect("the plane was disabled");
+}
+
+async fn fail_plane(pool: &PgPool, id: DataPlaneId) {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .fail_provisioning(&id, "quota")
+            .await
+    })
+    .await
+    .expect("the plane was failed");
+}
+
+async fn release(pool: &PgPool, id: DataPlaneId, resource: &ProvisionedResource) {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterInventory::new(&tx)
+            .mark_released(&id, resource)
+            .await
+    })
+    .await
+    .expect("the resource was released");
+}
+
+#[tokio::test]
+async fn a_disabled_exclusive_plane_of_a_deleted_deployment_is_removed_with_a_system_audit_entry() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    let resource = record(&pool, plane, "starter-cluster").await;
+    delete_and_confirm(&pool, deployment).await;
+    disable_plane(&pool, plane).await;
+    release(&pool, plane, &resource).await;
+
+    assert_eq!(removable(&pool).await, vec![plane]);
+    assert!(remove_released(&pool, plane).await);
+
+    assert!(!plane_exists(&pool, plane).await);
+    assert!(!deployment_exists(&pool, deployment).await);
+    assert_eq!(removal_entries(&pool, plane).await, 1);
+    assert!(removable(&pool).await.is_empty());
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_failed_exclusive_plane_of_a_deleted_deployment_is_cleaned_up() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    fail_plane(&pool, plane).await;
+    delete_and_confirm(&pool, deployment).await;
+
+    assert_eq!(removable(&pool).await, vec![plane]);
+    assert!(remove_released(&pool, plane).await);
+    assert!(!plane_exists(&pool, plane).await);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn an_exclusive_plane_whose_deployment_row_is_missing_is_removed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    disable_plane(&pool, plane).await;
+    sqlx::query("DELETE FROM deployments WHERE id = $1")
+        .bind(deployment.0)
+        .execute(&pool)
+        .await
+        .expect("the deployment was purged");
+
+    assert_eq!(removable(&pool).await, vec![plane]);
+    assert!(remove_released(&pool, plane).await);
+    assert!(!plane_exists(&pool, plane).await);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn an_exclusive_plane_whose_deployment_is_not_deleted_is_never_removed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (failed_build, deployment) = seed_exclusive_plane(&pool, &account).await;
+    let (disabled, _) = seed_exclusive_plane(&pool, &account).await;
+    fail_plane(&pool, failed_build).await;
+    disable_plane(&pool, disabled).await;
+
+    assert!(removable(&pool).await.is_empty());
+    assert!(!remove_released(&pool, failed_build).await);
+    assert!(!remove_released(&pool, disabled).await);
+
+    assert!(plane_exists(&pool, failed_build).await);
+    assert!(plane_exists(&pool, disabled).await);
+    assert!(deployment_exists(&pool, deployment).await);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn an_exclusive_plane_whose_deployment_is_still_deleting_is_not_removed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    disable_plane(&pool, plane).await;
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .delete(deployment)
+            .await
+    })
+    .await
+    .expect("the deployment was deleted");
+
+    assert!(removable(&pool).await.is_empty());
+    assert!(!remove_released(&pool, plane).await);
+    assert!(plane_exists(&pool, plane).await);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn an_exclusive_plane_still_holding_infrastructure_is_kept_for_the_next_pass() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    let resource = record(&pool, plane, "starter-cluster").await;
+    delete_and_confirm(&pool, deployment).await;
+    disable_plane(&pool, plane).await;
+
+    assert!(removable(&pool).await.is_empty());
+    assert!(!remove_released(&pool, plane).await);
+    assert!(plane_exists(&pool, plane).await);
+    assert_eq!(removal_entries(&pool, plane).await, 0);
+
+    release(&pool, plane, &resource).await;
+
+    assert_eq!(removable(&pool).await, vec![plane]);
+    assert!(remove_released(&pool, plane).await);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn an_active_exclusive_plane_of_a_deleted_deployment_is_not_removed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    make_active(&pool, plane).await;
+    delete_and_confirm(&pool, deployment).await;
+
+    assert!(removable(&pool).await.is_empty());
+    assert!(!remove_released(&pool, plane).await);
+    assert!(plane_exists(&pool, plane).await);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_shared_or_customer_plane_is_never_removed_by_the_cleanup() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let shared_failed = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let shared_disabled = seed_shared_plane(&pool, Some(ClusterBlueprint::Launch)).await;
+    let (customer, customer_deployment) = seed_customer_plane(&pool, &account).await;
+    fail_plane(&pool, shared_failed).await;
+    disable_plane(&pool, shared_disabled).await;
+    delete_and_confirm(&pool, customer_deployment).await;
+    disable_plane(&pool, customer).await;
+
+    assert!(removable(&pool).await.is_empty());
+    for plane in [shared_failed, shared_disabled, customer] {
+        assert!(!remove_released(&pool, plane).await);
+        assert!(plane_exists(&pool, plane).await);
+    }
+    wipe(&pool).await;
+}

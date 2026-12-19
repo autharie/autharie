@@ -771,6 +771,14 @@ impl ClusterQueue for Platform {
             .collect())
     }
 
+    async fn removable(&self, _limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn remove_released(&self, _id: &DataPlaneId) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
     async fn confirm_deleted(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
         let mut state = self.state();
         let Some(DataPlaneAllocation::Customer { deployment_id, .. }) = state

@@ -274,6 +274,22 @@ impl ClusterQueue for PostgresClusterQueue {
         .await
     }
 
+    async fn removable(&self, limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .removable(i64::from(limit))
+                .await
+        })
+        .await
+    }
+
+    async fn remove_released(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx).remove_released(id).await
+        })
+        .await
+    }
+
     async fn claim_reshapes(
         &self,
         lease: Duration,
