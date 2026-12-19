@@ -49,10 +49,11 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
             sqlx::query!(
                 r#"
                 SELECT
-                    COALESCE(SUM(monthly_price_minor), 0)::bigint AS "mrr!",
-                    COUNT(DISTINCT organisation_id) AS "customers!"
-                FROM billing_subscriptions
-                WHERE monthly_price_minor > 0 AND validity @> $1::timestamptz
+                    COALESCE(SUM(s.monthly_price_minor), 0)::bigint AS "mrr!",
+                    COUNT(DISTINCT s.organisation_id) AS "customers!"
+                FROM billing_subscriptions s
+                WHERE s.monthly_price_minor > 0 AND s.validity @> $1::timestamptz
+                  AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                 "#,
                 at,
             )
@@ -85,6 +86,7 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
                     ON s.tier_code = t.code
                     AND s.monthly_price_minor > 0
                     AND s.validity @> $1::timestamptz
+                    AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                 GROUP BY t.code, t.name, t.offer, t.monthly_price_minor, t.availability
                 HAVING COUNT(s.id) > 0 OR t.availability = 'available'
                 "#,
@@ -120,6 +122,7 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
                 FROM unnest($1::timestamptz[]) WITH ORDINALITY AS t(at, position)
                 LEFT JOIN billing_subscriptions s
                     ON s.monthly_price_minor > 0 AND s.validity @> t.at
+                    AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                 GROUP BY t.position
                 ORDER BY t.position
                 "#,
@@ -161,6 +164,7 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
                 JOIN billing_tiers t ON t.code = s.tier_code
                 LEFT JOIN organisations o ON o.id = s.organisation_id AND o.deleted_at IS NULL
                 WHERE s.monthly_price_minor > 0
+                  AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                   AND s.deployment_id IN (
                     SELECT w.deployment_id
                     FROM billing_subscriptions w

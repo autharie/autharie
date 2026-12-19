@@ -225,6 +225,14 @@ impl DeploymentRepository for Platform {
         Ok(false)
     }
 
+    async fn record_first_run(
+        &self,
+        _: &autharie_domain::deployments::DeploymentId,
+        _: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     async fn insert(&self, deployment: Deployment) -> Result<(), CoreError> {
         self.state().deployments.push(deployment);
         Ok(())

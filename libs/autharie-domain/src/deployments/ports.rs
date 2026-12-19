@@ -192,6 +192,12 @@ pub trait DeploymentRepository: Send + Sync {
         before: DateTime<Utc>,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
     fn insert(&self, deployment: Deployment) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn record_first_run(
+        &self,
+        id: &DeploymentId,
+        at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
     fn get_by_id(
         &self,
         deployment_id: DeploymentId,
