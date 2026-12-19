@@ -49,6 +49,9 @@ pub mod custom_domains;
 pub mod exit_surveys;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod activity;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod revenue;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -124,6 +127,7 @@ pub mod registry {
     /// They carry no data and exist only to key the `RepoFor` lookup.
     pub mod domain {
         pub struct Action;
+        pub struct Activity;
         pub struct Agent;
         pub struct Announcement;
         pub struct ApiToken;
@@ -209,6 +213,7 @@ mod registry_completeness {
     #[test]
     fn every_domain_has_a_postgres_repository() {
         assert_registered::<domain::Action>();
+        assert_registered::<domain::Activity>();
         assert_registered::<domain::Agent>();
         assert_registered::<domain::Announcement>();
         assert_registered::<domain::ApiToken>();

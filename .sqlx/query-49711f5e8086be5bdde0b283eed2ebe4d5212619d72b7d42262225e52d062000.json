@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT\n                    s.deployment_id,\n                    d.name AS \"deployment_name?\",\n                    s.tier_code,\n                    t.name AS tier_name,\n                    s.monthly_price_minor,\n                    s.starts_at,\n                    s.ends_at,\n                    s.end_reason,\n                    EXISTS (\n                        SELECT 1 FROM deployment_first_runs f WHERE f.deployment_id = s.deployment_id\n                    ) AS \"ran!\"\n                FROM billing_subscriptions s\n                JOIN billing_tiers t ON t.code = s.tier_code\n                LEFT JOIN deployments d ON d.id = s.deployment_id\n                WHERE s.organisation_id = $1 AND s.monthly_price_minor > 0\n                ORDER BY s.starts_at DESC, s.id\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "deployment_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "deployment_name?",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "tier_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "tier_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "monthly_price_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "starts_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "ends_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "end_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "ran!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "49711f5e8086be5bdde0b283eed2ebe4d5212619d72b7d42262225e52d062000"
+}

@@ -1,9 +1,15 @@
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
 
 use autharie_domain::{
     CoreError,
+    billing::{EndReason, StatementStatus},
     organisation::OrganisationId,
-    revenue::{FailedPayment, Figures, OfferRevenue, SubscriptionRow, ports::RevenueRepository},
+    revenue::{
+        FailedPayment, Figures, OfferRevenue, OrganisationStatement, OrganisationSubscription,
+        SubscriptionRow, ports::RevenueRepository,
+    },
 };
 use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
@@ -13,6 +19,12 @@ fn count(value: i64) -> u64 {
 }
 
 fn failure(what: &str, error: sqlx::Error) -> CoreError {
+    CoreError::DatabaseError {
+        message: format!("Failed to read {what}: {error}"),
+    }
+}
+
+fn unreadable(what: &str, error: impl std::fmt::Display) -> CoreError {
     CoreError::DatabaseError {
         message: format!("Failed to read {what}: {error}"),
     }
@@ -49,10 +61,11 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
             sqlx::query!(
                 r#"
                 SELECT
-                    COALESCE(SUM(monthly_price_minor), 0)::bigint AS "mrr!",
-                    COUNT(DISTINCT organisation_id) AS "customers!"
-                FROM billing_subscriptions
-                WHERE monthly_price_minor > 0 AND validity @> $1::timestamptz
+                    COALESCE(SUM(s.monthly_price_minor), 0)::bigint AS "mrr!",
+                    COUNT(DISTINCT s.organisation_id) AS "customers!"
+                FROM billing_subscriptions s
+                WHERE s.monthly_price_minor > 0 AND s.validity @> $1::timestamptz
+                  AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                 "#,
                 at,
             )
@@ -85,6 +98,7 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
                     ON s.tier_code = t.code
                     AND s.monthly_price_minor > 0
                     AND s.validity @> $1::timestamptz
+                    AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                 GROUP BY t.code, t.name, t.offer, t.monthly_price_minor, t.availability
                 HAVING COUNT(s.id) > 0 OR t.availability = 'available'
                 "#,
@@ -120,6 +134,7 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
                 FROM unnest($1::timestamptz[]) WITH ORDINALITY AS t(at, position)
                 LEFT JOIN billing_subscriptions s
                     ON s.monthly_price_minor > 0 AND s.validity @> t.at
+                    AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                 GROUP BY t.position
                 ORDER BY t.position
                 "#,
@@ -161,6 +176,7 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
                 JOIN billing_tiers t ON t.code = s.tier_code
                 LEFT JOIN organisations o ON o.id = s.organisation_id AND o.deleted_at IS NULL
                 WHERE s.monthly_price_minor > 0
+                  AND EXISTS (SELECT 1 FROM deployment_first_runs r WHERE r.deployment_id = s.deployment_id)
                   AND s.deployment_id IN (
                     SELECT w.deployment_id
                     FROM billing_subscriptions w
@@ -232,5 +248,109 @@ impl RevenueRepository for PostgresRevenueRepository<'_> {
                 at: row.updated_at,
             })
             .collect())
+    }
+
+    async fn organisation_exists(&self, organisation: OrganisationId) -> Result<bool, CoreError> {
+        let row = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query!(
+                r#"SELECT EXISTS (SELECT 1 FROM organisations WHERE id = $1) AS "found!""#,
+                organisation.0,
+            )
+            .fetch_one(&mut ***tx)
+            .await
+        }
+        .map_err(|e| failure("the organisation", e))?;
+
+        Ok(row.found)
+    }
+
+    async fn organisation_statements(
+        &self,
+        organisation: OrganisationId,
+    ) -> Result<Vec<OrganisationStatement>, CoreError> {
+        let rows = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query!(
+                r#"
+                SELECT period, status, total_minor, hosted_invoice_url, updated_at
+                FROM billing_statements
+                WHERE organisation_id = $1
+                ORDER BY period DESC
+                "#,
+                organisation.0,
+            )
+            .fetch_all(&mut ***tx)
+            .await
+        }
+        .map_err(|e| failure("the organisation statements", e))?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(OrganisationStatement {
+                    period: row.period,
+                    status: StatementStatus::from_str(&row.status)
+                        .map_err(|e| unreadable("a statement status", e))?,
+                    total_minor: row.total_minor,
+                    hosted_invoice_url: row.hosted_invoice_url,
+                    updated_at: row.updated_at,
+                })
+            })
+            .collect()
+    }
+
+    async fn organisation_subscriptions(
+        &self,
+        organisation: OrganisationId,
+    ) -> Result<Vec<OrganisationSubscription>, CoreError> {
+        let rows = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query!(
+                r#"
+                SELECT
+                    s.deployment_id,
+                    d.name AS "deployment_name?",
+                    s.tier_code,
+                    t.name AS tier_name,
+                    s.monthly_price_minor,
+                    s.starts_at,
+                    s.ends_at,
+                    s.end_reason,
+                    EXISTS (
+                        SELECT 1 FROM deployment_first_runs f WHERE f.deployment_id = s.deployment_id
+                    ) AS "ran!"
+                FROM billing_subscriptions s
+                JOIN billing_tiers t ON t.code = s.tier_code
+                LEFT JOIN deployments d ON d.id = s.deployment_id
+                WHERE s.organisation_id = $1 AND s.monthly_price_minor > 0
+                ORDER BY s.starts_at DESC, s.id
+                "#,
+                organisation.0,
+            )
+            .fetch_all(&mut ***tx)
+            .await
+        }
+        .map_err(|e| failure("the organisation subscriptions", e))?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(OrganisationSubscription {
+                    deployment_id: row.deployment_id,
+                    deployment_name: row.deployment_name,
+                    tier_code: row.tier_code,
+                    tier_name: row.tier_name,
+                    monthly_price_minor: row.monthly_price_minor,
+                    starts_at: row.starts_at,
+                    ends_at: row.ends_at,
+                    end_reason: row
+                        .end_reason
+                        .as_deref()
+                        .map(EndReason::from_str)
+                        .transpose()
+                        .map_err(|e| unreadable("a subscription end reason", e))?,
+                    ran: row.ran,
+                })
+            })
+            .collect()
     }
 }

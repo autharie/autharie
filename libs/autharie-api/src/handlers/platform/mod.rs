@@ -4,6 +4,7 @@ use utoipa::OpenApi;
 
 use crate::{
     handlers::platform::{
+        activity::{__path_platform_activity_handler, platform_activity_handler},
         announcements::{
             __path_create_announcement_handler, __path_delete_announcement_handler,
             __path_list_platform_announcements_handler, __path_publish_announcement_handler,
@@ -73,7 +74,10 @@ use crate::{
             list_tenant_quotas_handler, set_tenant_quota_handler,
         },
         reshape_dataplane::{__path_reshape_dataplane_handler, reshape_dataplane_handler},
-        revenue::{__path_platform_revenue_handler, platform_revenue_handler},
+        revenue::{
+            __path_platform_organisation_revenue_handler, __path_platform_revenue_handler,
+            platform_organisation_revenue_handler, platform_revenue_handler,
+        },
         shape_options::{__path_shape_options_handler, shape_options_handler},
         signals::{__path_list_signals_handler, list_signals_handler},
     },
@@ -81,6 +85,7 @@ use crate::{
     state::AppState,
 };
 
+pub mod activity;
 pub mod announcements;
 pub mod billing_cadence;
 pub mod build_dataplane;
@@ -128,6 +133,8 @@ pub mod signals;
         get_deployment_uptime_handler,
         exit_survey_summary_handler,
         platform_revenue_handler,
+        platform_organisation_revenue_handler,
+        platform_activity_handler,
         list_estate_deployments_handler,
         list_fleet_audit_log_handler,
         list_platform_features_handler,
@@ -184,6 +191,8 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(get_deployment_uptime_handler)
         .typed_get(exit_survey_summary_handler)
         .typed_get(platform_revenue_handler)
+        .typed_get(platform_organisation_revenue_handler)
+        .typed_get(platform_activity_handler)
         .typed_get(list_estate_deployments_handler)
         .typed_get(list_fleet_audit_log_handler)
         .typed_get(list_platform_features_handler)

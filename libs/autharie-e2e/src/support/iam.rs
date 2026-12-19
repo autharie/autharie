@@ -128,6 +128,14 @@ impl DeploymentRepository for InMemoryDeployments {
         Ok(false)
     }
 
+    async fn record_first_run(
+        &self,
+        _: &autharie_domain::deployments::DeploymentId,
+        _: chrono::DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     async fn insert(&self, _: Deployment) -> Result<(), CoreError> {
         Err(unused())
     }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO deployment_first_runs (deployment_id, first_running_at)\n            VALUES ($1, $2)\n            ON CONFLICT (deployment_id) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "facbc5952da5574b725af3d3c9bc22dd1dae212e89ee860129a65c6a23f1b394"
+}

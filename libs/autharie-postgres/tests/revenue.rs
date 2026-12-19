@@ -72,7 +72,7 @@ async fn an_organisation(tx: &SharedTx<'_>, name: &str) -> Result<OrganisationId
     Ok(organisation_id)
 }
 
-async fn a_subscription(
+async fn a_subscription_never_run(
     tx: &SharedTx<'_>,
     organisation: OrganisationId,
     deployment: Uuid,
@@ -99,6 +99,58 @@ async fn a_subscription(
     .await
     .map_err(map_err)?;
     Ok(())
+}
+
+async fn deleted_by_the_customer(tx: &SharedTx<'_>, deployment: Uuid) -> Result<(), CoreError> {
+    let mut guard = tx.lock().await;
+    sqlx::query(
+        "UPDATE billing_subscriptions SET end_reason = 'deletion' WHERE deployment_id = $1",
+    )
+    .bind(deployment)
+    .execute(&mut ***guard)
+    .await
+    .map_err(map_err)?;
+    Ok(())
+}
+
+async fn a_first_run(
+    tx: &SharedTx<'_>,
+    deployment: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), CoreError> {
+    let mut guard = tx.lock().await;
+    sqlx::query(
+        "INSERT INTO deployment_first_runs (deployment_id, first_running_at) \
+         VALUES ($1, $2) ON CONFLICT (deployment_id) DO NOTHING",
+    )
+    .bind(deployment)
+    .bind(at)
+    .execute(&mut ***guard)
+    .await
+    .map_err(map_err)?;
+    Ok(())
+}
+
+async fn a_subscription(
+    tx: &SharedTx<'_>,
+    organisation: OrganisationId,
+    deployment: Uuid,
+    tier: &str,
+    price: i64,
+    starts_at: DateTime<Utc>,
+    ends_at: Option<DateTime<Utc>>,
+) -> Result<(), CoreError> {
+    a_first_run(tx, deployment, starts_at).await?;
+    a_subscription_never_run(
+        tx,
+        organisation,
+        deployment,
+        tier,
+        price,
+        starts_at,
+        ends_at,
+    )
+    .await
 }
 
 async fn a_failed_statement(
@@ -363,6 +415,141 @@ async fn a_deleted_organisation_has_no_name() {
                 .iter()
                 .any(|payment| payment.organisation_id == organisation)
         );
+        Ok(())
+    })
+    .await;
+
+    outcome.expect("the transaction ran");
+}
+
+#[tokio::test]
+async fn a_deployment_that_never_ran_is_not_revenue() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let outcome: Result<(), CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
+        let repository = PostgresRevenueRepository::new(&tx);
+        let as_of = Utc::now();
+        let window = RevenueWindow::Days30;
+        let from = window.start(as_of);
+
+        let baseline = repository.figures_at(as_of).await?;
+        let tag = Uuid::new_v4().simple().to_string();
+        let tier = format!("never-{tag}");
+        a_tier(&tx, &tier, 900, "hidden").await?;
+        let organisation = an_organisation(&tx, "Waiting").await?;
+        a_subscription_never_run(
+            &tx,
+            organisation,
+            Uuid::new_v4(),
+            &tier,
+            900,
+            as_of - Duration::days(3),
+            None,
+        )
+        .await?;
+        let deleted = Uuid::new_v4();
+        a_subscription_never_run(
+            &tx,
+            organisation,
+            deleted,
+            &tier,
+            900,
+            as_of - Duration::days(20),
+            Some(as_of - Duration::days(10)),
+        )
+        .await?;
+        deleted_by_the_customer(&tx, deleted).await?;
+
+        let current = repository.figures_at(as_of).await?;
+        assert_eq!(current, baseline);
+
+        let offers = repository.offers_at(as_of).await?;
+        assert!(offers.iter().all(|offer| offer.tier_code != tier));
+
+        let instants: Vec<_> = series_instants(as_of, window)
+            .iter()
+            .map(|(_, instant)| *instant)
+            .collect();
+        let over = repository.figures_over(&instants).await?;
+        assert_eq!(*over.last().unwrap(), baseline);
+
+        let subscriptions = repository.subscriptions_around(from, as_of).await?;
+        assert!(
+            subscriptions
+                .iter()
+                .all(|row| row.organisation_id != organisation)
+        );
+        Ok(())
+    })
+    .await;
+
+    outcome.expect("the transaction ran");
+}
+
+#[tokio::test]
+async fn a_deleted_deployment_that_never_ran_is_neither_churn_nor_new_beside_one_that_did() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let outcome: Result<(), CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
+        let repository = PostgresRevenueRepository::new(&tx);
+        let as_of = Utc::now();
+        let window = RevenueWindow::Days30;
+        let from = window.start(as_of);
+
+        let tier = format!("recreated-{}", Uuid::new_v4().simple());
+        a_tier(&tx, &tier, 900, "hidden").await?;
+        let organisation = an_organisation(&tx, "Recreator").await?;
+
+        let deleted = Uuid::new_v4();
+        a_subscription_never_run(
+            &tx,
+            organisation,
+            deleted,
+            &tier,
+            900,
+            as_of - Duration::days(4),
+            Some(as_of - Duration::days(3)),
+        )
+        .await?;
+        deleted_by_the_customer(&tx, deleted).await?;
+        a_subscription(
+            &tx,
+            organisation,
+            Uuid::new_v4(),
+            &tier,
+            900,
+            as_of - Duration::days(3),
+            None,
+        )
+        .await?;
+
+        let current = repository.figures_at(as_of).await?;
+        let previous = repository.figures_at(from).await?;
+        let subscriptions = repository.subscriptions_around(from, as_of).await?;
+        let revenue = Revenue::assemble(RevenueInputs {
+            as_of,
+            window,
+            current,
+            previous,
+            offers: Vec::new(),
+            series: Vec::new(),
+            subscriptions,
+            failed: Vec::new(),
+        });
+
+        let ours: Vec<_> = revenue
+            .events
+            .iter()
+            .filter(|event| event.organisation_id == organisation)
+            .map(|event| (event.kind, event.amount_minor))
+            .collect();
+        assert_eq!(ours, [(EventKind::New, 900)]);
+        assert!(revenue.movement.new_minor >= 900);
+        assert_eq!(revenue.movement.churn_minor, 0);
         Ok(())
     })
     .await;

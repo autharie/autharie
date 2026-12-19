@@ -541,7 +541,17 @@ where
         };
 
         if changed {
+            let ran = matches!(
+                command.outcome,
+                DeploymentOutcome::Running | DeploymentOutcome::RolledBack
+            );
+            let deployment_id = deployment.id;
             self.deployment_repository.update(deployment).await?;
+            if ran {
+                self.deployment_repository
+                    .record_first_run(&deployment_id, now)
+                    .await?;
+            }
         }
 
         Ok(changed)
@@ -1730,6 +1740,9 @@ mod tests {
             .expect_update()
             .times(expect_update)
             .returning(|_| Box::pin(async { Ok(()) }));
+        deployment_repository
+            .expect_record_first_run()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
 
         DataPlaneServiceImpl::new(
             dataplanes,
@@ -1996,6 +2009,90 @@ mod tests {
             .await
             .expect("herald may report");
         assert!(!accepted);
+    }
+
+    fn running_report(deployment: &Deployment) -> ReportDeploymentOutcomeCommand {
+        ReportDeploymentOutcomeCommand {
+            observed_version: None,
+            dataplane_id: deployment.dataplane_id,
+            deployment_id: deployment.id,
+            outcome: DeploymentOutcome::Running,
+            reason: None,
+            upgrade_run_id: None,
+        }
+    }
+
+    fn recording_first_runs(
+        deployment: &Deployment,
+        recorded: Arc<Mutex<Vec<DeploymentId>>>,
+    ) -> DataPlaneServiceImpl<
+        MockDataPlaneRepository,
+        MockDeploymentRepository,
+        Granting,
+        NoIdentities,
+        Recording,
+    > {
+        let mut dataplanes = MockDataPlaneRepository::new();
+        speaking_as(&mut dataplanes, deployment.dataplane_id);
+        let stored = deployment.clone();
+        let mut deployments = MockDeploymentRepository::new();
+        deployments.expect_get_by_id().returning(move |_| {
+            let stored = stored.clone();
+            Box::pin(async move { Ok(Some(stored)) })
+        });
+        deployments
+            .expect_update()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        deployments
+            .expect_record_first_run()
+            .returning(move |id, _| {
+                recorded.lock().unwrap().push(*id);
+                Box::pin(async { Ok(()) })
+            });
+        DataPlaneServiceImpl::new(
+            dataplanes,
+            deployments,
+            Duration::seconds(90),
+            Granting::everything(),
+            None::<NoIdentities>,
+            Recording::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_running_report_that_moves_the_deployment_records_its_first_run() {
+        let mut deployment = deleting_deployment(DataPlaneId(Uuid::new_v4()));
+        deployment.status = crate::deployments::DeploymentStatus::InProgress;
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+
+        let changed = recording_first_runs(&deployment, recorded.clone())
+            .report_outcome(
+                identity("service-account-herald-service"),
+                running_report(&deployment),
+            )
+            .await
+            .expect("herald may report");
+
+        assert!(changed);
+        assert_eq!(*recorded.lock().unwrap(), [deployment.id]);
+    }
+
+    #[tokio::test]
+    async fn a_running_report_that_changes_nothing_records_nothing() {
+        let mut deployment = deleting_deployment(DataPlaneId(Uuid::new_v4()));
+        deployment.status = crate::deployments::DeploymentStatus::Successful;
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+
+        let changed = recording_first_runs(&deployment, recorded.clone())
+            .report_outcome(
+                identity("service-account-herald-service"),
+                running_report(&deployment),
+            )
+            .await
+            .expect("herald may report");
+
+        assert!(!changed);
+        assert!(recorded.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

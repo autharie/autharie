@@ -57,6 +57,16 @@ pub trait ClusterQueue: Send + Sync {
         id: &DataPlaneId,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
+    fn removable(
+        &self,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<DataPlaneId>, CoreError>> + Send;
+
+    fn remove_released(
+        &self,
+        id: &DataPlaneId,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
     fn claim_reshapes(
         &self,
         lease: Duration,

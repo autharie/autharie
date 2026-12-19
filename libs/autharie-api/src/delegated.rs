@@ -128,6 +128,7 @@ const ALLOWLIST: &[(&str, &[Segment])] = &[
 /// plan changes stay with a human, and exit surveys stay out of reach because
 /// their comments are free text written by customers.
 const PLATFORM: &[(&str, &str)] = &[
+    ("GET", "activity"),
     ("GET", "announcements"),
     ("POST", "announcements"),
     ("PATCH", "announcements/*"),
@@ -157,6 +158,7 @@ const PLATFORM: &[(&str, &str)] = &[
     ("PUT", "organisations/*/organisation-quotas/*"),
     ("GET", "organisations/*/quotas"),
     ("PUT", "organisations/*/quotas/*"),
+    ("GET", "organisations/*/revenue"),
     ("GET", "revenue"),
     ("GET", "rights"),
     ("GET", "signals"),

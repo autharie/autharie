@@ -1,3 +1,4 @@
+pub mod organisation;
 pub mod ports;
 pub mod service;
 
@@ -10,6 +11,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::organisation::OrganisationId;
+
+pub use organisation::{OrganisationRevenue, OrganisationStatement, OrganisationSubscription};
 
 pub const RECENT_EVENTS: usize = 20;
 
