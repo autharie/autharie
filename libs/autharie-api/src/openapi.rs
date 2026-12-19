@@ -320,6 +320,7 @@ fn served_paths() -> Vec<&'static str> {
         <platform::signals::SignalsRoute as TypedPath>::PATH,
         <platform::exit_surveys::ExitSurveysRoute as TypedPath>::PATH,
         <platform::revenue::RevenueRoute as TypedPath>::PATH,
+        <platform::revenue::OrganisationRevenueRoute as TypedPath>::PATH,
         <platform::deployment_uptime::DeploymentUptimeRoute as TypedPath>::PATH,
         <platform::deployment_downtime::DeploymentDowntimeRoute as TypedPath>::PATH,
         <platform::dataplane_upgrades::DataplaneUpgradeRoute as TypedPath>::PATH,

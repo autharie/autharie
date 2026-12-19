@@ -3,9 +3,10 @@ use chrono::Utc;
 
 use crate::{
     CoreError,
+    organisation::OrganisationId,
     platform::{PlatformRight, ports::PlatformPolicy},
     revenue::{
-        RECENT_EVENTS, Revenue, RevenueInputs, RevenueWindow, SeriesPoint,
+        OrganisationRevenue, RECENT_EVENTS, Revenue, RevenueInputs, RevenueWindow, SeriesPoint,
         ports::RevenueRepository, series_instants,
     },
 };
@@ -74,6 +75,35 @@ where
             subscriptions,
             failed,
         }))
+    }
+
+    pub async fn organisation_report(
+        &self,
+        identity: Identity,
+        organisation: OrganisationId,
+    ) -> Result<OrganisationRevenue, CoreError> {
+        self.platform
+            .require(identity, PlatformRight::ViewEstate)
+            .await?;
+        self.revenue.snapshot().await?;
+
+        if !self.revenue.organisation_exists(organisation).await? {
+            return Err(CoreError::OrganisationNotFound { id: organisation.0 });
+        }
+
+        let as_of = Utc::now();
+        let statements = self.revenue.organisation_statements(organisation).await?;
+        let subscriptions = self
+            .revenue
+            .organisation_subscriptions(organisation)
+            .await?;
+
+        Ok(OrganisationRevenue::assemble(
+            organisation,
+            as_of,
+            statements,
+            subscriptions,
+        ))
     }
 }
 
@@ -183,5 +213,69 @@ mod tests {
         assert_eq!(last.mrr_minor, revenue.mrr_minor);
         assert_eq!(last.customers, revenue.customers);
         assert_eq!(last.date, revenue.as_of.date_naive());
+    }
+
+    fn organisation_repository(exists: bool) -> MockRevenueRepository {
+        let mut repository = MockRevenueRepository::new();
+        repository
+            .expect_snapshot()
+            .times(1)
+            .returning(|| Box::pin(async { Ok(()) }));
+        repository
+            .expect_organisation_exists()
+            .returning(move |_| Box::pin(async move { Ok(exists) }));
+        repository
+            .expect_organisation_statements()
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        repository
+            .expect_organisation_subscriptions()
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        repository
+    }
+
+    #[tokio::test]
+    async fn spec_organisation_revenue_8_a_caller_without_view_estate_is_refused_and_reads_nothing()
+    {
+        let mut repository = MockRevenueRepository::new();
+        repository.expect_organisation_exists().never();
+        repository.expect_organisation_statements().never();
+        repository.expect_organisation_subscriptions().never();
+
+        let result = RevenueServiceImpl::new(repository, Rights { staff: false })
+            .organisation_report(identity(), OrganisationId::new())
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(CoreError::MissingPlatformRight { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn spec_organisation_revenue_9_an_unknown_organisation_is_not_found() {
+        let organisation = OrganisationId::new();
+
+        let result =
+            RevenueServiceImpl::new(organisation_repository(false), Rights { staff: true })
+                .organisation_report(identity(), organisation)
+                .await;
+
+        assert!(matches!(
+            result,
+            Err(CoreError::OrganisationNotFound { id }) if id == organisation.0
+        ));
+    }
+
+    #[tokio::test]
+    async fn spec_organisation_revenue_10_a_known_organisation_gets_its_report() {
+        let organisation = OrganisationId::new();
+
+        let report = RevenueServiceImpl::new(organisation_repository(true), Rights { staff: true })
+            .organisation_report(identity(), organisation)
+            .await
+            .unwrap();
+
+        assert_eq!(report.organisation_id, organisation);
+        assert_eq!(report.mrr_minor, 0);
     }
 }

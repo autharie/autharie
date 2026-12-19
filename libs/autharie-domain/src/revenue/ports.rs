@@ -5,7 +5,11 @@ use chrono::{DateTime, Utc};
 
 use crate::{
     CoreError,
-    revenue::{FailedPayment, Figures, OfferRevenue, Revenue, RevenueWindow, SubscriptionRow},
+    organisation::OrganisationId,
+    revenue::{
+        FailedPayment, Figures, OfferRevenue, OrganisationRevenue, OrganisationStatement,
+        OrganisationSubscription, Revenue, RevenueWindow, SubscriptionRow,
+    },
 };
 
 #[cfg_attr(test, mockall::automock)]
@@ -39,6 +43,21 @@ pub trait RevenueRepository: Send + Sync {
         to: DateTime<Utc>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<FailedPayment>, CoreError>> + Send;
+
+    fn organisation_exists(
+        &self,
+        organisation: OrganisationId,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn organisation_statements(
+        &self,
+        organisation: OrganisationId,
+    ) -> impl Future<Output = Result<Vec<OrganisationStatement>, CoreError>> + Send;
+
+    fn organisation_subscriptions(
+        &self,
+        organisation: OrganisationId,
+    ) -> impl Future<Output = Result<Vec<OrganisationSubscription>, CoreError>> + Send;
 }
 
 pub trait RevenueService: Send + Sync {
@@ -47,4 +66,10 @@ pub trait RevenueService: Send + Sync {
         identity: Identity,
         window: RevenueWindow,
     ) -> impl Future<Output = Result<Revenue, CoreError>> + Send;
+
+    fn organisation_revenue(
+        &self,
+        identity: Identity,
+        organisation: OrganisationId,
+    ) -> impl Future<Output = Result<OrganisationRevenue, CoreError>> + Send;
 }
