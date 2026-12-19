@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod action;
+mod activity;
 pub mod agents;
 mod announcements;
 mod api_tokens;

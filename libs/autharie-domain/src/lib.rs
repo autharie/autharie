@@ -5,6 +5,7 @@ use uuid::{NoContext, Timestamp, Uuid};
 use crate::dataplane::value_objects::DataPlaneId;
 
 pub mod action;
+pub mod activity;
 pub mod agents;
 pub mod announcements;
 pub mod api_tokens;
@@ -318,6 +319,9 @@ pub enum CoreError {
 
     #[error(transparent)]
     Revenue(#[from] crate::revenue::RevenueError),
+
+    #[error(transparent)]
+    Activity(#[from] crate::activity::ActivityError),
 
     #[error(transparent)]
     ExitSurvey(#[from] crate::exit_surveys::ExitSurveyError),

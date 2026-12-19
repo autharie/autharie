@@ -1,5 +1,6 @@
 use autharie_core::{
     CoreError,
+    activity::ActivityError,
     agents::AgentError,
     announcements::AnnouncementError,
     api_tokens::ApiTokenError,
@@ -707,6 +708,9 @@ impl From<CoreError> for ApiError {
                 reason: value.to_string(),
             },
             CoreError::Revenue(RevenueError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
+            CoreError::Activity(ActivityError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
             CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {
