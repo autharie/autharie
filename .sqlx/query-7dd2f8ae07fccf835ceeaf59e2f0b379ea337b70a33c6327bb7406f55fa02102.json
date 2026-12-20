@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                WITH due AS (\n                    SELECT n.id\n                    FROM signal_notifications n\n                    WHERE n.state = 'pending'\n                      AND n.next_attempt_at <= $1\n                      AND NOT (\n                          n.transition = 'closed'\n                          AND EXISTS (\n                              SELECT 1 FROM signal_notifications o\n                              WHERE o.signal_id = n.signal_id\n                                AND o.transition = 'opened'\n                                AND o.state = 'pending'\n                          )\n                      )\n                    ORDER BY n.created_at, n.id\n                    LIMIT $2\n                    FOR UPDATE OF n SKIP LOCKED\n                )\n                UPDATE signal_notifications\n                SET next_attempt_at = $3\n                FROM due, signals s\n                WHERE signal_notifications.id = due.id\n                  AND s.id = signal_notifications.signal_id\n                RETURNING signal_notifications.id AS \"id!\",\n                          signal_notifications.transition AS \"transition!\",\n                          signal_notifications.attempts AS \"attempts!\",\n                          signal_notifications.created_at AS \"created_at!\",\n                          s.kind AS \"kind!\",\n                          s.message AS \"message!\",\n                          s.opened_at AS \"opened_at!\",\n                          s.closed_at\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "transition!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "attempts!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "message!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "opened_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "closed_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "7dd2f8ae07fccf835ceeaf59e2f0b379ea337b70a33c6327bb7406f55fa02102"
+}

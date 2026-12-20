@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE signal_notifications\n            SET state = 'sent', sent_at = $2, last_error = NULL\n            WHERE id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "51ae0f3880e0d7f628222c80a51cc850b3a3dcb5d317482ba748decc8b7726df"
+}

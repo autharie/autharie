@@ -157,6 +157,7 @@ pub mod registry {
         pub struct Release;
         pub struct Revenue;
         pub struct Signal;
+        pub struct SignalNotification;
         pub struct Smtp;
         pub struct Statement;
         pub struct Support;
@@ -239,6 +240,7 @@ mod registry_completeness {
         assert_registered::<domain::Organisation>();
         assert_registered::<domain::Release>();
         assert_registered::<domain::Signal>();
+        assert_registered::<domain::SignalNotification>();
         assert_registered::<domain::Smtp>();
         assert_registered::<domain::Support>();
         assert_registered::<domain::UpgradeRun>();

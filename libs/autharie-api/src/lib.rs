@@ -44,6 +44,8 @@ pub mod quickwit;
 pub mod response;
 pub mod retention;
 pub mod router;
+pub mod signal_notifier;
+pub mod signal_notifier_worker;
 pub mod state;
 pub mod support;
 pub mod support_worker;
