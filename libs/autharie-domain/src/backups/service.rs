@@ -599,14 +599,20 @@ where
         let mut updates = Vec::new();
 
         for schedule in schedules {
+            let deployment = self.deployments.get_by_id(schedule.deployment_id).await?;
             let backups = self
                 .backups
                 .list_for_deployment(&schedule.deployment_id)
                 .await?;
             let latest_backup_time = backups.first().map(|backup| backup.finished_at);
 
-            let signal_update =
-                determine_backup_signal(schedule.deployment_id, &schedule, latest_backup_time, now);
+            let signal_update = determine_backup_signal(
+                schedule.deployment_id,
+                &schedule,
+                deployment.as_ref(),
+                latest_backup_time,
+                now,
+            );
 
             if signal_update.signal_to_open.is_some() || signal_update.should_close {
                 updates.push(signal_update);
@@ -631,13 +637,10 @@ where
         let mut updates = Vec::new();
 
         for schedule in schedules {
-            let Some(deployment) = self.deployments.get_by_id(schedule.deployment_id).await? else {
-                // Deployment gone since the schedule was read -- nothing to drill.
-                continue;
-            };
+            let deployment = self.deployments.get_by_id(schedule.deployment_id).await?;
 
             let signal_update =
-                determine_drill_signal(schedule.deployment_id, &schedule, &deployment, now);
+                determine_drill_signal(schedule.deployment_id, &schedule, deployment.as_ref(), now);
 
             if signal_update.signal_to_open.is_some() || signal_update.should_close {
                 updates.push(signal_update);
@@ -645,6 +648,29 @@ where
         }
 
         Ok(updates)
+    }
+}
+
+/// The live deployment a backup or drill signal is about, if there still is one.
+///
+/// Deleting a deployment leaves its schedule enabled, so the probes keep
+/// reading it. A deployment gone or being torn down has nothing left to back
+/// up or drill: its signals close instead of reporting on a ghost.
+fn still_running(deployment: Option<&Deployment>) -> Option<&Deployment> {
+    deployment.filter(|deployment| {
+        !matches!(
+            deployment.status,
+            DeploymentStatus::Deleting | DeploymentStatus::Deleted
+        )
+    })
+}
+
+fn closing(deployment_id: DeploymentId, dedup_key_prefix: String) -> BackupSignalUpdate {
+    BackupSignalUpdate {
+        deployment_id,
+        dedup_key_prefix,
+        signal_to_open: None,
+        should_close: true,
     }
 }
 
@@ -658,12 +684,16 @@ where
 fn determine_drill_signal(
     deployment_id: DeploymentId,
     schedule: &BackupSchedule,
-    deployment: &Deployment,
+    deployment: Option<&Deployment>,
     now: DateTime<Utc>,
 ) -> BackupSignalUpdate {
     use crate::backups::drill_schedule::DRILL_INTERVAL;
 
     let dedup_key_drill_overdue = format!("drill-overdue-{}", deployment_id.0);
+
+    let Some(deployment) = still_running(deployment) else {
+        return closing(deployment_id, dedup_key_drill_overdue);
+    };
 
     // A schedule with no drill yet is not overdue the instant it is enabled --
     // `BackupSchedule::default_for` turns backups on for every deployment at
@@ -723,6 +753,7 @@ fn determine_drill_signal(
 fn determine_backup_signal(
     deployment_id: DeploymentId,
     schedule: &BackupSchedule,
+    deployment: Option<&Deployment>,
     latest_backup_time: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> BackupSignalUpdate {
@@ -736,6 +767,10 @@ fn determine_backup_signal(
     let expected_window = cadence_duration + grace_period;
 
     let dedup_key_missing = format!("backup-missing-{}", deployment_id.0);
+
+    if still_running(deployment).is_none() {
+        return closing(deployment_id, dedup_key_missing);
+    }
 
     // A schedule with no backup yet is not overdue the instant it is enabled --
     // `BackupSchedule::default_for` turns backups on for every deployment at
@@ -1620,7 +1655,13 @@ mod tests {
             let now = Utc.with_ymd_and_hms(2026, 9, 12, 12, 0, 0).unwrap();
             let schedule = schedule_created_at(now - Duration::hours(1));
 
-            let update = determine_backup_signal(schedule.deployment_id, &schedule, None, now);
+            let update = determine_backup_signal(
+                schedule.deployment_id,
+                &schedule,
+                Some(&a_deployment()),
+                None,
+                now,
+            );
 
             assert!(update.signal_to_open.is_none());
             assert!(update.should_close);
@@ -1634,7 +1675,13 @@ mod tests {
             // Daily cadence: 24h + 12h grace = 36h window.
             let schedule = schedule_created_at(now - Duration::hours(40));
 
-            let update = determine_backup_signal(schedule.deployment_id, &schedule, None, now);
+            let update = determine_backup_signal(
+                schedule.deployment_id,
+                &schedule,
+                Some(&a_deployment()),
+                None,
+                now,
+            );
 
             let signal = update.signal_to_open.expect("overdue with no backup ever");
             assert_eq!(signal.kind, SignalKind::BackupMissing);
@@ -1647,8 +1694,13 @@ mod tests {
             let schedule = schedule_created_at(now - Duration::days(30));
             let latest = now - Duration::hours(1);
 
-            let update =
-                determine_backup_signal(schedule.deployment_id, &schedule, Some(latest), now);
+            let update = determine_backup_signal(
+                schedule.deployment_id,
+                &schedule,
+                Some(&a_deployment()),
+                Some(latest),
+                now,
+            );
 
             assert!(update.signal_to_open.is_none());
             assert!(update.should_close);
@@ -1660,12 +1712,55 @@ mod tests {
             let schedule = schedule_created_at(now - Duration::days(30));
             let latest = now - Duration::hours(40);
 
-            let update =
-                determine_backup_signal(schedule.deployment_id, &schedule, Some(latest), now);
+            let update = determine_backup_signal(
+                schedule.deployment_id,
+                &schedule,
+                Some(&a_deployment()),
+                Some(latest),
+                now,
+            );
 
             let signal = update.signal_to_open.expect("overdue with a stale backup");
             assert_eq!(signal.kind, SignalKind::BackupMissing);
             assert!(!update.should_close);
+        }
+
+        /// Deleting a deployment leaves its schedule enabled; past the window
+        /// with no backup, it must close its signal, not open one.
+        #[test]
+        fn a_torn_down_deployment_closes_its_signal() {
+            let now = Utc.with_ymd_and_hms(2026, 9, 12, 12, 0, 0).unwrap();
+            let schedule = schedule_created_at(now - Duration::hours(40));
+
+            for status in [DeploymentStatus::Deleting, DeploymentStatus::Deleted] {
+                let deployment = Deployment {
+                    status: status.clone(),
+                    ..a_deployment()
+                };
+
+                let update = determine_backup_signal(
+                    schedule.deployment_id,
+                    &schedule,
+                    Some(&deployment),
+                    None,
+                    now,
+                );
+
+                assert!(update.signal_to_open.is_none(), "{status:?}");
+                assert!(update.should_close, "{status:?}");
+            }
+        }
+
+        #[test]
+        fn a_vanished_deployment_closes_its_signal() {
+            let now = Utc.with_ymd_and_hms(2026, 9, 12, 12, 0, 0).unwrap();
+            let schedule = schedule_created_at(now - Duration::hours(40));
+
+            let update =
+                determine_backup_signal(schedule.deployment_id, &schedule, None, None, now);
+
+            assert!(update.signal_to_open.is_none());
+            assert!(update.should_close);
         }
     }
 
@@ -1694,7 +1789,7 @@ mod tests {
             let deployment = deployment_with_last_drill(None);
 
             let update =
-                determine_drill_signal(schedule.deployment_id, &schedule, &deployment, now);
+                determine_drill_signal(schedule.deployment_id, &schedule, Some(&deployment), now);
 
             assert!(update.signal_to_open.is_none());
             assert!(update.should_close);
@@ -1707,7 +1802,7 @@ mod tests {
             let deployment = deployment_with_last_drill(None);
 
             let update =
-                determine_drill_signal(schedule.deployment_id, &schedule, &deployment, now);
+                determine_drill_signal(schedule.deployment_id, &schedule, Some(&deployment), now);
 
             let signal = update.signal_to_open.expect("overdue with no drill ever");
             assert_eq!(signal.kind, SignalKind::DrillOverdue);
@@ -1721,7 +1816,7 @@ mod tests {
             let deployment = deployment_with_last_drill(Some(now - Duration::days(1)));
 
             let update =
-                determine_drill_signal(schedule.deployment_id, &schedule, &deployment, now);
+                determine_drill_signal(schedule.deployment_id, &schedule, Some(&deployment), now);
 
             assert!(update.signal_to_open.is_none());
             assert!(update.should_close);
@@ -1734,11 +1829,45 @@ mod tests {
             let deployment = deployment_with_last_drill(Some(now - Duration::days(8)));
 
             let update =
-                determine_drill_signal(schedule.deployment_id, &schedule, &deployment, now);
+                determine_drill_signal(schedule.deployment_id, &schedule, Some(&deployment), now);
 
             let signal = update.signal_to_open.expect("overdue with a stale drill");
             assert_eq!(signal.kind, SignalKind::DrillOverdue);
             assert!(!update.should_close);
+        }
+
+        #[test]
+        fn a_torn_down_deployment_closes_its_signal() {
+            let now = Utc.with_ymd_and_hms(2026, 9, 12, 12, 0, 0).unwrap();
+            let schedule = schedule_created_at(now - Duration::days(8));
+
+            for status in [DeploymentStatus::Deleting, DeploymentStatus::Deleted] {
+                let deployment = Deployment {
+                    status: status.clone(),
+                    ..deployment_with_last_drill(None)
+                };
+
+                let update = determine_drill_signal(
+                    schedule.deployment_id,
+                    &schedule,
+                    Some(&deployment),
+                    now,
+                );
+
+                assert!(update.signal_to_open.is_none(), "{status:?}");
+                assert!(update.should_close, "{status:?}");
+            }
+        }
+
+        #[test]
+        fn a_vanished_deployment_closes_its_signal() {
+            let now = Utc.with_ymd_and_hms(2026, 9, 12, 12, 0, 0).unwrap();
+            let schedule = schedule_created_at(now - Duration::days(8));
+
+            let update = determine_drill_signal(schedule.deployment_id, &schedule, None, now);
+
+            assert!(update.signal_to_open.is_none());
+            assert!(update.should_close);
         }
     }
 }
