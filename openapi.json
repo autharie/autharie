@@ -17075,6 +17075,202 @@
         ]
       }
     },
+    "/platform/incidents/{incident_id}/postmortem": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "draft the post-mortem of a resolved incident",
+        "description": "A Markdown draft built from the incident record: summary, impact, the whole timeline and the attached signals, with empty cause, what worked and actions sections. Requires view_estate.",
+        "operationId": "get_incident_postmortem_handler",
+        "parameters": [
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file name and the Markdown draft",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Postmortem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such incident",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The incident is not resolved yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/incidents/{incident_id}/postmortem/published": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "record that the post-mortem of an incident is published",
+        "description": "Idempotent: the first call writes a timeline entry and a fleet audit entry, later calls change nothing. Requires operate_fleet.",
+        "operationId": "publish_incident_postmortem_handler",
+        "parameters": [
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostmortemPublishedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The incident",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The url is not an http(s) link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such incident",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The incident is not resolved yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/incidents/{incident_id}/resolve": {
       "post": {
         "tags": [
@@ -27846,6 +28042,7 @@
           "incident.note_added",
           "incident.signal_attached",
           "incident.resolved",
+          "incident.postmortem_published",
           "oncall.rotation_saved",
           "oncall.override_created",
           "oncall.override_deleted",
@@ -32755,6 +32952,32 @@
         "format": "int32",
         "description": "The Postgres major an archive was taken from.\n\nCarried because a physical backup cannot be restored onto a different one,\nand because discovering that at restore time means discovering it during an\noutage. A logical dump does not care, which is why the constraint belongs\nto the method rather than to every backup.",
         "minimum": 0
+      },
+      "Postmortem": {
+        "type": "object",
+        "required": [
+          "filename",
+          "markdown"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string"
+          }
+        }
+      },
+      "PostmortemPublishedRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "Provider": {
         "type": "string",
