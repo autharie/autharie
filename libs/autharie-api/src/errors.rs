@@ -359,7 +359,12 @@ impl From<CoreError> for ApiError {
             CoreError::ChatAccountNotLinked => ApiError::Forbidden {
                 reason: value.to_string(),
             },
-            CoreError::ChatLinkNotFound => ApiError::NotFound {
+            CoreError::ChatLinkNotFound
+            | CoreError::IncidentNotFound
+            | CoreError::SignalNotFound => ApiError::NotFound {
+                reason: value.to_string(),
+            },
+            CoreError::IncidentRefused { .. } => ApiError::Conflict {
                 reason: value.to_string(),
             },
 
@@ -516,7 +521,8 @@ impl From<CoreError> for ApiError {
             CoreError::InvalidLogWindow { .. }
             | CoreError::InvalidLogSearchWindow { .. }
             | CoreError::InvalidOncallFeed { .. }
-            | CoreError::InvalidChatLink { .. } => {
+            | CoreError::InvalidChatLink { .. }
+            | CoreError::InvalidIncident { .. } => {
                 ApiError::BadRequest {
                     reason: value.to_string(),
                 }

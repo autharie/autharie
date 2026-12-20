@@ -13,11 +13,24 @@ const BOT_ROUTES: &[(&str, &str)] = &[
     ("POST", "oncall/events/ack"),
     ("GET", "oncall/events/cursor"),
     ("POST", "oncall/links"),
+    ("GET", "incidents"),
+    ("GET", "incidents/*"),
+    ("GET", "signals/*"),
+    ("PUT", "incidents/*/links/discord"),
 ];
 
 /// Routes the bot reaches only while acting for an operator, through the
 /// acting header.
-const BOT_ACTING_ROUTES: &[(&str, &str)] = &[("DELETE", "oncall/links/discord/*")];
+const BOT_ACTING_ROUTES: &[(&str, &str)] = &[
+    ("DELETE", "oncall/links/discord/*"),
+    ("POST", "incidents"),
+    ("POST", "incidents/*/take"),
+    ("POST", "incidents/*/severity"),
+    ("POST", "incidents/*/notes"),
+    ("POST", "incidents/*/resolve"),
+    ("POST", "signals/*/incident"),
+    ("POST", "signals/*/attach"),
+];
 
 pub fn admits(method: &Method, path: &str) -> bool {
     admits_in(BOT_ROUTES, method, path)
@@ -145,6 +158,59 @@ mod tests {
         assert!(admits(&Method::GET, "/platform/oncall/events"));
         assert!(admits(&Method::POST, "/platform/oncall/events/ack"));
         assert!(admits(&Method::GET, "/platform/oncall/events/cursor"));
+    }
+
+    #[test]
+    fn the_bot_reads_incidents_and_signals_and_records_discord_links() {
+        assert!(admits(&Method::GET, "/platform/incidents"));
+        assert!(admits(&Method::GET, "/platform/incidents/abc"));
+        assert!(admits(&Method::GET, "/platform/signals/abc"));
+        assert!(admits(
+            &Method::PUT,
+            "/platform/incidents/abc/links/discord"
+        ));
+        assert!(!admits(&Method::POST, "/platform/incidents"));
+        assert!(!admits(&Method::GET, "/platform/incidents/abc/take"));
+        assert!(!admits(&Method::PUT, "/platform/incidents/abc/links/slack"));
+        assert!(!admits(&Method::PUT, "/platform/incidents/abc"));
+    }
+
+    #[test]
+    fn every_write_on_an_incident_needs_the_acting_header() {
+        for path in [
+            "/platform/incidents",
+            "/platform/incidents/abc/take",
+            "/platform/incidents/abc/severity",
+            "/platform/incidents/abc/notes",
+            "/platform/incidents/abc/resolve",
+            "/platform/signals/abc/incident",
+            "/platform/signals/abc/attach",
+        ] {
+            assert!(admits_acting(&Method::POST, path), "{path}");
+            assert!(!admits(&Method::POST, path), "{path}");
+            assert!(matches!(
+                call(&bot(), Method::POST, path),
+                Err(MiddlewareError::OncallBotRouteForbidden)
+            ));
+            assert!(matches!(
+                acting(&bot(), "discord:42", Method::POST, path),
+                Ok(Some(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn the_acting_bot_cannot_read_or_link() {
+        assert!(!admits_acting(&Method::GET, "/platform/incidents/abc"));
+        assert!(!admits_acting(
+            &Method::PUT,
+            "/platform/incidents/abc/links/discord"
+        ));
+        assert!(!admits_acting(
+            &Method::POST,
+            "/platform/incidents/abc/links/discord"
+        ));
+        assert!(!admits_acting(&Method::POST, "/platform/signals/abc"));
     }
 
     #[test]
