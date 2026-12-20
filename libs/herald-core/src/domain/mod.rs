@@ -3,6 +3,7 @@ pub mod archive_reporter;
 pub mod deployment_registry;
 pub mod entities;
 pub mod error;
+pub mod instance_health;
 pub mod liveness;
 pub mod log_index;
 pub mod log_session;
