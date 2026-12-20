@@ -17479,6 +17479,243 @@
         ]
       }
     },
+    "/platform/oncall/links": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "start linking a chat user to an operator",
+        "description": "Only the on-call bot calls this. The answer carries a single-use link, valid for ten minutes, that an operator opens signed in to confirm.",
+        "operationId": "start_oncall_link_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartOncallLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The link to give to the chat user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OncallLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid chat user id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not the on-call bot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ONCALL_LINK_URL is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/links/discord/{chat_user_id}": {
+      "delete": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "unlink a Discord user",
+        "description": "The bot acting for that same Discord user, or an operator, removes the link.",
+        "operationId": "unlink_oncall_discord_handler",
+        "parameters": [
+          {
+            "name": "chat_user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlinked"
+          },
+          "400": {
+            "description": "Invalid chat user id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not unlink this user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/links/{code}/confirm": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "confirm a chat link as an operator",
+        "description": "Ties the chat user the code was issued for to the signed-in operator, replacing any earlier link of either. The code works once.",
+        "operationId": "confirm_oncall_link_handler",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Linked"
+          },
+          "400": {
+            "description": "The code is invalid, expired or already used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an operator signed in themselves",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/organisations": {
       "get": {
         "tags": [
@@ -29246,6 +29483,23 @@
           }
         }
       },
+      "OncallLinkResponse": {
+        "type": "object",
+        "required": [
+          "url",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "url": {
+            "type": "string",
+            "description": "Where the operator confirms the link, signed in. Valid once."
+          }
+        }
+      },
       "Organisation": {
         "type": "object",
         "description": "Organisation aggregate root",
@@ -32190,6 +32444,18 @@
           },
           "trace_id": {
             "type": "string"
+          }
+        }
+      },
+      "StartOncallLinkRequest": {
+        "type": "object",
+        "required": [
+          "chat_user_id"
+        ],
+        "properties": {
+          "chat_user_id": {
+            "type": "string",
+            "description": "The Discord user id, a snowflake."
           }
         }
       },
