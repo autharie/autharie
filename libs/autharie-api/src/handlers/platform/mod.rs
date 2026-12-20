@@ -4,6 +4,7 @@ use utoipa::OpenApi;
 
 use crate::{
     handlers::platform::{
+        activity::{__path_platform_activity_handler, platform_activity_handler},
         announcements::{
             __path_create_announcement_handler, __path_delete_announcement_handler,
             __path_list_platform_announcements_handler, __path_publish_announcement_handler,
@@ -13,6 +14,10 @@ use crate::{
             list_platform_announcements_handler, publish_announcement_handler,
             remove_announcement_image_handler, set_announcement_image_handler,
             unpublish_announcement_handler, update_announcement_handler,
+        },
+        billing_cadence::{
+            __path_get_tenant_billing_cadence_handler, __path_set_tenant_billing_cadence_handler,
+            get_tenant_billing_cadence_handler, set_tenant_billing_cadence_handler,
         },
         build_dataplane::{__path_build_dataplane_handler, build_dataplane_handler},
         dataplane_access::{
@@ -69,7 +74,10 @@ use crate::{
             list_tenant_quotas_handler, set_tenant_quota_handler,
         },
         reshape_dataplane::{__path_reshape_dataplane_handler, reshape_dataplane_handler},
-        revenue::{__path_platform_revenue_handler, platform_revenue_handler},
+        revenue::{
+            __path_platform_organisation_revenue_handler, __path_platform_revenue_handler,
+            platform_organisation_revenue_handler, platform_revenue_handler,
+        },
         shape_options::{__path_shape_options_handler, shape_options_handler},
         signals::{__path_list_signals_handler, list_signals_handler},
     },
@@ -77,7 +85,9 @@ use crate::{
     state::AppState,
 };
 
+pub mod activity;
 pub mod announcements;
+pub mod billing_cadence;
 pub mod build_dataplane;
 pub mod dataplane_access;
 pub mod dataplane_upgrades;
@@ -123,6 +133,8 @@ pub mod signals;
         get_deployment_uptime_handler,
         exit_survey_summary_handler,
         platform_revenue_handler,
+        platform_organisation_revenue_handler,
+        platform_activity_handler,
         list_estate_deployments_handler,
         list_fleet_audit_log_handler,
         list_platform_features_handler,
@@ -146,6 +158,8 @@ pub mod signals;
         list_tenants_handler,
         get_tenant_handler,
         move_tenant_plan_handler,
+        get_tenant_billing_cadence_handler,
+        set_tenant_billing_cadence_handler,
         my_rights_handler,
     ),
     tags(
@@ -177,6 +191,8 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(get_deployment_uptime_handler)
         .typed_get(exit_survey_summary_handler)
         .typed_get(platform_revenue_handler)
+        .typed_get(platform_organisation_revenue_handler)
+        .typed_get(platform_activity_handler)
         .typed_get(list_estate_deployments_handler)
         .typed_get(list_fleet_audit_log_handler)
         .typed_get(list_platform_features_handler)
@@ -200,6 +216,8 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(list_tenants_handler)
         .typed_get(get_tenant_handler)
         .typed_put(move_tenant_plan_handler)
+        .typed_get(get_tenant_billing_cadence_handler)
+        .typed_put(set_tenant_billing_cadence_handler)
         .typed_get(my_rights_handler)
         .layer(from_fn_with_state(
             app_state.clone(),

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH written AS (\n            INSERT INTO signals (\n                id,\n                kind,\n                subject_kind,\n                subject_dataplane_id,\n                subject_deployment_id,\n                subject_action_id,\n                dedup_key,\n                message,\n                opened_at,\n                last_seen_at,\n                closed_at\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n            ON CONFLICT (dedup_key) WHERE closed_at IS NULL\n            DO UPDATE SET\n                message = $8,\n                last_seen_at = $10\n            RETURNING id, closed_at, (xmax = 0) AS inserted\n            )\n            INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)\n            SELECT id, 'opened', $9, $9\n            FROM written\n            WHERE inserted AND closed_at IS NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e7d3b9fd70d4962f86ed5e0de636b380ba164a8a2308012afff1c91db5bedb74"
+}

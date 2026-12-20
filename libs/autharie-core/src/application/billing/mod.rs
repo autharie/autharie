@@ -2,19 +2,20 @@ use autharie_auth::Identity;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
-        CatalogueOffer, CatalogueRefs, NewOffer, OfferChanges, OfferOverview, PaymentCatalogue,
-        ProviderEvent, ProviderEventKind, ProviderPriceId, Statement, StatementLine,
-        StatementStatus, StockedTier, Subscription, SubscriptionTerms, Tier, TierCode,
+        BillingAccount, BillingCadence, BillingDetails, BillingError, BillingPeriod,
+        BillingSuspension, CatalogueOffer, CatalogueRefs, NewOffer, OfferChanges, OfferOverview,
+        PaymentCatalogue, ProviderEvent, ProviderEventKind, ProviderPriceId, Statement,
+        StatementLine, StatementStatus, StockedTier, Subscription, SubscriptionTerms, Tier,
+        TierCode,
         accounts::{keep_details, open_payment_method_session},
         closing::PeriodClose,
         collection::{Collection, adopt_payment_method},
         lifecycle::SubscriptionLifecycle,
         offers_admin::{OfferAdminService, OfferAdminServiceImpl},
         ports::{
-            BillingAccountRepository, BillingPolicy, BillingSuspensionRepository, PaymentProvider,
-            ProviderEventLog, StatementRepository, SubscriptionRepository, SubscriptionService,
-            TierRepository,
+            BillingAccountRepository, BillingCadenceRepository, BillingPolicy,
+            BillingSuspensionRepository, PaymentProvider, ProviderEventLog, StatementRepository,
+            SubscriptionRepository, SubscriptionService, TierRepository,
         },
         sending::StatementSending,
     },
@@ -281,7 +282,7 @@ impl PaymentCatalogue for DetachedCatalogue {
 }
 
 impl AutharieService {
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn list_catalogue_offers(
         &self,
         identity: Identity,
@@ -290,12 +291,13 @@ impl AutharieService {
             tier_repository,
             DetachedCatalogue,
             PlatformRightsPolicy::new(),
+            fleet_audit_repository,
         )
         .list_offers(identity)
         .await
     }
 
-    #[transactional(tier, feature_flag)]
+    #[transactional(tier, feature_flag, fleet_audit)]
     pub async fn list_selectable_offers(&self) -> Result<Vec<Tier>, CoreError> {
         let defaults = feature_flag_repository.defaults().await?;
         let enabled: Vec<Feature> = defaults
@@ -307,6 +309,7 @@ impl AutharieService {
             tier_repository,
             DetachedCatalogue,
             PlatformRightsPolicy::new(),
+            fleet_audit_repository,
         )
         .list_selectable_offers()
         .await?
@@ -315,19 +318,24 @@ impl AutharieService {
         .collect())
     }
 
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn create_catalogue_offer<C: PaymentCatalogue>(
         &self,
         identity: Identity,
         offer: NewOffer,
         catalogue: &C,
     ) -> Result<Tier, CoreError> {
-        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .create_offer(identity, offer)
-            .await
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            catalogue,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .create_offer(identity, offer)
+        .await
     }
 
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn update_catalogue_offer<C: PaymentCatalogue>(
         &self,
         identity: Identity,
@@ -335,21 +343,31 @@ impl AutharieService {
         changes: OfferChanges,
         catalogue: &C,
     ) -> Result<Tier, CoreError> {
-        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .update_offer(identity, code, changes)
-            .await
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            catalogue,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .update_offer(identity, code, changes)
+        .await
     }
 
-    #[transactional(tier)]
+    #[transactional(tier, fleet_audit)]
     pub async fn delete_catalogue_offer<C: PaymentCatalogue>(
         &self,
         identity: Identity,
         code: TierCode,
         catalogue: &C,
     ) -> Result<(), CoreError> {
-        OfferAdminServiceImpl::new(tier_repository, catalogue, PlatformRightsPolicy::new())
-            .delete_offer(identity, code)
-            .await
+        OfferAdminServiceImpl::new(
+            tier_repository,
+            catalogue,
+            PlatformRightsPolicy::new(),
+            fleet_audit_repository,
+        )
+        .delete_offer(identity, code)
+        .await
     }
 
     #[transactional(billing_account)]
@@ -369,6 +387,25 @@ impl AutharieService {
             .find(&organisation_id)
             .await?
             .ok_or(BillingError::NoBillingAccount)?)
+    }
+
+    #[transactional(billing_cadence)]
+    pub async fn billing_cadence(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        now: DateTime<Utc>,
+    ) -> Result<BillingCadence, CoreError> {
+        BillingPolicy::can_view_billing(
+            &AuthariePolicy::new(permissions_in(&tx)),
+            identity,
+            organisation_id,
+        )
+        .await?;
+
+        billing_cadence_repository
+            .in_force(&organisation_id, BillingPeriod::containing(now))
+            .await
     }
 
     #[transactional(billing_account)]
@@ -435,7 +472,7 @@ impl AutharieService {
         statement_repository.list_for(&organisation_id).await
     }
 
-    #[transactional(subscription, billing_account, statement)]
+    #[transactional(subscription, billing_account, statement, billing_cadence)]
     pub async fn statement(
         &self,
         identity: Identity,
@@ -456,6 +493,7 @@ impl AutharieService {
                 subscription_repository,
                 billing_account_repository,
                 statement_repository,
+                billing_cadence_repository,
             )
             .estimate(organisation_id, first_period, now)
             .await?;
@@ -669,7 +707,7 @@ impl AutharieService {
             .await
     }
 
-    #[transactional(subscription, billing_account, statement)]
+    #[transactional(subscription, billing_account, statement, billing_cadence)]
     async fn close_period(
         &self,
         organisation_id: OrganisationId,
@@ -681,6 +719,7 @@ impl AutharieService {
             subscription_repository,
             billing_account_repository,
             statement_repository,
+            billing_cadence_repository,
         )
         .close(organisation_id, period, first_period, now)
         .await

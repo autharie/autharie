@@ -123,10 +123,53 @@ const ALLOWLIST: &[(&str, &[Segment])] = &[
     ),
 ];
 
+/// Backoffice routes an operator's agent may call, below `/platform`. `*` is one
+/// path parameter. Deletions, announcement publication, data plane changes and
+/// plan changes stay with a human, and exit surveys stay out of reach because
+/// their comments are free text written by customers.
+const PLATFORM: &[(&str, &str)] = &[
+    ("GET", "activity"),
+    ("GET", "announcements"),
+    ("POST", "announcements"),
+    ("PATCH", "announcements/*"),
+    ("PUT", "announcements/*/image"),
+    ("GET", "audit-log"),
+    ("GET", "dataplanes/shape-options"),
+    ("GET", "dataplanes/upgrades"),
+    ("GET", "dataplanes/versions"),
+    ("GET", "dataplanes/*/organisations"),
+    ("GET", "deployments"),
+    ("GET", "deployments/*/downtime"),
+    ("GET", "deployments/*/uptime"),
+    ("GET", "features"),
+    ("PUT", "features/*"),
+    ("GET", "locations"),
+    ("PUT", "locations/*/*"),
+    ("GET", "offers"),
+    ("POST", "offers"),
+    ("PUT", "offers/*"),
+    ("GET", "organisations"),
+    ("GET", "organisations/*"),
+    ("GET", "organisations/*/features"),
+    ("PUT", "organisations/*/features/*"),
+    ("GET", "organisations/*/offers"),
+    ("PUT", "organisations/*/offers/*"),
+    ("GET", "organisations/*/organisation-quotas"),
+    ("PUT", "organisations/*/organisation-quotas/*"),
+    ("GET", "organisations/*/quotas"),
+    ("PUT", "organisations/*/quotas/*"),
+    ("GET", "organisations/*/revenue"),
+    ("GET", "revenue"),
+    ("GET", "rights"),
+    ("GET", "signals"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     UserOrganisations,
     Organisation(Uuid),
+    /// A backoffice route, open to the agent of an operator only.
+    Platform,
 }
 
 fn matches(
@@ -158,9 +201,28 @@ fn matches(
 pub fn classify(method: &Method, path: &str) -> Option<Target> {
     let parts: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
 
+    if let Some(("platform", rest)) = parts.split_first().map(|(head, rest)| (*head, rest)) {
+        return PLATFORM
+            .iter()
+            .any(|(allowed, pattern)| *allowed == method.as_str() && matches_pattern(pattern, rest))
+            .then_some(Target::Platform);
+    }
+
     ALLOWLIST
         .iter()
         .find_map(|(allowed, segments)| matches(allowed, segments, method, &parts))
+}
+
+fn matches_pattern(pattern: &str, parts: &[&str]) -> bool {
+    let expected: Vec<&str> = pattern.split('/').collect();
+    expected.len() == parts.len()
+        && expected
+            .iter()
+            .zip(parts)
+            .all(|(segment, part)| match *segment {
+                "*" => !part.is_empty(),
+                literal => literal == *part,
+            })
 }
 
 #[cfg(test)]
@@ -308,7 +370,6 @@ mod tests {
             format!("/organisations/{ORG}/audit-log"),
             format!("/organisations/{ORG}/deployments/{DEP}/upgrade/extra"),
             format!("/organisations/{ORG}/deployments/{DEP}/iam-settings"),
-            "/platform/organisations".to_string(),
             "/users/@me".to_string(),
             "/organisations".to_string(),
             "/".to_string(),
@@ -345,5 +406,55 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn the_backoffice_routes_an_operator_uses_are_reachable() {
+        let reachable = [
+            (Method::GET, "/platform/offers".to_owned()),
+            (Method::POST, "/platform/offers".to_owned()),
+            (Method::PUT, "/platform/offers/dev".to_owned()),
+            (Method::PUT, "/platform/locations/ovh/sbg5".to_owned()),
+            (Method::GET, format!("/platform/organisations/{ORG}")),
+            (
+                Method::PUT,
+                format!("/platform/organisations/{ORG}/quotas/deployments"),
+            ),
+            (Method::GET, "/platform/revenue".to_owned()),
+            (Method::GET, "/platform/audit-log".to_owned()),
+        ];
+
+        for (method, path) in reachable {
+            assert_eq!(
+                classify(&method, &path),
+                Some(Target::Platform),
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_backoffice_routes_left_to_a_human_are_closed() {
+        let closed = [
+            (Method::DELETE, "/platform/offers/dev".to_owned()),
+            (Method::DELETE, "/platform/locations/ovh/sbg5".to_owned()),
+            (Method::DELETE, format!("/platform/announcements/{DEP}")),
+            (
+                Method::PUT,
+                format!("/platform/announcements/{DEP}/publication"),
+            ),
+            (Method::POST, "/platform/dataplanes".to_owned()),
+            (Method::POST, "/platform/dataplanes/upgrade".to_owned()),
+            (Method::PUT, format!("/platform/dataplanes/{DEP}/shape")),
+            (Method::PUT, format!("/platform/organisations/{ORG}/plan")),
+            (Method::GET, "/platform/exit-surveys".to_owned()),
+            (Method::GET, "/platform".to_owned()),
+            (Method::GET, "/platform/offers/".to_owned()),
+            (Method::PUT, "/platform/locations/ovh/".to_owned()),
+        ];
+
+        for (method, path) in closed {
+            assert_eq!(classify(&method, &path), None, "{method} {path}");
+        }
     }
 }

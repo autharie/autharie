@@ -880,7 +880,8 @@ where
             ResourceKind::GatewayNetwork => 3,
             ResourceKind::PublicGateway => 4,
             ResourceKind::GatewayIp => 5,
-            ResourceKind::PrivateNetwork => 6,
+            ResourceKind::Subnet => 6,
+            ResourceKind::PrivateNetwork => 7,
         });
         for resource in &resources {
             self.delete_resource(session, layout, resource).await?;
@@ -911,6 +912,7 @@ where
             ResourceKind::GatewayIp => (layout.gateway_ip(id), &[]),
             ResourceKind::GatewayNetwork => (layout.gateway_network(id), &[]),
             ResourceKind::SecurityGroup => (layout.security_group(id), &[]),
+            ResourceKind::Subnet => return Ok(()),
         };
         match session.delete(&path, query).await {
             Ok(()) => {}
@@ -924,7 +926,8 @@ where
             | ResourceKind::GatewayNetwork => self.wait_gone(session, &path).await,
             ResourceKind::PrivateNetwork
             | ResourceKind::GatewayIp
-            | ResourceKind::SecurityGroup => Ok(()),
+            | ResourceKind::SecurityGroup
+            | ResourceKind::Subnet => Ok(()),
         }
     }
 
@@ -998,7 +1001,14 @@ where
         let layout = Layout::new(&self.config, region.as_str());
         let bootstrap_target = match &target {
             ProvisionTarget::Customer { .. } => BootstrapTarget::Customer,
-            ProvisionTarget::Platform { blueprint, .. } => BootstrapTarget::Platform(*blueprint),
+            ProvisionTarget::Platform {
+                provider,
+                blueprint,
+                ..
+            } => BootstrapTarget::Platform {
+                provider: *provider,
+                blueprint: *blueprint,
+            },
         };
         let build = Build::new(&data_plane_id, &region, owner, bootstrap_target);
 
@@ -1024,7 +1034,9 @@ where
                 self.finish(&session, &layout, &data_plane_id, capacity, outcome)
                     .await
             }
-            ProvisionTarget::Platform { blueprint, shape } => {
+            ProvisionTarget::Platform {
+                blueprint, shape, ..
+            } => {
                 let platform = self.platform()?;
                 let session = Session::platform(&self.http, &platform.account)?;
                 let shape = &shape;

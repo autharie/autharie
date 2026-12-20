@@ -200,6 +200,43 @@ spec:
               value: {{ .Values.platformClusters.dev.maxNodes | quote }}
             - name: AUTHARIE_PLATFORM_DEV_VOLUME_GIB
               value: {{ .Values.platformClusters.dev.volumeGib | quote }}
+            {{- with .Values.platformClusters.ovh }}
+            {{- if .enabled }}
+            - name: AUTHARIE_PLATFORM_OVH_ENABLED
+              value: "true"
+            - name: AUTHARIE_PLATFORM_OVH_ENDPOINT
+              value: {{ .endpoint | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_PROJECT_ID
+              value: {{ required "platformClusters.ovh.projectId is required when platformClusters.ovh.enabled" .projectId | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_APPLICATION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "platformClusters.ovh.existingSecret is required when platformClusters.ovh.enabled" .existingSecret }}
+                  key: {{ .existingSecretApplicationKeyKey }}
+            - name: AUTHARIE_PLATFORM_OVH_APPLICATION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .existingSecretApplicationSecretKey }}
+            - name: AUTHARIE_PLATFORM_OVH_CONSUMER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .existingSecretConsumerKeyKey }}
+            - name: AUTHARIE_PLATFORM_OVH_DEV_FLAVOR
+              value: {{ .devFlavor | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_STARTER_FLAVOR
+              value: {{ .starterFlavor | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_STARTER_NODES
+              value: {{ .starterNodes | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_GATEWAY_MODEL
+              value: {{ .gatewayModel | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_KUBE_VERSION
+              value: {{ .kubeVersion | quote }}
+            - name: AUTHARIE_PLATFORM_OVH_PLAN
+              value: {{ .plan | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             # Support
             {{- if .Values.support.webhookUrl }}
@@ -210,6 +247,16 @@ spec:
                 secretKeyRef:
                   name: {{ required "support.existingSecret is required when support.webhookUrl is set" .Values.support.existingSecret }}
                   key: {{ .Values.support.existingSecretWebhookSecretKey }}
+            {{- end }}
+            # Discord, signal notifications
+            {{- if .Values.discordSignals.existingSecret }}
+            - name: DISCORD_SIGNALS_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.discordSignals.existingSecret }}
+                  key: {{ .Values.discordSignals.existingSecretWebhookUrlKey }}
+            - name: DISCORD_SIGNALS_USERNAME
+              value: {{ .Values.discordSignals.username | quote }}
             {{- end }}
             # OVH DNS
             - name: OVH_ENDPOINT

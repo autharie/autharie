@@ -365,6 +365,14 @@ mod tests {
             unreachable!()
         }
 
+        async fn record_first_run(
+            &self,
+            _: &autharie_domain::deployments::DeploymentId,
+            _: DateTime<Utc>,
+        ) -> Result<(), CoreError> {
+            unreachable!()
+        }
+
         async fn insert(&self, _: Deployment) -> Result<(), CoreError> {
             unreachable!()
         }

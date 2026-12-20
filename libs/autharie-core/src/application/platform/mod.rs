@@ -1,14 +1,17 @@
 use autharie_auth::Identity;
 use autharie_domain::{
+    billing::{BillingCadence, CadenceSchedule},
     organisation::{OrganisationId, value_objects::Plan},
     platform::{
         EstatePage, EstateQuery, PlatformRights, Tenant, TenantPage, TenantQuery,
+        billing_cadence::TenantBillingCadenceServiceImpl,
         plan::TenantPlanServiceImpl,
-        ports::{PlatformService, TenantPlanService},
+        ports::{PlatformService, TenantBillingCadenceService, TenantPlanService},
         service::PlatformServiceImpl,
     },
 };
 use autharie_macros::transactional;
+use chrono::{DateTime, Utc};
 
 use crate::{AutharieService, CoreError, policy::PlatformRightsPolicy};
 
@@ -70,6 +73,45 @@ impl TenantPlanService for AutharieService {
             PlatformRightsPolicy::new(),
         )
         .move_tenant_to_plan(identity, organisation_id, plan)
+        .await
+    }
+}
+
+impl TenantBillingCadenceService for AutharieService {
+    #[transactional(estate, billing_cadence, audit, user)]
+    async fn tenant_billing_cadence(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        now: DateTime<Utc>,
+    ) -> Result<CadenceSchedule, CoreError> {
+        TenantBillingCadenceServiceImpl::new(
+            estate_repository,
+            billing_cadence_repository,
+            audit_repository,
+            user_repository,
+            PlatformRightsPolicy::new(),
+        )
+        .tenant_billing_cadence(identity, organisation_id, now)
+        .await
+    }
+
+    #[transactional(estate, billing_cadence, audit, user)]
+    async fn set_tenant_billing_cadence(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        cadence: BillingCadence,
+        now: DateTime<Utc>,
+    ) -> Result<CadenceSchedule, CoreError> {
+        TenantBillingCadenceServiceImpl::new(
+            estate_repository,
+            billing_cadence_repository,
+            audit_repository,
+            user_repository,
+            PlatformRightsPolicy::new(),
+        )
+        .set_tenant_billing_cadence(identity, organisation_id, cadence, now)
         .await
     }
 }

@@ -18,6 +18,7 @@ struct AuditRow {
     actor_type: String,
     actor_user_id: Option<Uuid>,
     actor_client_id: Option<String>,
+    actor_agent_client_id: Option<String>,
     action: String,
     target_kind: String,
     target_id: Uuid,
@@ -32,6 +33,7 @@ impl AuditRow {
             &self.actor_type,
             self.actor_user_id,
             self.actor_client_id.as_deref(),
+            self.actor_agent_client_id,
         )?;
 
         let change = match (self.change_before, self.change_after) {
@@ -76,7 +78,12 @@ impl<'tx> PostgresAuditRepository<'tx> {
 #[traced_queries]
 impl AuditRepository for PostgresAuditRepository<'_> {
     async fn append(&self, entry: AuditEntry) -> Result<(), CoreError> {
-        let (actor_type, actor_user_id, actor_client_id) = actor_to_row(&entry.actor);
+        let ActorColumns {
+            kind: actor_type,
+            user_id: actor_user_id,
+            client_id: actor_client_id,
+            agent_client_id: actor_agent_client_id,
+        } = actor_to_row(&entry.actor);
         let (change_before, change_after) = match &entry.change {
             Some(change) => (Some(change.before().clone()), Some(change.after().clone())),
             None => (None, None),
@@ -92,6 +99,7 @@ impl AuditRepository for PostgresAuditRepository<'_> {
                 actor_type,
                 actor_user_id,
                 actor_client_id,
+                actor_agent_client_id,
                 action,
                 target_kind,
                 target_id,
@@ -100,7 +108,7 @@ impl AuditRepository for PostgresAuditRepository<'_> {
                 recorded_at
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
             )
             "#,
                 entry.id.0,
@@ -108,6 +116,7 @@ impl AuditRepository for PostgresAuditRepository<'_> {
                 actor_type,
                 actor_user_id,
                 actor_client_id,
+                actor_agent_client_id,
                 entry.action.0,
                 target_kind_to_string(&entry.target.kind),
                 entry.target.id,
@@ -143,6 +152,7 @@ impl AuditRepository for PostgresAuditRepository<'_> {
                        actor_type,
                        actor_user_id,
                        actor_client_id,
+                       actor_agent_client_id,
                        action,
                        target_kind,
                        target_id,
@@ -177,6 +187,7 @@ impl AuditRepository for PostgresAuditRepository<'_> {
                        actor_type,
                        actor_user_id,
                        actor_client_id,
+                       actor_agent_client_id,
                        action,
                        target_kind,
                        target_id,
@@ -215,11 +226,33 @@ impl AuditRepository for PostgresAuditRepository<'_> {
     }
 }
 
-fn actor_to_row(actor: &AuditActor) -> (String, Option<Uuid>, Option<String>) {
+struct ActorColumns {
+    kind: String,
+    user_id: Option<Uuid>,
+    client_id: Option<String>,
+    agent_client_id: Option<String>,
+}
+
+fn actor_to_row(actor: &AuditActor) -> ActorColumns {
     match actor {
-        AuditActor::User { user_id } => ("user".to_string(), Some(*user_id), None),
-        AuditActor::System => ("system".to_string(), None, None),
-        AuditActor::Api { client_id } => ("api".to_string(), None, Some(client_id.clone())),
+        AuditActor::User { user_id, agent } => ActorColumns {
+            kind: "user".to_string(),
+            user_id: Some(*user_id),
+            client_id: None,
+            agent_client_id: agent.clone(),
+        },
+        AuditActor::System => ActorColumns {
+            kind: "system".to_string(),
+            user_id: None,
+            client_id: None,
+            agent_client_id: None,
+        },
+        AuditActor::Api { client_id } => ActorColumns {
+            kind: "api".to_string(),
+            user_id: None,
+            client_id: Some(client_id.clone()),
+            agent_client_id: None,
+        },
     }
 }
 
@@ -227,13 +260,14 @@ fn parse_actor(
     raw: &str,
     user_id: Option<Uuid>,
     client_id: Option<&str>,
+    agent: Option<String>,
 ) -> Result<AuditActor, CoreError> {
     match raw.to_ascii_lowercase().as_str() {
         "user" => {
             let user_id = user_id.ok_or_else(|| {
                 CoreError::InternalError("Missing actor_user_id for a user audit entry".to_string())
             })?;
-            Ok(AuditActor::User { user_id })
+            Ok(AuditActor::User { user_id, agent })
         }
         "system" => Ok(AuditActor::System),
         "api" => {
@@ -299,40 +333,46 @@ fn parse_cursor(cursor: &AuditCursor) -> Result<(DateTime<Utc>, Uuid), CoreError
 mod tests {
     use super::*;
 
+    fn through_the_row(actor: &AuditActor) -> AuditActor {
+        let columns = actor_to_row(actor);
+
+        parse_actor(
+            &columns.kind,
+            columns.user_id,
+            columns.client_id.as_deref(),
+            columns.agent_client_id,
+        )
+        .expect("known")
+    }
+
     #[test]
     fn actor_round_trips_through_its_row_value() {
-        let user_id = Uuid::new_v4();
-        let (kind, user, client) = actor_to_row(&AuditActor::User { user_id });
-        assert_eq!(
-            parse_actor(&kind, user, client.as_deref()).expect("known"),
-            AuditActor::User { user_id }
-        );
-
-        let (kind, user, client) = actor_to_row(&AuditActor::System);
-        assert_eq!(
-            parse_actor(&kind, user, client.as_deref()).expect("known"),
-            AuditActor::System
-        );
-
-        let (kind, user, client) = actor_to_row(&AuditActor::Api {
-            client_id: "client-1".to_string(),
-        });
-        assert_eq!(
-            parse_actor(&kind, user, client.as_deref()).expect("known"),
+        for actor in [
+            AuditActor::User {
+                user_id: Uuid::new_v4(),
+                agent: None,
+            },
+            AuditActor::User {
+                user_id: Uuid::new_v4(),
+                agent: Some("agent-1".to_string()),
+            },
+            AuditActor::System,
             AuditActor::Api {
-                client_id: "client-1".to_string()
-            }
-        );
+                client_id: "client-1".to_string(),
+            },
+        ] {
+            assert_eq!(through_the_row(&actor), actor);
+        }
     }
 
     #[test]
     fn parse_actor_reports_missing_fields() {
-        let err = parse_actor("user", None, None).unwrap_err();
+        let err = parse_actor("user", None, None, None).unwrap_err();
         assert!(
             matches!(err, CoreError::InternalError(message) if message.contains("actor_user_id"))
         );
 
-        let err = parse_actor("api", None, None).unwrap_err();
+        let err = parse_actor("api", None, None, None).unwrap_err();
         assert!(
             matches!(err, CoreError::InternalError(message) if message.contains("actor_client_id"))
         );
@@ -340,7 +380,7 @@ mod tests {
 
     #[test]
     fn an_unknown_actor_type_is_reported_rather_than_guessed() {
-        assert!(parse_actor("robot", None, None).is_err());
+        assert!(parse_actor("robot", None, None, None).is_err());
     }
 
     #[test]

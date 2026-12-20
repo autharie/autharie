@@ -225,6 +225,14 @@ impl DeploymentRepository for Platform {
         Ok(false)
     }
 
+    async fn record_first_run(
+        &self,
+        _: &autharie_domain::deployments::DeploymentId,
+        _: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     async fn insert(&self, deployment: Deployment) -> Result<(), CoreError> {
         self.state().deployments.push(deployment);
         Ok(())
@@ -761,6 +769,14 @@ impl ClusterQueue for Platform {
             .take(limit as usize)
             .map(|plane| plane.id)
             .collect())
+    }
+
+    async fn removable(&self, _limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn remove_released(&self, _id: &DataPlaneId) -> Result<bool, CoreError> {
+        Ok(false)
     }
 
     async fn confirm_deleted(&self, id: &DataPlaneId) -> Result<bool, CoreError> {

@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingError, BillingPeriod, Money, Subscription, SubscriptionId, SubscriptionParts,
-        SubscriptionTerms, TierCode, ports::SubscriptionRepository,
+        BillingError, BillingPeriod, EndReason, Money, Subscription, SubscriptionId,
+        SubscriptionParts, SubscriptionTerms, TierCode, ports::SubscriptionRepository,
     },
     deployments::DeploymentId,
     offers::Offer,
@@ -40,6 +40,7 @@ struct SubscriptionRow {
     features: Vec<String>,
     starts_at: DateTime<Utc>,
     ends_at: Option<DateTime<Utc>>,
+    end_reason: Option<String>,
 }
 
 impl TryFrom<SubscriptionRow> for Subscription {
@@ -59,6 +60,12 @@ impl TryFrom<SubscriptionRow> for Subscription {
             features,
         };
 
+        let end_reason = row
+            .end_reason
+            .as_deref()
+            .map(|reason| parsed::<EndReason>("billing_subscriptions.end_reason", reason))
+            .transpose()?;
+
         Subscription::try_from(SubscriptionParts {
             id: SubscriptionId(row.id),
             organisation_id: OrganisationId(row.organisation_id),
@@ -66,6 +73,7 @@ impl TryFrom<SubscriptionRow> for Subscription {
             terms,
             starts_at: row.starts_at,
             ends_at: row.ends_at,
+            end_reason,
         })
         .map_err(|reason| {
             invalid(
@@ -89,8 +97,8 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
             r#"
             INSERT INTO billing_subscriptions
                 (id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                 features, starts_at, ends_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 features, starts_at, ends_at, end_reason)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
             subscription.id().0,
             subscription.organisation_id().0,
@@ -100,7 +108,8 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
             offer,
             &features,
             subscription.starts_at(),
-            subscription.ends_at()
+            subscription.ends_at(),
+            subscription.end_reason().map(|reason| reason.to_string())
         )
         .execute(&mut ***tx)
         .await
@@ -120,9 +129,13 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
         let closed = {
             let mut tx = self.tx.lock().await;
             sqlx::query!(
-                "UPDATE billing_subscriptions SET ends_at = $2 WHERE id = $1 AND ends_at IS NULL",
+                r#"
+                UPDATE billing_subscriptions SET ends_at = $2, end_reason = $3
+                WHERE id = $1 AND ends_at IS NULL
+                "#,
                 subscription.id().0,
-                ends_at
+                ends_at,
+                subscription.end_reason().map(|reason| reason.to_string())
             )
             .execute(&mut ***tx)
             .await
@@ -148,7 +161,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SubscriptionRow,
                 r#"
                 SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                       features, starts_at, ends_at
+                       features, starts_at, ends_at, end_reason
                 FROM billing_subscriptions
                 WHERE deployment_id = $1
                 ORDER BY starts_at DESC, ends_at DESC NULLS FIRST, id DESC
@@ -175,7 +188,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SubscriptionRow,
                 r#"
                 SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                       features, starts_at, ends_at
+                       features, starts_at, ends_at, end_reason
                 FROM billing_subscriptions
                 WHERE organisation_id = $1
                   AND validity && tstzrange($2, $3, '[)')
@@ -231,7 +244,7 @@ impl SubscriptionRepository for PostgresSubscriptionRepository<'_> {
                 SubscriptionRow,
                 r#"
                 SELECT id, organisation_id, deployment_id, tier_code, monthly_price_minor, offer,
-                       features, starts_at, ends_at
+                       features, starts_at, ends_at, end_reason
                 FROM billing_subscriptions
                 WHERE organisation_id = $1
                   AND ends_at IS NULL

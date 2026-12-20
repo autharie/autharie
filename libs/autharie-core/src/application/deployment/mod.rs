@@ -4,7 +4,7 @@ use chrono::Duration;
 use serde_json::json;
 
 use autharie_domain::billing::{
-    Hosting,
+    EndReason, Hosting,
     lifecycle::{SubscriptionLifecycle, TierChoice, TierRequest},
 };
 use autharie_domain::offers::{DatabasePlacement, require_open};
@@ -465,7 +465,7 @@ impl DeploymentService for AutharieService {
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
         )
-        .close_open(deployment.id, deleted_at)
+        .close_open(deployment.id, deleted_at, EndReason::Deletion)
         .await?;
 
         Ok(deployment)
@@ -515,7 +515,7 @@ impl DeploymentService for AutharieService {
             billing_account_repository,
             AuthariePolicy::new(permissions_in(&tx)),
         )
-        .close_open(deployment.id, deleted_at)
+        .close_open(deployment.id, deleted_at, EndReason::Deletion)
         .await?;
 
         Ok(deployment)

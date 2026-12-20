@@ -18,6 +18,7 @@ fn parse_kind(raw: &str) -> Result<ResourceKind, CoreError> {
         "gateway_ip" => Ok(ResourceKind::GatewayIp),
         "gateway_network" => Ok(ResourceKind::GatewayNetwork),
         "security_group" => Ok(ResourceKind::SecurityGroup),
+        "subnet" => Ok(ResourceKind::Subnet),
         other => Err(CoreError::InternalError(format!(
             "unknown provisioned resource kind '{other}'"
         ))),

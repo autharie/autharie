@@ -6,10 +6,10 @@ use chrono::{DateTime, Utc};
 use crate::{
     CoreError,
     billing::{
-        BillingAccount, BillingDetails, BillingError, BillingPeriod, BillingSuspension,
-        BillingSuspensionId, CardSummary, ProviderCustomerId, ProviderEvent, ProviderEventId,
-        ProviderInvoice, ProviderInvoiceId, ProviderPaymentMethodId, Statement, StatementId,
-        StockedTier, Subscription, Tier, TierCode,
+        BillingAccount, BillingCadence, BillingDetails, BillingError, BillingPeriod,
+        BillingSuspension, BillingSuspensionId, CadenceSchedule, CardSummary, ProviderCustomerId,
+        ProviderEvent, ProviderEventId, ProviderInvoice, ProviderInvoiceId,
+        ProviderPaymentMethodId, Statement, StatementId, StockedTier, Subscription, Tier, TierCode,
     },
     deployments::DeploymentId,
     organisation::OrganisationId,
@@ -66,6 +66,28 @@ pub trait SubscriptionRepository: Send + Sync {
         &self,
         organisation_id: &OrganisationId,
     ) -> impl Future<Output = Result<Vec<Subscription>, CoreError>> + Send;
+}
+
+#[cfg_attr(test, mockall::automock)]
+pub trait BillingCadenceRepository: Send + Sync {
+    fn in_force(
+        &self,
+        organisation_id: &OrganisationId,
+        period: BillingPeriod,
+    ) -> impl Future<Output = Result<BillingCadence, CoreError>> + Send;
+
+    fn schedule(
+        &self,
+        organisation_id: &OrganisationId,
+        cadence: BillingCadence,
+        from: BillingPeriod,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn of(
+        &self,
+        organisation_id: &OrganisationId,
+        current: BillingPeriod,
+    ) -> impl Future<Output = Result<CadenceSchedule, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

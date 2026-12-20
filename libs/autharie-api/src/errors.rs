@@ -1,5 +1,6 @@
 use autharie_core::{
     CoreError,
+    activity::ActivityError,
     agents::AgentError,
     announcements::AnnouncementError,
     api_tokens::ApiTokenError,
@@ -709,6 +710,9 @@ impl From<CoreError> for ApiError {
             CoreError::Revenue(RevenueError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
+            CoreError::Activity(ActivityError::Invalid { .. }) => ApiError::BadRequest {
+                reason: value.to_string(),
+            },
             CoreError::ExitSurvey(ExitSurveyError::Invalid { .. }) => ApiError::BadRequest {
                 reason: value.to_string(),
             },
@@ -887,6 +891,8 @@ impl From<CoreError> for ApiError {
                 | BillingError::InvalidBillingUnit { .. }
                 | BillingError::InvalidPaymentMethodStatus { .. }
                 | BillingError::InvalidStatementStatus { .. }
+                | BillingError::InvalidBillingCadence { .. }
+                | BillingError::InvalidEndReason { .. }
                 | BillingError::InvalidProviderReference { .. },
             )
             | CoreError::Key(
@@ -2032,6 +2038,12 @@ mod tests {
                 value: "x".to_string(),
             },
             BillingError::InvalidStatementStatus {
+                value: "x".to_string(),
+            },
+            BillingError::InvalidBillingCadence {
+                value: "x".to_string(),
+            },
+            BillingError::InvalidEndReason {
                 value: "x".to_string(),
             },
             BillingError::InvalidProviderReference {

@@ -14507,6 +14507,106 @@
         ]
       }
     },
+    "/platform/activity": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read the platform activity series",
+        "description": "Sign-ins, active users, requests, deployments created, support tickets, failed provisions and staff actions over [from, to), one zero-filled point per bucket, each with its total and the total of the period of the same length just before from, and the median time deployments took to first run. The range is at most 366 days and at most 400 buckets. Active users is the latest count each deployment reported inside the bucket, summed over deployments, not a sum over minutes. Requires view_estate.",
+        "operationId": "platform_activity_handler",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start of the range, inclusive, RFC 3339.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End of the range, exclusive, RFC 3339.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "description": "Bucket length in seconds: 3600, 14400 or 86400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "example": 86400
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The range or the bucket is not accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/announcements": {
       "get": {
         "tags": [
@@ -17320,6 +17420,180 @@
         ]
       }
     },
+    "/platform/organisations/{organisation_id}/billing-cadence": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read how an organisation is billed",
+        "description": "The cadence in force this month, and the switch that takes effect from the first day of a later month, if one is pending.",
+        "operationId": "get_tenant_billing_cadence_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The cadence in force and the pending switch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingCadenceResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Acting on a tenant is a separate right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "switch how an organisation is billed",
+        "description": "The switch applies from the first day of the next month: the month in progress keeps its cadence. Setting the cadence already in force removes a pending switch.",
+        "operationId": "set_tenant_billing_cadence_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBillingCadenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The cadence in force and the pending switch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingCadenceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such cadence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Acting on a tenant is a separate right",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/organisations/{organisation_id}/features": {
       "get": {
         "tags": [
@@ -18098,6 +18372,84 @@
           },
           "404": {
             "description": "No such organisation or quota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/organisations/{organisation_id}/revenue": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read the financial report of one organisation",
+        "description": "Monthly and annual recurring revenue of the organisation, since when it pays, what was collected, what is unpaid and what is pending, every statement (newest period first) and every paid subscription (newest start first). Only subscriptions whose deployment ran count towards the recurring revenue. A deleted organisation still gets its report. Amounts are integer euro cents. Requires view_estate.",
+        "operationId": "platform_organisation_revenue_handler",
+        "parameters": [
+          {
+            "name": "organisation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganisationRevenueResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organisation",
             "content": {
               "application/json": {
                 "schema": {
@@ -19871,6 +20223,95 @@
         "format": "int32",
         "minimum": 0
       },
+      "Activity": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "bucket_seconds",
+          "metrics",
+          "provisioning"
+        ],
+        "properties": {
+          "bucket_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityMetric"
+            }
+          },
+          "provisioning": {
+            "$ref": "#/components/schemas/Provisioning"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ActivityMetric": {
+        "type": "object",
+        "required": [
+          "key",
+          "total",
+          "previous_total",
+          "points"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/MetricKey"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityPoint"
+            }
+          },
+          "previous_total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ActivityPoint": {
+        "type": "object",
+        "required": [
+          "at",
+          "value"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "value": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ActivityResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Activity"
+          }
+        }
+      },
       "AddDomainRequest": {
         "type": "object",
         "required": [
@@ -21330,16 +21771,24 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "`agent` is the client id of the AI agent that made the call with a\ntoken exchanged from this user's, when one did.",
             "required": [
               "User"
             ],
             "properties": {
               "User": {
                 "type": "object",
+                "description": "`agent` is the client id of the AI agent that made the call with a\ntoken exchanged from this user's, when one did.",
                 "required": [
                   "user_id"
                 ],
                 "properties": {
+                  "agent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "user_id": {
                     "type": "string",
                     "format": "uuid"
@@ -21781,11 +22230,15 @@
           "email",
           "address",
           "payment_method",
-          "complete"
+          "complete",
+          "cadence"
         ],
         "properties": {
           "address": {
             "$ref": "#/components/schemas/BillingAddressBody"
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/BillingCadence"
           },
           "card": {
             "oneOf": [
@@ -21850,6 +22303,34 @@
           },
           "postal_code": {
             "type": "string"
+          }
+        }
+      },
+      "BillingCadence": {
+        "type": "string",
+        "enum": [
+          "monthly",
+          "hourly"
+        ]
+      },
+      "BillingCadenceResponse": {
+        "type": "object",
+        "required": [
+          "current"
+        ],
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/BillingCadence"
+          },
+          "next": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PendingCadence"
+              }
+            ]
           }
         }
       },
@@ -24369,6 +24850,15 @@
           }
         }
       },
+      "EndReason": {
+        "type": "string",
+        "enum": [
+          "deletion",
+          "tier_change",
+          "build_failure",
+          "suspension"
+        ]
+      },
       "Ending": {
         "type": "string",
         "description": "Why a data plane is stopping.\n\nTwo variants rather than the domain's three: `silent` is the control\nplane's own verdict about a data plane that said nothing, so a data plane\nmust not be able to claim it.",
@@ -24705,11 +25195,18 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "`agent` is the client id of the AI agent that made the call with a\ntoken exchanged from this operator's, when one did.",
             "required": [
               "subject",
               "kind"
             ],
             "properties": {
+              "agent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "type": "string",
                 "enum": [
@@ -24782,7 +25279,10 @@
           "announcement.image_removed",
           "announcement.deleted",
           "location.set",
-          "location.removed"
+          "location.removed",
+          "offer.created",
+          "offer.updated",
+          "offer.deleted"
         ]
       },
       "FleetAuditEntry": {
@@ -24921,6 +25421,24 @@
               },
               "region": {
                 "$ref": "#/components/schemas/Region"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code",
+              "kind"
+            ],
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/TierCode"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "offer"
+                ]
               }
             }
           }
@@ -27825,6 +28343,18 @@
           }
         }
       },
+      "MetricKey": {
+        "type": "string",
+        "enum": [
+          "sign_ins",
+          "active_users",
+          "requests",
+          "deployments_created",
+          "support_tickets",
+          "failed_provisions",
+          "staff_actions"
+        ]
+      },
       "Money": {
         "type": "integer",
         "format": "int64",
@@ -28375,9 +28905,113 @@
           }
         }
       },
+      "OrganisationRevenue": {
+        "type": "object",
+        "required": [
+          "organisation_id",
+          "as_of",
+          "mrr_minor",
+          "arr_minor",
+          "collected_minor",
+          "unpaid_minor",
+          "pending_minor",
+          "statements",
+          "subscriptions"
+        ],
+        "properties": {
+          "arr_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "collected_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mrr_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organisation_id": {
+            "$ref": "#/components/schemas/OrganisationId"
+          },
+          "paying_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "pending_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "statements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrganisationStatement"
+            }
+          },
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrganisationSubscription"
+            }
+          },
+          "unpaid_minor": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OrganisationRevenueResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OrganisationRevenue"
+          }
+        }
+      },
       "OrganisationSlug": {
         "type": "string",
         "description": "Organisation slug value object (used in URLs)"
+      },
+      "OrganisationStatement": {
+        "type": "object",
+        "required": [
+          "period",
+          "status",
+          "total_minor",
+          "updated_at"
+        ],
+        "properties": {
+          "hosted_invoice_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StatementStatus"
+          },
+          "total_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "OrganisationStatus": {
         "type": "string",
@@ -28387,6 +29021,63 @@
           "Suspended",
           "Deleted"
         ]
+      },
+      "OrganisationSubscription": {
+        "type": "object",
+        "required": [
+          "deployment_id",
+          "tier_code",
+          "tier_name",
+          "monthly_price_minor",
+          "starts_at",
+          "ran"
+        ],
+        "properties": {
+          "deployment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deployment_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EndReason"
+              }
+            ]
+          },
+          "ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "monthly_price_minor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ran": {
+            "type": "boolean"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tier_code": {
+            "type": "string"
+          },
+          "tier_name": {
+            "type": "string"
+          }
+        }
       },
       "OrganisationSummary": {
         "type": "object",
@@ -28466,6 +29157,21 @@
           "valid",
           "failing"
         ]
+      },
+      "PendingCadence": {
+        "type": "object",
+        "required": [
+          "cadence",
+          "from"
+        ],
+        "properties": {
+          "cadence": {
+            "$ref": "#/components/schemas/BillingCadence"
+          },
+          "from": {
+            "$ref": "#/components/schemas/BillingPeriod"
+          }
+        }
       },
       "PendingCredential": {
         "type": "object",
@@ -28677,7 +29383,8 @@
       "Provider": {
         "type": "string",
         "enum": [
-          "scaleway"
+          "scaleway",
+          "ovh"
         ]
       },
       "ProviderEventsResponse": {
@@ -28771,6 +29478,25 @@
                 "$ref": "#/components/schemas/ProvisioningStep"
               }
             ]
+          }
+        }
+      },
+      "ProvisioningPoint": {
+        "type": "object",
+        "required": [
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "median_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -30344,6 +31070,18 @@
             "type": "string",
             "description": "A real zone rather than an offset: 02:30 local means 02:30 after a\ndaylight saving change too, and an offset cannot say that.",
             "example": "Europe/Paris"
+          }
+        }
+      },
+      "SetBillingCadenceRequest": {
+        "type": "object",
+        "required": [
+          "cadence"
+        ],
+        "properties": {
+          "cadence": {
+            "type": "string",
+            "description": "`monthly` or `hourly`."
           }
         }
       },

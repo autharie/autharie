@@ -115,6 +115,7 @@ fn launch_shape() -> ClusterShape {
 fn claimed_launch(plane: DataPlane) -> ClaimedCluster {
     ClaimedCluster {
         target: ProvisionTarget::Platform {
+            provider: autharie_domain::dataplane::cloud_provider::Provider::Scaleway,
             blueprint: ClusterBlueprint::Launch,
             shape: plane.shape.clone().expect("a plane to build has a shape"),
         },
@@ -147,6 +148,11 @@ struct QueueState {
     deleting: Vec<DataPlaneId>,
     confirmed: Vec<DataPlaneId>,
     confirmations_refused: u32,
+    removable: Vec<DataPlaneId>,
+    removal_failing: Vec<DataPlaneId>,
+    removal_declined: Vec<DataPlaneId>,
+    removed: Vec<DataPlaneId>,
+    removable_listing_refused: bool,
     complete_applies: bool,
     leases: Vec<Duration>,
     silent: Vec<DataPlaneId>,
@@ -204,6 +210,30 @@ impl FakeQueue {
     fn refusing_confirmations(self, times: u32) -> Self {
         self.state.lock().expect("lock").confirmations_refused = times;
         self
+    }
+
+    fn with_removable(self, id: DataPlaneId) -> Self {
+        self.state.lock().expect("lock").removable.push(id);
+        self
+    }
+
+    fn failing_to_remove(self, id: DataPlaneId) -> Self {
+        self.state.lock().expect("lock").removal_failing.push(id);
+        self
+    }
+
+    fn declining_to_remove(self, id: DataPlaneId) -> Self {
+        self.state.lock().expect("lock").removal_declined.push(id);
+        self
+    }
+
+    fn failing_the_removable_listing(self) -> Self {
+        self.state.lock().expect("lock").removable_listing_refused = true;
+        self
+    }
+
+    fn removed(&self) -> Vec<DataPlaneId> {
+        self.state.lock().expect("lock").removed.clone()
     }
 
     fn confirmed(&self) -> Vec<DataPlaneId> {
@@ -301,6 +331,31 @@ impl ClusterQueue for FakeQueue {
 
     async fn awaiting_deletion(&self, _limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
         Ok(self.deletion_pending())
+    }
+
+    async fn removable(&self, _limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
+        let state = self.state.lock().expect("lock");
+        if state.removable_listing_refused {
+            return Err(CoreError::InternalError("database down".to_string()));
+        }
+        Ok(state
+            .removable
+            .iter()
+            .filter(|id| !state.removed.contains(id))
+            .copied()
+            .collect())
+    }
+
+    async fn remove_released(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
+        let mut state = self.state.lock().expect("lock");
+        if state.removal_failing.contains(id) {
+            return Err(CoreError::InternalError("database down".to_string()));
+        }
+        if state.removal_declined.contains(id) {
+            return Ok(false);
+        }
+        state.removed.push(*id);
+        Ok(true)
     }
 
     async fn claim_reshapes(
@@ -574,6 +629,7 @@ async fn a_claimed_launch_plane_is_built_for_no_owner_and_ends_with_its_binding_
     assert_eq!(
         provisioner.targets.lock().expect("lock")[0],
         ProvisionTarget::Platform {
+            provider: autharie_domain::dataplane::cloud_provider::Provider::Scaleway,
             blueprint: ClusterBlueprint::Launch,
             shape: launch_shape(),
         }
@@ -743,7 +799,8 @@ async fn teardown_releases_the_cluster_revokes_the_identity_and_disables_the_pla
         TeardownReport {
             released: 1,
             retrying: 0,
-            confirmed: 0
+            confirmed: 0,
+            removed: 0
         }
     );
     assert_eq!(steps(&journal), vec!["revoke", "deprovision"]);
@@ -798,7 +855,8 @@ async fn a_failing_teardown_keeps_the_plane_and_is_retried() {
         TeardownReport {
             released: 0,
             retrying: 1,
-            confirmed: 0
+            confirmed: 0,
+            removed: 0
         }
     );
     assert!(queue.disabled().is_empty());
@@ -810,7 +868,8 @@ async fn a_failing_teardown_keeps_the_plane_and_is_retried() {
         TeardownReport {
             released: 1,
             retrying: 0,
-            confirmed: 0
+            confirmed: 0,
+            removed: 0
         }
     );
     assert_eq!(queue.disabled(), vec![id]);
@@ -868,7 +927,8 @@ async fn a_released_cluster_marks_its_deployment_deleted_and_a_second_pass_does_
         TeardownReport {
             released: 1,
             retrying: 0,
-            confirmed: 1
+            confirmed: 1,
+            removed: 0
         }
     );
     assert_eq!(second, TeardownReport::default());
@@ -921,7 +981,8 @@ async fn a_failed_status_update_is_retried_alone_after_the_teardown_stays_done()
         TeardownReport {
             released: 0,
             retrying: 0,
-            confirmed: 1
+            confirmed: 1,
+            removed: 0
         }
     );
     assert_eq!(steps(&journal), after_first);
@@ -1137,4 +1198,98 @@ async fn an_active_starter_plane_is_reshaped_like_a_launch_plane() {
 
     assert_eq!(report.reshaped, 1);
     assert_eq!(queue.reshaped(), vec![(id, pending, built().capacity)]);
+}
+
+#[tokio::test]
+async fn a_released_plane_of_a_deleted_deployment_is_removed_after_its_deployment_is_confirmed() {
+    let journal = journal();
+    let plane = deleted_plane_with_herald();
+    let id = plane.id;
+    let queue = FakeQueue::new()
+        .with_plane(plane)
+        .with_deleting_deployment(id)
+        .with_removable(id);
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.teardown_released().await.expect("a pass");
+
+    assert_eq!(
+        report,
+        TeardownReport {
+            released: 1,
+            retrying: 0,
+            confirmed: 1,
+            removed: 1
+        }
+    );
+    assert_eq!(queue.confirmed(), vec![id]);
+    assert_eq!(queue.removed(), vec![id]);
+}
+
+#[tokio::test]
+async fn a_leftover_plane_listed_as_removable_is_removed_without_a_teardown() {
+    let journal = journal();
+    let id = customer_plane().id;
+    let queue = FakeQueue::new().with_removable(id);
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.teardown_released().await.expect("a pass");
+
+    assert_eq!(report.released, 0);
+    assert_eq!(report.removed, 1);
+    assert!(steps(&journal).is_empty());
+    assert_eq!(queue.removed(), vec![id]);
+}
+
+#[tokio::test]
+async fn a_plane_the_queue_declines_to_remove_is_left_and_not_counted() {
+    let journal = journal();
+    let id = customer_plane().id;
+    let queue = FakeQueue::new().with_removable(id).declining_to_remove(id);
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.teardown_released().await.expect("a pass");
+
+    assert_eq!(report, TeardownReport::default());
+    assert!(queue.removed().is_empty());
+}
+
+#[tokio::test]
+async fn one_plane_failing_to_be_removed_does_not_stop_the_others() {
+    let journal = journal();
+    let failing = customer_plane().id;
+    let healthy = customer_plane().id;
+    let queue = FakeQueue::new()
+        .with_removable(failing)
+        .with_removable(healthy)
+        .failing_to_remove(failing);
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.teardown_released().await.expect("a pass");
+
+    assert_eq!(report.removed, 1);
+    assert_eq!(report.retrying, 1);
+    assert_eq!(queue.removed(), vec![healthy]);
+}
+
+#[tokio::test]
+async fn a_failing_removable_listing_does_not_fail_the_pass() {
+    let journal = journal();
+    let queue = FakeQueue::new().failing_the_removable_listing();
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue, &provisioner, &identities, settings());
+
+    let report = worker.teardown_released().await.expect("a pass");
+
+    assert_eq!(report.retrying, 1);
+    assert_eq!(report.removed, 0);
 }

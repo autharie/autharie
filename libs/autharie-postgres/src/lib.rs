@@ -49,6 +49,9 @@ pub mod custom_domains;
 pub mod exit_surveys;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod activity;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod revenue;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -124,6 +127,7 @@ pub mod registry {
     /// They carry no data and exist only to key the `RepoFor` lookup.
     pub mod domain {
         pub struct Action;
+        pub struct Activity;
         pub struct Agent;
         pub struct Announcement;
         pub struct ApiToken;
@@ -132,6 +136,7 @@ pub mod registry {
         pub struct Backup;
         pub struct BackupSchedule;
         pub struct BillingAccount;
+        pub struct BillingCadence;
         pub struct BillingSuspension;
         pub struct CloudCredential;
         pub struct ClusterClaims;
@@ -152,6 +157,7 @@ pub mod registry {
         pub struct Release;
         pub struct Revenue;
         pub struct Signal;
+        pub struct SignalNotification;
         pub struct Smtp;
         pub struct Statement;
         pub struct Support;
@@ -209,6 +215,7 @@ mod registry_completeness {
     #[test]
     fn every_domain_has_a_postgres_repository() {
         assert_registered::<domain::Action>();
+        assert_registered::<domain::Activity>();
         assert_registered::<domain::Agent>();
         assert_registered::<domain::Announcement>();
         assert_registered::<domain::ApiToken>();
@@ -234,6 +241,7 @@ mod registry_completeness {
         assert_registered::<domain::Organisation>();
         assert_registered::<domain::Release>();
         assert_registered::<domain::Signal>();
+        assert_registered::<domain::SignalNotification>();
         assert_registered::<domain::Smtp>();
         assert_registered::<domain::Support>();
         assert_registered::<domain::UpgradeRun>();
@@ -249,6 +257,7 @@ mod registry_completeness {
         assert_registered::<domain::Tier>();
         assert_registered::<domain::Subscription>();
         assert_registered::<domain::BillingAccount>();
+        assert_registered::<domain::BillingCadence>();
         assert_registered::<domain::Statement>();
         assert_registered::<domain::ProviderEvent>();
         assert_registered::<domain::BillingSuspension>();

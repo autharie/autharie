@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::{CoreError, dataplane::value_objects::DataPlaneId, deployments::DeploymentId};
 
+pub mod notification;
 pub mod ports;
 pub mod service;
 
@@ -70,6 +71,17 @@ impl SignalKind {
         Self::DrillOverdue,
         Self::ActionStuck,
     ];
+
+    /// Whether opening a signal of this kind should wake somebody up. Only an
+    /// outage pages: the rest is read during the day.
+    pub fn pages(&self) -> bool {
+        match self {
+            Self::DataplaneHeartbeatStale | Self::DeploymentUnreachable => true,
+            Self::BackupMissing | Self::BackupFailed | Self::DrillOverdue | Self::ActionStuck => {
+                false
+            }
+        }
+    }
 
     /// The string name of this kind, used in the database and on the wire.
     pub fn as_str(&self) -> &'static str {
@@ -189,6 +201,22 @@ mod tests {
         names.dedup();
 
         assert_eq!(names.len(), before);
+    }
+
+    #[test]
+    fn only_outages_page() {
+        let paging: Vec<_> = SignalKind::ALL
+            .into_iter()
+            .filter(SignalKind::pages)
+            .collect();
+
+        assert_eq!(
+            paging,
+            [
+                SignalKind::DataplaneHeartbeatStale,
+                SignalKind::DeploymentUnreachable
+            ]
+        );
     }
 
     #[test]

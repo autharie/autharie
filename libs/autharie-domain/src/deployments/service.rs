@@ -2108,15 +2108,19 @@ mod tests {
     }
 
     fn starter_command() -> CreateDeploymentCommand {
+        offer_command(Offer::Starter)
+    }
+
+    fn offer_command(offer: Offer) -> CreateDeploymentCommand {
         use crate::billing::{Hosting, Money, OfferVisibility, Tier, TierCode};
 
         let tier = Tier {
-            code: TierCode::parse("starter-2026").expect("a tier code"),
-            name: "Starter".to_string(),
+            code: TierCode::parse(&format!("{offer}-2026")).expect("a tier code"),
+            name: offer.to_string(),
             monthly_price: Money::from_minor(4900),
             entered_price: Money::from_minor(4900),
             vat_rate_bp: 0,
-            offer: Offer::Starter,
+            offer,
             features: std::collections::BTreeSet::new(),
             engines: vec![DeploymentKind::Ferriskey, DeploymentKind::Keycloak],
             hostings: vec![Hosting::Shared],
@@ -2130,7 +2134,7 @@ mod tests {
 
         command_for("fr-par", DataPlaneMode::Shared)
             .subscribed_to(&tier)
-            .expect("a starter tier suits keycloak")
+            .expect("the tier suits keycloak")
     }
 
     fn starter_service(
@@ -2304,6 +2308,75 @@ mod tests {
         };
         assert_eq!(plane.region.as_str(), "pl-waw");
         assert_eq!(plane.provider, Provider::Scaleway);
+    }
+
+    fn on_ovh(offer: Offer) -> CreateDeploymentCommand {
+        let mut command = offer_command(offer)
+            .pin_region()
+            .with_provider(Provider::Ovh);
+        command.region = Region::new("GRA11");
+        command
+    }
+
+    async fn placed_on_ovh(offer: Offer) -> crate::dataplane::entities::DataPlane {
+        let mut mock_repo = no_live_deployments();
+        mock_repo
+            .expect_insert()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut planes = MockDataPlaneRepository::new();
+        with_nodes_in_use(&mut planes, 0);
+        let sink = std::sync::Arc::clone(&saved);
+        planes.expect_save().times(1).returning(move |plane| {
+            sink.lock().expect("lock").push(plane.clone());
+            Box::pin(async { Ok(()) })
+        });
+
+        regional_starter_service(mock_repo, planes)
+            .create_deployment(caller(), on_ovh(offer))
+            .await
+            .expect("placed");
+
+        let saved = saved.lock().expect("lock");
+        let [plane] = saved.as_slice() else {
+            panic!("one plane, got {}", saved.len());
+        };
+        plane.clone()
+    }
+
+    /// @spec-ovhdev-2
+    #[tokio::test]
+    async fn a_dev_deployment_on_ovhcloud_is_placed_on_an_exclusive_ovh_plane() {
+        let plane = placed_on_ovh(Offer::Dev).await;
+
+        assert_eq!(plane.provider, Provider::Ovh);
+        assert_eq!(plane.region.as_str(), "GRA11");
+        assert_eq!(
+            plane.blueprint,
+            Some(crate::dataplane::blueprint::ClusterBlueprint::Dev)
+        );
+        assert!(matches!(
+            plane.allocation,
+            DataPlaneAllocation::Exclusive { .. }
+        ));
+    }
+
+    /// @spec-ovhstarter-2
+    #[tokio::test]
+    async fn a_starter_deployment_on_ovhcloud_is_placed_on_an_exclusive_ovh_plane() {
+        let plane = placed_on_ovh(Offer::Starter).await;
+
+        assert_eq!(plane.provider, Provider::Ovh);
+        assert_eq!(plane.region.as_str(), "GRA11");
+        assert_eq!(
+            plane.blueprint,
+            Some(crate::dataplane::blueprint::ClusterBlueprint::Starter)
+        );
+        assert!(matches!(
+            plane.allocation,
+            DataPlaneAllocation::Exclusive { .. }
+        ));
     }
 
     /// @spec-oplace-19

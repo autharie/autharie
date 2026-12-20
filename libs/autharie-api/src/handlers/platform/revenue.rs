@@ -1,7 +1,8 @@
 use autharie_auth::Identity;
 use autharie_core::{
     CoreError,
-    revenue::{Revenue, RevenueWindow, ports::RevenueService},
+    organisation::OrganisationId,
+    revenue::{OrganisationRevenue, Revenue, RevenueWindow, ports::RevenueService},
 };
 use axum::{
     Extension,
@@ -10,12 +11,19 @@ use axum::{
 use axum_extra::routing::TypedPath;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
 
 use crate::{errors::ApiError, response::Response, state::AppState};
 
 #[derive(TypedPath)]
 #[typed_path("/platform/revenue")]
 pub struct RevenueRoute;
+
+#[derive(TypedPath, IntoParams, Deserialize)]
+#[typed_path("/platform/organisations/{organisation_id}/revenue")]
+pub struct OrganisationRevenueRoute {
+    pub organisation_id: Uuid,
+}
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -72,6 +80,45 @@ pub async fn platform_revenue_handler(
     Ok(Response::OK(RevenueResponse { data: revenue }))
 }
 
+#[derive(Serialize, ToSchema, PartialEq)]
+pub struct OrganisationRevenueResponse {
+    pub data: OrganisationRevenue,
+}
+
+#[utoipa::path(
+    get,
+    path = "/organisations/{organisation_id}/revenue",
+    summary = "read the financial report of one organisation",
+    tag = "platform",
+    description = "Monthly and annual recurring revenue of the organisation, since when it \
+                   pays, what was collected, what is unpaid and what is pending, every \
+                   statement (newest period first) and every paid subscription (newest start \
+                   first). Only subscriptions whose deployment ran count towards the recurring \
+                   revenue. A deleted organisation still gets its report. Amounts are integer \
+                   euro cents. Requires view_estate.",
+    params(OrganisationRevenueRoute),
+    responses(
+        (status = 200, description = "The report", body = OrganisationRevenueResponse),
+        (status = 401, description = "Unauthorized", body = ApiError),
+        (status = 403, description = "The caller does not hold view_estate", body = ApiError),
+        (status = 404, description = "No such organisation", body = ApiError),
+        (status = 500, description = "Internal Server Error", body = ApiError)
+    ),
+    security(("bearer_auth" = []))
+)]
+pub async fn platform_organisation_revenue_handler(
+    OrganisationRevenueRoute { organisation_id }: OrganisationRevenueRoute,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+) -> Result<Response<OrganisationRevenueResponse>, ApiError> {
+    let revenue = state
+        .service
+        .organisation_revenue(identity, OrganisationId(organisation_id))
+        .await?;
+
+    Ok(Response::OK(OrganisationRevenueResponse { data: revenue }))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::response::IntoResponse;
@@ -110,6 +157,20 @@ mod tests {
                 Err(ApiError::InternalServerError { .. })
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn spec_organisation_revenue_11_the_organisation_reaches_the_service() {
+        let result = platform_organisation_revenue_handler(
+            OrganisationRevenueRoute {
+                organisation_id: Uuid::new_v4(),
+            },
+            State(app_state()),
+            Extension(user_identity("operator-1")),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::InternalServerError { .. })));
     }
 
     #[test]

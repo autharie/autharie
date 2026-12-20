@@ -3,6 +3,7 @@ use autharie_domain::{
     dataplane::{
         blueprint::ClusterBlueprint,
         bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
+        cloud_provider::Provider,
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         ports::{HeraldBindingStore, HeraldIdentityProvisioner},
         value_objects::DataPlaneId,
@@ -16,7 +17,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{
-    config::{ArchiveStore, HelmConfig},
+    config::{ArchiveStore, HelmConfig, HelmRelease},
     runner::{HelmOutcome, HelmRunner, TokioHelmRunner},
     workdir::Workdir,
 };
@@ -30,6 +31,25 @@ const PASSWORD_PART: usize = 32;
 /// The Secret Herald writes the platform certificate into, the name the
 /// freemium data plane was installed with.
 const PLATFORM_TLS_SECRET: &str = "autharie-wildcard-tls";
+const DEV_API_CPU: &str = "500m";
+const LEAN_API_CPU: &str = "200m";
+const DEV_API_MEMORY: &str = "128Mi";
+const STARTER_API_CPU: &str = "500m";
+const STARTER_API_MEMORY: &str = "512Mi";
+const KEDA_RELEASE: &str = "keda";
+/// Each KEDA pod with its memory request on a lean build, about 1.2 times what
+/// it used on the first OVH Dev cluster (2026-12-17).
+const LEAN_KEDA: [(&str, &str); 3] = [
+    ("operator", "64Mi"),
+    ("metricServer", "48Mi"),
+    ("webhooks", "32Mi"),
+];
+const LEAN_KEDA_CPU: &str = "25m";
+const ENVOY_GATEWAY_RELEASE: &str = "eg";
+const LEAN_ENVOY_GATEWAY_CPU: &str = "25m";
+const LEAN_ENVOY_GATEWAY_MEMORY: &str = "96Mi";
+const LEAN_OPERATOR_MEMORY: &str = "64Mi";
+const LEAN_ENVOY_MEMORY: &str = "64Mi";
 
 pub struct HelmBootstrapper<I, B, R = TokioHelmRunner> {
     identities: I,
@@ -81,7 +101,9 @@ impl<I: HeraldIdentityProvisioner, B: HeraldBindingStore, R: HelmRunner> HelmBoo
         for (index, prerequisite) in self.config.prerequisites.iter().enumerate() {
             let values = workdir.write_private(
                 &format!("prerequisite-{index}.json"),
-                prerequisite.values.to_string().as_bytes(),
+                prerequisite_values(prerequisite, request.target)
+                    .to_string()
+                    .as_bytes(),
             )?;
             let invocation = Invocation {
                 release: &prerequisite.release,
@@ -157,9 +179,42 @@ fn generate_password() -> Zeroizing<String> {
     password
 }
 
+/// A Dev cluster on OVHcloud runs on a `d2-4`, which has less room than a
+/// Kapsule `DEV1-M` once its system pods are counted: 1970Mi allocatable
+/// instead of 2274Mi, and OVH's own pods request 496Mi instead of 370Mi.
+fn lean(target: BootstrapTarget) -> bool {
+    matches!(
+        target,
+        BootstrapTarget::Platform {
+            provider: Provider::Ovh,
+            ..
+        }
+    )
+}
+
+pub(crate) fn prerequisite_values(prerequisite: &HelmRelease, target: BootstrapTarget) -> Value {
+    let mut values = prerequisite.values.clone();
+    if !lean(target) {
+        return values;
+    }
+    if prerequisite.release == KEDA_RELEASE {
+        for (pod, memory) in LEAN_KEDA {
+            values["resources"][pod]["requests"] =
+                json!({ "cpu": LEAN_KEDA_CPU, "memory": memory });
+        }
+    }
+    if prerequisite.release == ENVOY_GATEWAY_RELEASE {
+        values["deployment"]["envoyGateway"]["resources"]["requests"] = json!({
+            "cpu": LEAN_ENVOY_GATEWAY_CPU,
+            "memory": LEAN_ENVOY_GATEWAY_MEMORY,
+        });
+    }
+    values
+}
+
 fn archives_for(config: &HelmConfig, target: BootstrapTarget) -> Option<&ArchiveStore> {
     match target {
-        BootstrapTarget::Platform(_) => config.archives.as_ref(),
+        BootstrapTarget::Platform { .. } => config.archives.as_ref(),
         BootstrapTarget::Customer => None,
     }
 }
@@ -196,22 +251,34 @@ pub(crate) fn values(
         });
     }
 
-    if let BootstrapTarget::Platform(blueprint) = target {
+    if let BootstrapTarget::Platform { blueprint, .. } = target {
         values["gateway"]["tls"] = json!({
             "secretName": PLATFORM_TLS_SECRET,
             "managed": true,
         });
 
+        let api_requests = match blueprint {
+            ClusterBlueprint::Launch => None,
+            ClusterBlueprint::Dev if lean(target) => Some((LEAN_API_CPU, DEV_API_MEMORY)),
+            ClusterBlueprint::Dev => Some((DEV_API_CPU, DEV_API_MEMORY)),
+            ClusterBlueprint::Starter => Some((STARTER_API_CPU, STARTER_API_MEMORY)),
+        };
+        if let Some((cpu, memory)) = api_requests {
+            values["sharedDatabase"] = json!({ "enabled": false });
+            values["agents"] = json!({ "enabled": true });
+            values["operator"] = json!({
+                "ferriskeyApiResources": { "requests": { "cpu": cpu, "memory": memory } },
+            });
+        }
         if blueprint == ClusterBlueprint::Dev {
             values["gateway"]["service"] = json!({ "type": "ClusterIP" });
             values["gateway"]["hostPorts"] = json!(true);
             values["gateway"]["tokenRateLimit"] = json!({ "requestsPerSecond": 5 });
             values["herald"] = json!({ "reportGatewayAddress": false });
-            values["sharedDatabase"] = json!({ "enabled": false });
-            values["agents"] = json!({ "enabled": true });
-            values["operator"] = json!({
-                "ferriskeyApiResources": { "requests": { "cpu": "500m", "memory": "128Mi" } },
-            });
+        }
+        if lean(target) {
+            values["operator"]["resources"]["requests"]["memory"] = json!(LEAN_OPERATOR_MEMORY);
+            values["gateway"]["resources"]["requests"]["memory"] = json!(LEAN_ENVOY_MEMORY);
         }
     }
 

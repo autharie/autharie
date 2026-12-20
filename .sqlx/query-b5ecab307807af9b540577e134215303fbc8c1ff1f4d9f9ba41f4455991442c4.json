@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM billing_cadences WHERE organisation_id = $1 AND effective_from >= $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b5ecab307807af9b540577e134215303fbc8c1ff1f4d9f9ba41f4455991442c4"
+}

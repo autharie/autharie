@@ -24,6 +24,7 @@ use crate::{
     CoreError,
     announcements::AnnouncementId,
     audit::{AuditChange, AuditCursor},
+    billing::TierCode,
     dataplane::{
         cloud_provider::Provider,
         value_objects::{DataPlaneId, Region},
@@ -60,8 +61,12 @@ pub struct FleetAuditEntryId(pub Uuid);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum FleetActor {
+    /// `agent` is the client id of the AI agent that made the call with a
+    /// token exchanged from this operator's, when one did.
     Operator {
         subject: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     Api {
         client_id: String,
@@ -141,6 +146,12 @@ pub enum FleetAuditAction {
     LocationSet,
     #[serde(rename = "location.removed")]
     LocationRemoved,
+    #[serde(rename = "offer.created")]
+    OfferCreated,
+    #[serde(rename = "offer.updated")]
+    OfferUpdated,
+    #[serde(rename = "offer.deleted")]
+    OfferDeleted,
 }
 
 impl FleetAuditAction {
@@ -149,7 +160,7 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 25] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneBuildRequested,
         Self::DataPlaneReshapeRequested,
@@ -172,6 +183,9 @@ impl FleetAuditAction {
         Self::AnnouncementDeleted,
         Self::LocationSet,
         Self::LocationRemoved,
+        Self::OfferCreated,
+        Self::OfferUpdated,
+        Self::OfferDeleted,
     ];
 }
 
@@ -200,6 +214,9 @@ impl fmt::Display for FleetAuditAction {
             Self::AnnouncementDeleted => "announcement.deleted",
             Self::LocationSet => "location.set",
             Self::LocationRemoved => "location.removed",
+            Self::OfferCreated => "offer.created",
+            Self::OfferUpdated => "offer.updated",
+            Self::OfferDeleted => "offer.deleted",
         };
 
         write!(f, "{name}")
@@ -233,6 +250,9 @@ impl FromStr for FleetAuditAction {
             "announcement.deleted" => Ok(Self::AnnouncementDeleted),
             "location.set" => Ok(Self::LocationSet),
             "location.removed" => Ok(Self::LocationRemoved),
+            "offer.created" => Ok(Self::OfferCreated),
+            "offer.updated" => Ok(Self::OfferUpdated),
+            "offer.deleted" => Ok(Self::OfferDeleted),
             other => Err(CoreError::InternalError(format!(
                 "unknown fleet audit action '{other}'"
             ))),
@@ -254,6 +274,7 @@ pub enum FleetTarget {
     Feature { key: String },
     Announcement { id: AnnouncementId },
     Location { provider: Provider, region: Region },
+    Offer { code: TierCode },
 }
 
 /// One statement about something that happened to the installation, never

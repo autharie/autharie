@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use autharie_domain::{
     CoreError,
-    billing::lifecycle::SubscriptionLifecycle,
+    billing::{EndReason, lifecycle::SubscriptionLifecycle},
     dataplane::{
         entities::DataPlane,
         ports::DataPlaneRepository,
@@ -64,7 +64,7 @@ async fn close_subscription_of_exclusive(
         PostgresBillingAccountRepository::new(tx),
         AuthariePolicy::new(permissions_in(tx)),
     )
-    .close_open(deployment_id, Utc::now())
+    .close_open(deployment_id, Utc::now(), EndReason::BuildFailure)
     .await?;
 
     Ok(())
@@ -113,8 +113,12 @@ async fn resolve(
             };
 
             Ok(Ok(ClaimedCluster {
+                target: ProvisionTarget::Platform {
+                    provider: data_plane.provider,
+                    blueprint,
+                    shape,
+                },
                 data_plane,
-                target: ProvisionTarget::Platform { blueprint, shape },
                 resources: deployment.resources,
             }))
         }
@@ -130,8 +134,12 @@ async fn resolve(
             };
 
             Ok(Ok(ClaimedCluster {
+                target: ProvisionTarget::Platform {
+                    provider: data_plane.provider,
+                    blueprint,
+                    shape,
+                },
                 data_plane,
-                target: ProvisionTarget::Platform { blueprint, shape },
                 resources,
             }))
         }
@@ -262,6 +270,22 @@ impl ClusterQueue for PostgresClusterQueue {
             }
             deployments.update(deployment).await?;
             Ok(true)
+        })
+        .await
+    }
+
+    async fn removable(&self, limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .removable(i64::from(limit))
+                .await
+        })
+        .await
+    }
+
+    async fn remove_released(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx).remove_released(id).await
         })
         .await
     }

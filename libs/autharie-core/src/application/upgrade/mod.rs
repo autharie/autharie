@@ -220,6 +220,7 @@ impl UpgradeService for AutharieService {
                     accepted.deployment.organisation_id,
                     AuditActor::User {
                         user_id: asked_by.id.0,
+                        agent: None,
                     },
                     approved.action,
                     AuditTarget {

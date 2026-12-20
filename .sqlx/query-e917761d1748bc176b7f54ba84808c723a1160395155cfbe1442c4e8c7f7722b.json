@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE signal_notifications n\n            SET state = 'expired'\n            WHERE n.state = 'pending'\n              AND n.transition = 'closed'\n              AND NOT EXISTS (\n                  SELECT 1 FROM signal_notifications o\n                  WHERE o.signal_id = n.signal_id\n                    AND o.transition = 'opened'\n                    AND o.state IN ('pending', 'sent')\n              )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e917761d1748bc176b7f54ba84808c723a1160395155cfbe1442c4e8c7f7722b"
+}

@@ -360,6 +360,29 @@ impl DeploymentRepository for PostgresDeploymentRepository<'_> {
         Ok(affected > 0)
     }
 
+    async fn record_first_run(
+        &self,
+        id: &DeploymentId,
+        at: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        let mut tx = self.tx.lock().await;
+        sqlx::query!(
+            r#"
+            INSERT INTO deployment_first_runs (deployment_id, first_running_at)
+            VALUES ($1, $2)
+            ON CONFLICT (deployment_id) DO NOTHING
+            "#,
+            id.0,
+            at
+        )
+        .execute(&mut ***tx)
+        .await
+        .map(|_| ())
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to record the first run of a deployment: {}", e),
+        })
+    }
+
     async fn insert(&self, deployment: Deployment) -> Result<(), CoreError> {
         let distribution = distribution_columns::to_columns(&deployment.distribution)?;
 

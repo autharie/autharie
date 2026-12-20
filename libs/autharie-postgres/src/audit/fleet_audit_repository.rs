@@ -11,6 +11,7 @@ use autharie_domain::audit::{
         FleetTarget, ports::FleetAuditRepository,
     },
 };
+use autharie_domain::billing::TierCode;
 use autharie_domain::dataplane::{
     cloud_provider::Provider,
     location::location_name,
@@ -25,12 +26,14 @@ struct FleetAuditRow {
     actor_type: String,
     actor_subject: Option<String>,
     actor_client_id: Option<String>,
+    actor_agent_client_id: Option<String>,
     action: String,
     target_dataplane_id: Option<Uuid>,
     target_subject: Option<String>,
     target_feature: Option<String>,
     target_announcement_id: Option<Uuid>,
     target_location: Option<String>,
+    target_offer_code: Option<String>,
     change_before: Option<serde_json::Value>,
     change_after: Option<serde_json::Value>,
     recorded_at: DateTime<Utc>,
@@ -42,6 +45,7 @@ impl FleetAuditRow {
             &self.actor_type,
             self.actor_subject,
             self.actor_client_id.as_deref(),
+            self.actor_agent_client_id,
         )?;
 
         let target = parse_target(
@@ -50,6 +54,7 @@ impl FleetAuditRow {
             self.target_feature,
             self.target_announcement_id,
             self.target_location,
+            self.target_offer_code,
         )?;
 
         let change = match (self.change_before, self.change_after) {
@@ -90,13 +95,19 @@ impl<'tx> PostgresFleetAuditRepository<'tx> {
 #[traced_queries]
 impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
     async fn append(&self, entry: FleetAuditEntry) -> Result<(), CoreError> {
-        let (actor_type, actor_subject, actor_client_id) = actor_to_row(&entry.actor);
+        let ActorColumns {
+            kind: actor_type,
+            subject: actor_subject,
+            client_id: actor_client_id,
+            agent_client_id: actor_agent_client_id,
+        } = actor_to_row(&entry.actor);
         let TargetColumns {
             dataplane_id: target_dataplane_id,
             subject: target_subject,
             feature: target_feature,
             announcement_id: target_announcement_id,
             location: target_location,
+            offer_code: target_offer_code,
         } = target_to_row(&entry.target);
         let (change_before, change_after) = match &entry.change {
             Some(change) => (Some(change.before().clone()), Some(change.after().clone())),
@@ -112,30 +123,34 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 actor_type,
                 actor_subject,
                 actor_client_id,
+                actor_agent_client_id,
                 action,
                 target_dataplane_id,
                 target_subject,
                 target_feature,
                 target_announcement_id,
                 target_location,
+                target_offer_code,
                 change_before,
                 change_after,
                 recorded_at
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
             )
             "#,
                 entry.id.0,
                 actor_type,
                 actor_subject,
                 actor_client_id,
+                actor_agent_client_id,
                 entry.action.to_string(),
                 target_dataplane_id,
                 target_subject,
                 target_feature,
                 target_announcement_id,
                 target_location,
+                target_offer_code,
                 change_before,
                 change_after,
                 entry.recorded_at,
@@ -166,12 +181,14 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        actor_type,
                        actor_subject,
                        actor_client_id,
+                       actor_agent_client_id,
                        action,
                        target_dataplane_id,
                        target_subject,
                        target_feature,
                        target_announcement_id,
                        target_location,
+                       target_offer_code,
                        change_before,
                        change_after,
                        recorded_at
@@ -200,12 +217,14 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        actor_type,
                        actor_subject,
                        actor_client_id,
+                       actor_agent_client_id,
                        action,
                        target_dataplane_id,
                        target_subject,
                        target_feature,
                        target_announcement_id,
                        target_location,
+                       target_offer_code,
                        change_before,
                        change_after,
                        recorded_at
@@ -239,11 +258,33 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
     }
 }
 
-fn actor_to_row(actor: &FleetActor) -> (String, Option<String>, Option<String>) {
+struct ActorColumns {
+    kind: String,
+    subject: Option<String>,
+    client_id: Option<String>,
+    agent_client_id: Option<String>,
+}
+
+fn actor_to_row(actor: &FleetActor) -> ActorColumns {
     match actor {
-        FleetActor::Operator { subject } => ("operator".to_string(), Some(subject.clone()), None),
-        FleetActor::Api { client_id } => ("api".to_string(), None, Some(client_id.clone())),
-        FleetActor::System => ("system".to_string(), None, None),
+        FleetActor::Operator { subject, agent } => ActorColumns {
+            kind: "operator".to_string(),
+            subject: Some(subject.clone()),
+            client_id: None,
+            agent_client_id: agent.clone(),
+        },
+        FleetActor::Api { client_id } => ActorColumns {
+            kind: "api".to_string(),
+            subject: None,
+            client_id: Some(client_id.clone()),
+            agent_client_id: None,
+        },
+        FleetActor::System => ActorColumns {
+            kind: "system".to_string(),
+            subject: None,
+            client_id: None,
+            agent_client_id: None,
+        },
     }
 }
 
@@ -251,6 +292,7 @@ fn parse_actor(
     raw: &str,
     subject: Option<String>,
     client_id: Option<&str>,
+    agent: Option<String>,
 ) -> Result<FleetActor, CoreError> {
     match raw.to_ascii_lowercase().as_str() {
         "operator" => {
@@ -259,7 +301,7 @@ fn parse_actor(
                     "Missing actor_subject for an operator fleet audit entry".to_string(),
                 )
             })?;
-            Ok(FleetActor::Operator { subject })
+            Ok(FleetActor::Operator { subject, agent })
         }
         "api" => {
             let client_id = client_id.ok_or_else(|| {
@@ -285,6 +327,7 @@ struct TargetColumns {
     feature: Option<String>,
     announcement_id: Option<Uuid>,
     location: Option<String>,
+    offer_code: Option<String>,
 }
 
 fn target_to_row(target: &FleetTarget) -> TargetColumns {
@@ -309,6 +352,10 @@ fn target_to_row(target: &FleetTarget) -> TargetColumns {
             location: Some(location_name(*provider, region)),
             ..Default::default()
         },
+        FleetTarget::Offer { code } => TargetColumns {
+            offer_code: Some(code.to_string()),
+            ..Default::default()
+        },
     }
 }
 
@@ -325,24 +372,41 @@ fn parse_location(raw: &str) -> Result<FleetTarget, CoreError> {
         })
 }
 
+fn parse_offer(raw: &str) -> Result<FleetTarget, CoreError> {
+    TierCode::parse(raw)
+        .map(|code| FleetTarget::Offer { code })
+        .map_err(|_| {
+            CoreError::InternalError(format!("fleet audit entry names a bad offer code '{raw}'"))
+        })
+}
+
 fn parse_target(
     dataplane_id: Option<Uuid>,
     subject: Option<String>,
     feature: Option<String>,
     announcement_id: Option<Uuid>,
     location: Option<String>,
+    offer_code: Option<String>,
 ) -> Result<FleetTarget, CoreError> {
-    match (dataplane_id, subject, feature, announcement_id, location) {
-        (Some(id), None, None, None, None) => Ok(FleetTarget::DataPlane {
+    match (
+        dataplane_id,
+        subject,
+        feature,
+        announcement_id,
+        location,
+        offer_code,
+    ) {
+        (Some(id), None, None, None, None, None) => Ok(FleetTarget::DataPlane {
             id: DataPlaneId(id),
         }),
-        (None, Some(subject), None, None, None) => Ok(FleetTarget::Operator { subject }),
-        (None, None, Some(key), None, None) => Ok(FleetTarget::Feature { key }),
-        (None, None, None, Some(id), None) => Ok(FleetTarget::Announcement {
+        (None, Some(subject), None, None, None, None) => Ok(FleetTarget::Operator { subject }),
+        (None, None, Some(key), None, None, None) => Ok(FleetTarget::Feature { key }),
+        (None, None, None, Some(id), None, None) => Ok(FleetTarget::Announcement {
             id: AnnouncementId(id),
         }),
-        (None, None, None, None, Some(location)) => parse_location(&location),
-        (None, None, None, None, None) => Err(CoreError::InternalError(
+        (None, None, None, None, Some(location), None) => parse_location(&location),
+        (None, None, None, None, None, Some(code)) => parse_offer(&code),
+        (None, None, None, None, None, None) => Err(CoreError::InternalError(
             "fleet audit entry names no target".to_string(),
         )),
         _ => Err(CoreError::InternalError(
@@ -371,31 +435,36 @@ fn parse_cursor(cursor: &AuditCursor) -> Result<(DateTime<Utc>, Uuid), CoreError
 mod tests {
     use super::*;
 
+    fn actor_through_the_row(actor: &FleetActor) -> FleetActor {
+        let columns = actor_to_row(actor);
+
+        parse_actor(
+            &columns.kind,
+            columns.subject,
+            columns.client_id.as_deref(),
+            columns.agent_client_id,
+        )
+        .expect("known")
+    }
+
     #[test]
     fn actor_round_trips_through_its_row_values() {
-        let operator = FleetActor::Operator {
-            subject: "operator-1".to_string(),
-        };
-        let (kind, subject, client) = actor_to_row(&operator);
-        assert_eq!(
-            parse_actor(&kind, subject, client.as_deref()).expect("known"),
-            operator
-        );
-
-        let api = FleetActor::Api {
-            client_id: "client-1".to_string(),
-        };
-        let (kind, subject, client) = actor_to_row(&api);
-        assert_eq!(
-            parse_actor(&kind, subject, client.as_deref()).expect("known"),
-            api
-        );
-
-        let (kind, subject, client) = actor_to_row(&FleetActor::System);
-        assert_eq!(
-            parse_actor(&kind, subject, client.as_deref()).expect("known"),
-            FleetActor::System
-        );
+        for actor in [
+            FleetActor::Operator {
+                subject: "operator-1".to_string(),
+                agent: None,
+            },
+            FleetActor::Operator {
+                subject: "operator-1".to_string(),
+                agent: Some("agent-1".to_string()),
+            },
+            FleetActor::Api {
+                client_id: "client-1".to_string(),
+            },
+            FleetActor::System,
+        ] {
+            assert_eq!(actor_through_the_row(&actor), actor);
+        }
     }
 
     /// The whole reason the actor is a subject here: an operator entry whose
@@ -403,12 +472,12 @@ mod tests {
     /// trail exists to prevent.
     #[test]
     fn parse_actor_reports_missing_fields_rather_than_naming_nobody() {
-        let err = parse_actor("operator", None, None).unwrap_err();
+        let err = parse_actor("operator", None, None, None).unwrap_err();
         assert!(
             matches!(err, CoreError::InternalError(message) if message.contains("actor_subject"))
         );
 
-        let err = parse_actor("api", None, None).unwrap_err();
+        let err = parse_actor("api", None, None, None).unwrap_err();
         assert!(
             matches!(err, CoreError::InternalError(message) if message.contains("actor_client_id"))
         );
@@ -416,7 +485,7 @@ mod tests {
 
     #[test]
     fn an_unknown_actor_type_is_reported_rather_than_guessed() {
-        assert!(parse_actor("user", None, None).is_err());
+        assert!(parse_actor("user", None, None, None).is_err());
     }
 
     fn through_the_row(target: &FleetTarget) -> FleetTarget {
@@ -428,6 +497,7 @@ mod tests {
             columns.feature,
             columns.announcement_id,
             columns.location,
+            columns.offer_code,
         )
         .expect("known")
     }
@@ -451,6 +521,9 @@ mod tests {
                 provider: Provider::Scaleway,
                 region: Region::new("nl-ams"),
             },
+            FleetTarget::Offer {
+                code: TierCode::parse("pro-2026").expect("a valid code"),
+            },
         ] {
             assert_eq!(through_the_row(&target), target);
         }
@@ -458,39 +531,31 @@ mod tests {
 
     #[test]
     fn a_row_naming_no_target_or_two_is_refused() {
-        assert!(parse_target(None, None, None, None, None).is_err());
-        assert!(
-            parse_target(
-                Some(Uuid::new_v4()),
-                Some("s".to_string()),
-                None,
-                None,
-                None
-            )
-            .is_err()
-        );
-        assert!(
-            parse_target(
-                None,
-                Some("s".to_string()),
-                Some("f".to_string()),
-                None,
-                None
-            )
-            .is_err()
-        );
+        let id = || Some(Uuid::new_v4());
+        let text = || Some("x".to_string());
+
+        assert!(parse_target(None, None, None, None, None, None).is_err());
+        assert!(parse_target(id(), text(), None, None, None, None).is_err());
+        assert!(parse_target(None, text(), text(), None, None, None).is_err());
+        assert!(parse_target(None, None, text(), id(), None, None).is_err());
+        assert!(parse_target(None, None, None, None, text(), text()).is_err());
+        assert!(parse_target(None, None, None, id(), None, text()).is_err());
         assert!(
             parse_target(
                 None,
                 None,
-                Some("f".to_string()),
-                Some(Uuid::new_v4()),
+                None,
+                None,
+                Some("scaleway/nl-ams".to_string()),
                 None
             )
-            .is_err()
+            .is_ok()
         );
-        assert!(parse_target(None, None, None, None, Some("scaleway/nl-ams".to_string())).is_ok());
-        assert!(parse_target(None, None, None, None, Some("nowhere".to_string())).is_err());
+        assert!(parse_target(None, None, None, None, Some("nowhere".to_string()), None).is_err());
+        assert!(parse_target(None, None, None, None, None, Some("pro-2026".to_string())).is_ok());
+        assert!(
+            parse_target(None, None, None, None, None, Some("Not A Code".to_string())).is_err()
+        );
     }
 
     /// Every action name is written by `Display` and read back by `FromStr`,

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use autharie_domain::{
     CoreError,
     billing::{
-        BillingError, BillingPeriod, Money, Subscription, SubscriptionTerms, TierCode,
+        BillingError, BillingPeriod, EndReason, Money, Subscription, SubscriptionTerms, TierCode,
         ports::SubscriptionRepository,
     },
     deployments::DeploymentId,
@@ -133,7 +133,9 @@ async fn a_subscription_overlapping_a_closed_one_is_refused() {
 
         let first = Subscription::open(organisation, deployment, terms(0), at(1, 0));
         subscriptions.open(&first).await?;
-        subscriptions.close(&first.close(at(10, 0))?).await?;
+        subscriptions
+            .close(&first.close(at(10, 0), EndReason::Deletion)?)
+            .await?;
 
         Ok(subscriptions
             .open(&Subscription::open(
@@ -167,7 +169,7 @@ async fn a_successor_opened_at_the_instant_its_predecessor_closes_is_accepted() 
         let first = Subscription::open(organisation(), deployment(), terms(0), at(1, 0));
         subscriptions.open(&first).await?;
 
-        let closed = first.close(at(10, 0))?;
+        let closed = first.close(at(10, 0), EndReason::Deletion)?;
         subscriptions.close(&closed).await?;
 
         let successor = closed.successor(terms(4900), at(10, 0));
@@ -194,7 +196,7 @@ async fn a_subscription_changed_the_instant_it_opened_leaves_its_successor_as_th
         let first = Subscription::open(organisation(), deployment(), terms(0), at(1, 0));
         subscriptions.open(&first).await?;
 
-        let closed = first.close(at(1, 0))?;
+        let closed = first.close(at(1, 0), EndReason::Deletion)?;
         subscriptions.close(&closed).await?;
 
         let successor = closed.successor(terms(4900), at(1, 0));
@@ -246,7 +248,7 @@ async fn closing_stores_the_end_and_a_second_close_names_the_subscription() {
         let open = Subscription::open(organisation(), deployment(), terms(4900), at(1, 0));
         subscriptions.open(&open).await?;
 
-        let closed = open.close(at(8, 12))?;
+        let closed = open.close(at(8, 12), EndReason::Deletion)?;
         subscriptions.close(&closed).await?;
 
         let latest = subscriptions.latest_for(&closed.deployment_id()).await?;
@@ -293,12 +295,12 @@ async fn the_latest_subscription_is_the_one_that_started_last() {
         let first = Subscription::open(organisation(), deployment(), terms(0), at(1, 0));
         subscriptions.open(&first).await?;
 
-        let first = first.close(at(4, 0))?;
+        let first = first.close(at(4, 0), EndReason::Deletion)?;
         subscriptions.close(&first).await?;
 
         let second = first.successor(terms(4900), at(4, 0));
         subscriptions.open(&second).await?;
-        let second = second.close(at(9, 0))?;
+        let second = second.close(at(9, 0), EndReason::Deletion)?;
         subscriptions.close(&second).await?;
 
         let third = second.successor(terms(9900), at(9, 0));
@@ -339,11 +341,12 @@ async fn the_subscriptions_of_a_period_are_those_overlapping_it_in_deployment_th
         let organisation = organisation();
         let [early, middle, late] = deployments_in_storage_order();
 
-        let october_to_mid_november =
-            Subscription::open(organisation, early, terms(0), october(1)).close(at(10, 0))?;
+        let october_to_mid_november = Subscription::open(organisation, early, terms(0), october(1))
+            .close(at(10, 0), EndReason::Deletion)?;
         let mid_november_on = october_to_mid_november.successor(terms(4900), at(10, 0));
         let ended_at_the_period_start =
-            Subscription::open(organisation, middle, terms(0), october(1)).close(at(1, 0))?;
+            Subscription::open(organisation, middle, terms(0), october(1))
+                .close(at(1, 0), EndReason::Deletion)?;
         let december_on = Subscription::open(organisation, middle, terms(4900), december(1));
         let all_november = Subscription::open(organisation, late, terms(4900), at(1, 0));
         let someone_else =
@@ -394,7 +397,7 @@ async fn only_organisations_with_a_paid_subscription_in_the_period_are_billable(
         let free_here = Subscription::open(free, deployment(), terms(0), at(3, 0));
         let paid_in_october =
             Subscription::open(ended_before, deployment(), terms(4900), october(1))
-                .close(at(1, 0))?;
+                .close(at(1, 0), EndReason::Deletion)?;
         let paid_in_december = Subscription::open(
             starts_after,
             deployment(),
@@ -449,8 +452,8 @@ async fn the_open_billable_subscriptions_leave_out_closed_and_free_ones() {
 
         let paid = Subscription::open(organisation, first, terms(4900), at(3, 0));
         let free = Subscription::open(organisation, second, terms(0), at(3, 0));
-        let closed =
-            Subscription::open(organisation, third, terms(4900), at(3, 0)).close(at(6, 0))?;
+        let closed = Subscription::open(organisation, third, terms(4900), at(3, 0))
+            .close(at(6, 0), EndReason::Deletion)?;
         let elsewhere =
             Subscription::open(self::organisation(), deployment(), terms(4900), at(3, 0));
 
@@ -544,4 +547,62 @@ async fn a_stored_feature_the_domain_does_not_know_is_a_database_error_naming_th
         }
         other => panic!("expected a database error, got {other:?}"),
     }
+}
+
+/// @spec-cadence-8
+#[tokio::test]
+async fn a_closed_subscription_keeps_the_reason_it_was_closed_for_and_an_old_one_has_none() {
+    let _pool = pool_or_skip!();
+
+    let (reason_of_closed, reason_of_open, reason_of_legacy) = scratch(async |tx| {
+        let subscriptions = PostgresSubscriptionRepository::new(&tx);
+        let organisation = organisation();
+        let (closed_deployment, open_deployment, legacy_deployment) =
+            (deployment(), deployment(), deployment());
+
+        let opened = Subscription::open(organisation, closed_deployment, terms(4900), at(1, 0));
+        subscriptions.open(&opened).await?;
+        subscriptions
+            .close(&opened.close(at(3, 0), EndReason::Suspension)?)
+            .await?;
+
+        let legacy = Subscription::open(organisation, legacy_deployment, terms(4900), at(1, 0));
+        subscriptions.open(&legacy).await?;
+        subscriptions
+            .open(&Subscription::open(
+                organisation,
+                open_deployment,
+                terms(4900),
+                at(1, 0),
+            ))
+            .await?;
+
+        let mut tx = tx.lock().await;
+        sqlx::query("UPDATE billing_subscriptions SET ends_at = $2 WHERE id = $1")
+            .bind(legacy.id().0)
+            .bind(at(2, 0))
+            .execute(&mut ***tx)
+            .await
+            .map_err(map_err)?;
+        drop(tx);
+
+        let reason = async |deployment: DeploymentId| {
+            subscriptions
+                .latest_for(&deployment)
+                .await
+                .map(|found| found.expect("held").end_reason())
+        };
+
+        Ok((
+            reason(closed_deployment).await?,
+            reason(open_deployment).await?,
+            reason(legacy_deployment).await?,
+        ))
+    })
+    .await
+    .expect("the database is set");
+
+    assert_eq!(reason_of_closed, Some(EndReason::Suspension));
+    assert_eq!(reason_of_open, None);
+    assert_eq!(reason_of_legacy, None);
 }

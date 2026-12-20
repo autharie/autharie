@@ -48,6 +48,7 @@ pub struct TeardownReport {
     pub released: u32,
     pub retrying: u32,
     pub confirmed: u32,
+    pub removed: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -151,7 +152,37 @@ where
                 }
             }
         }
+
+        self.remove_released(&mut report).await;
         Ok(report)
+    }
+
+    async fn remove_released(&self, report: &mut TeardownReport) {
+        let removable = match self.queue.removable(self.settings.batch).await {
+            Ok(removable) => removable,
+            Err(error) => {
+                error!(%error, "listing the released clusters to remove failed, it is retried on the next pass");
+                report.retrying += 1;
+                return;
+            }
+        };
+        for id in removable {
+            match self.queue.remove_released(&id).await {
+                Ok(true) => {
+                    info!(data_plane_id = %id, "data plane of a deleted deployment removed");
+                    report.removed += 1;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    error!(
+                        data_plane_id = %id,
+                        %error,
+                        "removing the data plane of a deleted deployment failed, it is retried on the next pass"
+                    );
+                    report.retrying += 1;
+                }
+            }
+        }
     }
 
     pub async fn reshape_pending(&self) -> Result<ReshapeReport, CoreError> {

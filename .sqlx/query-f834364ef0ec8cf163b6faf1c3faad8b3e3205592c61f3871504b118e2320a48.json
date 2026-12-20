@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE signal_notifications\n            SET attempts = $2, next_attempt_at = $3, last_error = $4\n            WHERE id = $1 AND state = 'pending'\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f834364ef0ec8cf163b6faf1c3faad8b3e3205592c61f3871504b118e2320a48"
+}

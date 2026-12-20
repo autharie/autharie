@@ -1,0 +1,91 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT id,\n                       organisation_id,\n                       actor_type,\n                       actor_user_id,\n                       actor_client_id,\n                       actor_agent_client_id,\n                       action,\n                       target_kind,\n                       target_id,\n                       change_before,\n                       change_after,\n                       recorded_at\n                FROM audit_log\n                WHERE organisation_id = $1\n                  AND (recorded_at, id) < ($2, $3)\n                ORDER BY recorded_at DESC, id DESC\n                LIMIT $4\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "organisation_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "actor_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "actor_user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "actor_client_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "actor_agent_client_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "action",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "target_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "target_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "change_before",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 10,
+        "name": "change_after",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 11,
+        "name": "recorded_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "ba3875617f19a3a79d4cc4d311032eb908e21f8320442f6d6ac2c8fc0545d836"
+}
