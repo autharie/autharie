@@ -1,0 +1,92 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH written AS (\n            INSERT INTO signals (\n                id,\n                kind,\n                subject_kind,\n                subject_dataplane_id,\n                subject_deployment_id,\n                subject_action_id,\n                dedup_key,\n                message,\n                opened_at,\n                last_seen_at,\n                closed_at\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n            ON CONFLICT (dedup_key) WHERE closed_at IS NULL\n            DO UPDATE SET\n                message = $8,\n                last_seen_at = $10\n            RETURNING\n                id, kind, subject_kind, subject_dataplane_id, subject_deployment_id,\n                subject_action_id, dedup_key, message, opened_at, last_seen_at, closed_at,\n                (xmax = 0) AS inserted\n            ),\n            notified AS (\n                INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)\n                SELECT id, 'opened', $9, $9\n                FROM written\n                WHERE inserted AND closed_at IS NULL\n            )\n            SELECT\n                id AS \"id!\", kind AS \"kind!\", subject_kind AS \"subject_kind!\",\n                subject_dataplane_id AS \"subject_dataplane_id?\",\n                subject_deployment_id AS \"subject_deployment_id?\",\n                subject_action_id AS \"subject_action_id?\", dedup_key AS \"dedup_key!\",\n                message AS \"message!\", opened_at AS \"opened_at!\", last_seen_at AS \"last_seen_at!\",\n                closed_at AS \"closed_at?\"\n            FROM written\n            WHERE inserted AND closed_at IS NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "subject_kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "subject_dataplane_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "subject_deployment_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "subject_action_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "dedup_key!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "message!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "opened_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "last_seen_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "closed_at?",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "40bfd4bfc399c82ad178f2f5e49290f1224e0ed57bacb47c2917cbf0f80f6466"
+}
