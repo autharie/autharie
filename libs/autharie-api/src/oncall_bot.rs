@@ -38,6 +38,7 @@ const BOT_ACTING_ROUTES: &[(&str, &str)] = &[
     ("POST", "oncall/swaps"),
     ("POST", "oncall/swaps/*/accept"),
     ("POST", "oncall/swaps/*/refuse"),
+    ("POST", "oncall/pages/*/ack"),
 ];
 
 pub fn admits(method: &Method, path: &str) -> bool {
@@ -229,6 +230,15 @@ mod tests {
         }
         assert!(!admits(&Method::PUT, "/platform/oncall/rotation"));
         assert!(!admits_acting(&Method::PUT, "/platform/oncall/rotation"));
+    }
+
+    #[test]
+    fn the_bot_acknowledges_a_page_only_for_someone() {
+        let path = "/platform/oncall/pages/abc/ack";
+
+        assert!(admits_acting(&Method::POST, path));
+        assert!(!admits(&Method::POST, path));
+        assert!(!admits_acting(&Method::GET, path));
     }
 
     #[test]
