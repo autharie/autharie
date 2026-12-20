@@ -206,6 +206,28 @@ impl SignalRepository for PostgresSignalRepository<'_> {
         closed.map(SignalRow::into_signal).transpose()
     }
 
+    async fn get(&self, id: SignalId) -> Result<Option<Signal>, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        let row = sqlx::query_as!(
+            SignalRow,
+            r#"
+            SELECT id, kind, subject_kind, subject_dataplane_id, subject_deployment_id,
+                   subject_action_id, dedup_key, message, opened_at, last_seen_at, closed_at
+            FROM signals
+            WHERE id = $1
+            "#,
+            id.0,
+        )
+        .fetch_optional(&mut ***tx)
+        .await
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to read a signal: {e}"),
+        })?;
+
+        row.map(SignalRow::into_signal).transpose()
+    }
+
     async fn list_open(
         &self,
         kind_filter: Option<SignalKind>,

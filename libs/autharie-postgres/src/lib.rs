@@ -61,6 +61,9 @@ pub mod features;
 pub mod iam;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod incidents;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod metrics;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -154,6 +157,7 @@ pub mod registry {
         pub struct FleetAudit;
         pub struct Deployment;
         pub struct Iam;
+        pub struct Incident;
         pub struct Metrics;
         pub struct OfferOverride;
         pub struct OncallEvent;
@@ -238,6 +242,7 @@ mod registry_completeness {
         assert_registered::<domain::FleetAudit>();
         assert_registered::<domain::Deployment>();
         assert_registered::<domain::Iam>();
+        assert_registered::<domain::Incident>();
         assert_registered::<domain::Metrics>();
         assert_registered::<domain::OfferOverride>();
         assert_registered::<domain::PlatformLocation>();

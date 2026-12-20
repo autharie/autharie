@@ -63,6 +63,10 @@ impl SignalRepository for InMemorySignals {
             }))
     }
 
+    async fn get(&self, id: SignalId) -> Result<Option<Signal>, CoreError> {
+        Ok(self.rows().into_iter().find(|signal| signal.id == id))
+    }
+
     async fn list_open(
         &self,
         kind_filter: Option<SignalKind>,

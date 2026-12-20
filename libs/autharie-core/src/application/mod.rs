@@ -45,6 +45,7 @@ mod exit_surveys;
 mod feature_flags;
 pub mod iam;
 pub mod iam_settings;
+mod incidents;
 mod invitation;
 mod logs;
 mod member;

@@ -29,6 +29,7 @@ use crate::{
         cloud_provider::Provider,
         value_objects::{DataPlaneId, Region},
     },
+    incidents::IncidentId,
 };
 
 pub mod commands;
@@ -152,6 +153,18 @@ pub enum FleetAuditAction {
     OfferUpdated,
     #[serde(rename = "offer.deleted")]
     OfferDeleted,
+    #[serde(rename = "incident.opened")]
+    IncidentOpened,
+    #[serde(rename = "incident.taken")]
+    IncidentTaken,
+    #[serde(rename = "incident.severity_changed")]
+    IncidentSeverityChanged,
+    #[serde(rename = "incident.note_added")]
+    IncidentNoteAdded,
+    #[serde(rename = "incident.signal_attached")]
+    IncidentSignalAttached,
+    #[serde(rename = "incident.resolved")]
+    IncidentResolved,
 }
 
 impl FleetAuditAction {
@@ -160,7 +173,7 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 31] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneBuildRequested,
         Self::DataPlaneReshapeRequested,
@@ -186,6 +199,12 @@ impl FleetAuditAction {
         Self::OfferCreated,
         Self::OfferUpdated,
         Self::OfferDeleted,
+        Self::IncidentOpened,
+        Self::IncidentTaken,
+        Self::IncidentSeverityChanged,
+        Self::IncidentNoteAdded,
+        Self::IncidentSignalAttached,
+        Self::IncidentResolved,
     ];
 }
 
@@ -217,6 +236,12 @@ impl fmt::Display for FleetAuditAction {
             Self::OfferCreated => "offer.created",
             Self::OfferUpdated => "offer.updated",
             Self::OfferDeleted => "offer.deleted",
+            Self::IncidentOpened => "incident.opened",
+            Self::IncidentTaken => "incident.taken",
+            Self::IncidentSeverityChanged => "incident.severity_changed",
+            Self::IncidentNoteAdded => "incident.note_added",
+            Self::IncidentSignalAttached => "incident.signal_attached",
+            Self::IncidentResolved => "incident.resolved",
         };
 
         write!(f, "{name}")
@@ -253,6 +278,12 @@ impl FromStr for FleetAuditAction {
             "offer.created" => Ok(Self::OfferCreated),
             "offer.updated" => Ok(Self::OfferUpdated),
             "offer.deleted" => Ok(Self::OfferDeleted),
+            "incident.opened" => Ok(Self::IncidentOpened),
+            "incident.taken" => Ok(Self::IncidentTaken),
+            "incident.severity_changed" => Ok(Self::IncidentSeverityChanged),
+            "incident.note_added" => Ok(Self::IncidentNoteAdded),
+            "incident.signal_attached" => Ok(Self::IncidentSignalAttached),
+            "incident.resolved" => Ok(Self::IncidentResolved),
             other => Err(CoreError::InternalError(format!(
                 "unknown fleet audit action '{other}'"
             ))),
@@ -275,6 +306,7 @@ pub enum FleetTarget {
     Announcement { id: AnnouncementId },
     Location { provider: Provider, region: Region },
     Offer { code: TierCode },
+    Incident { id: IncidentId },
 }
 
 /// One statement about something that happened to the installation, never
