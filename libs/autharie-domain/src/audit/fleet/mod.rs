@@ -30,6 +30,7 @@ use crate::{
         value_objects::{DataPlaneId, Region},
     },
     incidents::IncidentId,
+    oncall::schedule::{OverrideId, SwapId},
 };
 
 pub mod commands;
@@ -165,6 +166,14 @@ pub enum FleetAuditAction {
     IncidentSignalAttached,
     #[serde(rename = "incident.resolved")]
     IncidentResolved,
+    #[serde(rename = "oncall.rotation_saved")]
+    OncallRotationSaved,
+    #[serde(rename = "oncall.override_created")]
+    OncallOverrideCreated,
+    #[serde(rename = "oncall.override_deleted")]
+    OncallOverrideDeleted,
+    #[serde(rename = "oncall.swap_accepted")]
+    OncallSwapAccepted,
 }
 
 impl FleetAuditAction {
@@ -173,7 +182,7 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 35] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneBuildRequested,
         Self::DataPlaneReshapeRequested,
@@ -205,6 +214,10 @@ impl FleetAuditAction {
         Self::IncidentNoteAdded,
         Self::IncidentSignalAttached,
         Self::IncidentResolved,
+        Self::OncallRotationSaved,
+        Self::OncallOverrideCreated,
+        Self::OncallOverrideDeleted,
+        Self::OncallSwapAccepted,
     ];
 }
 
@@ -242,6 +255,10 @@ impl fmt::Display for FleetAuditAction {
             Self::IncidentNoteAdded => "incident.note_added",
             Self::IncidentSignalAttached => "incident.signal_attached",
             Self::IncidentResolved => "incident.resolved",
+            Self::OncallRotationSaved => "oncall.rotation_saved",
+            Self::OncallOverrideCreated => "oncall.override_created",
+            Self::OncallOverrideDeleted => "oncall.override_deleted",
+            Self::OncallSwapAccepted => "oncall.swap_accepted",
         };
 
         write!(f, "{name}")
@@ -284,6 +301,10 @@ impl FromStr for FleetAuditAction {
             "incident.note_added" => Ok(Self::IncidentNoteAdded),
             "incident.signal_attached" => Ok(Self::IncidentSignalAttached),
             "incident.resolved" => Ok(Self::IncidentResolved),
+            "oncall.rotation_saved" => Ok(Self::OncallRotationSaved),
+            "oncall.override_created" => Ok(Self::OncallOverrideCreated),
+            "oncall.override_deleted" => Ok(Self::OncallOverrideDeleted),
+            "oncall.swap_accepted" => Ok(Self::OncallSwapAccepted),
             other => Err(CoreError::InternalError(format!(
                 "unknown fleet audit action '{other}'"
             ))),
@@ -307,6 +328,9 @@ pub enum FleetTarget {
     Location { provider: Provider, region: Region },
     Offer { code: TierCode },
     Incident { id: IncidentId },
+    OncallRotation,
+    OncallOverride { id: OverrideId },
+    OncallSwap { id: SwapId },
 }
 
 /// One statement about something that happened to the installation, never
