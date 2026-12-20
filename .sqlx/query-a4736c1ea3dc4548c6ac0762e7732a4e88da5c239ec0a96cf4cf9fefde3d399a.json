@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO incidents (id, title, severity, state, opened_at, subject_kind, subject_dataplane_id, subject_action_id) VALUES ($1, 't', 'sev1', 'open', now(), 'dataplane', $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a4736c1ea3dc4548c6ac0762e7732a4e88da5c239ec0a96cf4cf9fefde3d399a"
+}
