@@ -3,6 +3,7 @@ use std::time::Duration;
 use chrono::Utc;
 use reqwest::Client;
 
+use crate::domain::entities::deployment::DeploymentId;
 use crate::domain::entities::usage::{CounterSample, UsageMetric, UsageTarget};
 use crate::domain::error::HeraldError;
 use crate::domain::operational::is_operational_path;
@@ -42,6 +43,10 @@ const TOKEN_ENDPOINT: &str = "/protocol/openid-connect/token";
 /// late for all of them rather than missing for one.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+pub fn api_service_name(deployment_id: &DeploymentId) -> String {
+    format!("deployment-{deployment_id}-api")
+}
+
 pub struct FerriskeyUsageSource {
     client: Client,
     metrics_url: String,
@@ -57,10 +62,7 @@ impl FerriskeyUsageSource {
 
     fn url_for(&self, target: &UsageTarget) -> String {
         self.metrics_url
-            .replace(
-                "{service}",
-                &format!("deployment-{}-api", target.deployment_id),
-            )
+            .replace("{service}", &api_service_name(&target.deployment_id))
             .replace("{namespace}", &target.namespace)
     }
 }
@@ -122,7 +124,7 @@ impl UsageSource for FerriskeyUsageSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::entities::deployment::{DeploymentId, DeploymentKind};
+    use crate::domain::entities::deployment::DeploymentKind;
     use httpmock::prelude::*;
 
     const EXPOSITION: &str = r#"

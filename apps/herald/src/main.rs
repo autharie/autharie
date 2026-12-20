@@ -7,13 +7,16 @@ use herald_core::domain::agent_decisions::run_decision_shipping;
 use herald_core::domain::archive_reporter::ArchiveReporter;
 use herald_core::domain::entities::dataplane::DataPlaneId;
 use herald_core::domain::entities::shard::ShardConfig;
+use herald_core::domain::instance_health::InstanceHealthReporter;
 use herald_core::domain::liveness::{Clock, Liveness, SystemClock};
 use herald_core::domain::ports::DeploymentResolver;
 use herald_core::domain::ports::GatewayCertificateSink;
 use herald_core::domain::ports::LogIndexSink;
 use herald_core::domain::ports::TraceIndexSink;
 use herald_core::domain::ports::WebhookDeliverySource;
-use herald_core::domain::ports::{ArchiveSource, ControlPlaneRepository, HeraldService};
+use herald_core::domain::ports::{
+    ArchiveSource, ControlPlaneRepository, HeraldService, InstanceHealthSource,
+};
 use herald_core::domain::services::HeraldServiceImpl;
 use herald_core::infrastructure::agent_decisions::kubernetes::{
     KubeGatewayLogSource, KubeTenantSource,
@@ -24,6 +27,7 @@ use herald_core::infrastructure::control_plane::auth::ControlPlaneAuth;
 use herald_core::infrastructure::control_plane::control_plane_repository::HttpControlPlaneRepository;
 use herald_core::infrastructure::gateway;
 use herald_core::infrastructure::health::{bind as bind_health, serve_health};
+use herald_core::infrastructure::instance_health::{DEFAULT_READY_URL, InClusterInstanceHealth};
 use herald_core::infrastructure::instances::kubernetes::KubeInstanceStateSource;
 use herald_core::infrastructure::logs::kubernetes::KubePodLogSource;
 use herald_core::infrastructure::logs::quickwit::QuickwitLogIndexSink;
@@ -44,6 +48,8 @@ use tracing::{error, info, warn};
 use crate::args::Args;
 
 pub mod args;
+
+const INSTANCE_HEALTH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Picks the cryptography rustls will use, before anything opens a connection.
 ///
@@ -312,11 +318,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => None,
         };
 
+    let health_reporter = InstanceHealthReporter::new(
+        reporting_control_plane.clone(),
+        Arc::new(InClusterInstanceHealth::new(DEFAULT_READY_URL)),
+        service.deployment_registry(),
+        reporting_dataplane_id.clone(),
+    );
     let reporter = ArchiveReporter::new(reporting_control_plane, archives, reporting_dataplane_id);
 
     run(
         service,
         reporter,
+        health_reporter,
         otlp_http_receiver,
         otlp_grpc_receiver,
         health_task,
@@ -331,9 +344,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Drives the sync loop on a fixed interval until SIGINT or SIGTERM is
 /// received, at which point it returns cleanly.
 #[allow(clippy::too_many_arguments)]
-async fn run<S, CP, AS, C>(
+async fn run<S, CP, AS, IH, C>(
     service: S,
     archives: ArchiveReporter<CP, AS>,
+    instance_health: InstanceHealthReporter<CP, IH>,
     otlp_http_receiver: Option<JoinHandle<std::io::Result<()>>>,
     otlp_grpc_receiver: Option<JoinHandle<Result<(), tonic::transport::Error>>>,
     mut health_task: JoinHandle<std::io::Result<()>>,
@@ -346,6 +360,7 @@ where
     S: HeraldService,
     CP: ControlPlaneRepository,
     AS: ArchiveSource,
+    IH: InstanceHealthSource,
     C: Clock,
 {
     let mut ticker = interval(poll_interval);
@@ -356,6 +371,7 @@ where
     // And a third. Archives are hourly at best, so this is the slow one: a
     // faster tick would only relist a cluster that has nothing new to say.
     let mut archive_ticker = interval(archive_interval);
+    let mut instance_health_ticker = interval(INSTANCE_HEALTH_INTERVAL);
     let mut sigterm = signal(SignalKind::terminate())?;
 
     // Neither is a tick: each OTLP receiver's own serve future resolves only
@@ -401,6 +417,9 @@ where
                 if let Err(err) = archives.report().await {
                     error!(error = %err, "archive reporting cycle failed");
                 }
+            }
+            _ = instance_health_ticker.tick() => {
+                instance_health.report().await;
             }
             result = &mut health_task => {
                 return match result {

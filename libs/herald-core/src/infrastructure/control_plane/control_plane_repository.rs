@@ -11,14 +11,15 @@ use crate::domain::{
         usage::UsagePoint,
     },
     error::HeraldError,
+    instance_health::InstanceHealthCheck,
     ports::{ControlPlaneRepository, HeartbeatOutcome, LogPushOutcome},
 };
 use crate::infrastructure::control_plane::auth::ControlPlaneAuth;
 
 use super::dto::{
     AckActionsRequest, AckActionsResponseData, AckFailureDto, ActionDto, ClaimActionsRequest,
-    DataEnvelope, DeploymentDto, HeartbeatRequest, HeartbeatResponseDto, PushLogsRequest,
-    PushLogsResponseDto, ReportUsageMetricsRequest,
+    DataEnvelope, DeploymentDto, HeartbeatRequest, HeartbeatResponseDto, InstanceHealthRequest,
+    PushLogsRequest, PushLogsResponseDto, ReportUsageMetricsRequest,
 };
 
 /// Actions are claimed with a lease of this many seconds unless overridden
@@ -122,6 +123,13 @@ impl HttpControlPlaneRepository {
 
     fn heartbeat_url(&self, dataplane_id: &DataPlaneId) -> String {
         format!("{}/dataplanes/{}/heartbeat", self.base_url, dataplane_id)
+    }
+
+    fn instance_health_url(&self, dataplane_id: &DataPlaneId) -> String {
+        format!(
+            "{}/dataplanes/{}/instance-health",
+            self.base_url, dataplane_id
+        )
     }
 
     fn outcome_url(&self, dataplane_id: &DataPlaneId, deployment_id: &uuid::Uuid) -> String {
@@ -345,6 +353,27 @@ impl ControlPlaneRepository for HttpControlPlaneRepository {
         Ok(HeartbeatOutcome {
             certificate: envelope.data.certificate.map(Into::into),
         })
+    }
+
+    async fn report_instance_health(
+        &self,
+        dp_id: &DataPlaneId,
+        checks: &[InstanceHealthCheck],
+    ) -> Result<(), HeraldError> {
+        let response = self
+            .client
+            .post(self.instance_health_url(dp_id))
+            .bearer_auth(self.auth.bearer().await?)
+            .json(&InstanceHealthRequest { checks })
+            .send()
+            .await
+            .map_err(|e| HeraldError::ControlPlane {
+                message: format!("report_instance_health request failed: {e}"),
+            })?;
+
+        Self::ensure_success(response, "report_instance_health").await?;
+
+        Ok(())
     }
 
     async fn report_outcome(
@@ -619,6 +648,59 @@ mod tests {
             server.base_url(),
             ControlPlaneAuth::Static("herald-service-token".to_string()),
         )
+    }
+
+    #[tokio::test]
+    async fn instance_health_is_posted_to_the_dataplane_with_one_entry_per_check() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/dataplanes/dp-1/instance-health")
+                .header("authorization", "Bearer herald-service-token")
+                .json_body(json!({"checks": [
+                    {"deployment_id": "22222222-2222-2222-2222-222222222222", "ready": true},
+                    {"deployment_id": "33333333-3333-3333-3333-333333333333", "ready": false}
+                ]}));
+            then.status(200).json_body(json!({"data": {"recorded": 2}}));
+        });
+
+        repo(&server)
+            .report_instance_health(
+                &DataPlaneId::new("dp-1"),
+                &[
+                    InstanceHealthCheck {
+                        deployment_id: DeploymentId::new("22222222-2222-2222-2222-222222222222"),
+                        ready: true,
+                    },
+                    InstanceHealthCheck {
+                        deployment_id: DeploymentId::new("33333333-3333-3333-3333-333333333333"),
+                        ready: false,
+                    },
+                ],
+            )
+            .await
+            .expect("reported");
+
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn instance_health_refused_by_an_older_control_plane_is_an_error() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/dataplanes/dp-1/instance-health");
+            then.status(404);
+        });
+
+        let error = repo(&server)
+            .report_instance_health(&DataPlaneId::new("dp-1"), &[])
+            .await
+            .expect_err("a 404 is not a success");
+
+        assert!(
+            matches!(error, HeraldError::ControlPlane { .. }),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

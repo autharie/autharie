@@ -16,10 +16,16 @@ use tokio::sync::Mutex;
 
 use super::entities::deployment::{Deployment, DeploymentId};
 use super::entities::logs::OrganisationId;
+use super::entities::usage::UsageTarget;
 
 #[derive(Clone, Default)]
 pub struct DeploymentRegistry {
-    by_deployment: Arc<Mutex<HashMap<DeploymentId, OrganisationId>>>,
+    by_deployment: Arc<Mutex<HashMap<DeploymentId, Owned>>>,
+}
+
+struct Owned {
+    organisation_id: OrganisationId,
+    target: Option<UsageTarget>,
 }
 
 impl DeploymentRegistry {
@@ -36,15 +42,32 @@ impl DeploymentRegistry {
     pub async fn replace(&self, deployments: &[Deployment]) {
         let mut table = self.by_deployment.lock().await;
         table.clear();
-        table.extend(
-            deployments
-                .iter()
-                .map(|deployment| (deployment.id.clone(), deployment.organisation_id.clone())),
-        );
+        table.extend(deployments.iter().map(|deployment| {
+            (
+                deployment.id.clone(),
+                Owned {
+                    organisation_id: deployment.organisation_id.clone(),
+                    target: deployment.usage_target(),
+                },
+            )
+        }));
+    }
+
+    pub async fn targets(&self) -> Vec<UsageTarget> {
+        self.by_deployment
+            .lock()
+            .await
+            .values()
+            .filter_map(|owned| owned.target.clone())
+            .collect()
     }
 
     pub async fn organisation_of(&self, deployment_id: &DeploymentId) -> Option<OrganisationId> {
-        self.by_deployment.lock().await.get(deployment_id).cloned()
+        self.by_deployment
+            .lock()
+            .await
+            .get(deployment_id)
+            .map(|owned| owned.organisation_id.clone())
     }
 }
 
@@ -52,6 +75,7 @@ impl DeploymentRegistry {
 mod tests {
     use super::*;
     use crate::domain::entities::dataplane::DataPlaneId;
+    use crate::domain::entities::deployment::DeploymentKind;
 
     fn deployment(id: &str, organisation_id: &str) -> Deployment {
         Deployment {
@@ -75,6 +99,26 @@ mod tests {
         assert_eq!(
             registry.organisation_of(&DeploymentId::new("dep-1")).await,
             Some(OrganisationId::new("org-1"))
+        );
+    }
+
+    #[tokio::test]
+    async fn targets_list_owned_deployments_whose_kind_and_namespace_are_known() {
+        let registry = DeploymentRegistry::new();
+        let mut known = deployment("dep-1", "org-1");
+        known.kind = Some(DeploymentKind::Keycloak);
+        known.namespace = Some("ns-1".to_string());
+        registry
+            .replace(&[known, deployment("dep-2", "org-1")])
+            .await;
+
+        assert_eq!(
+            registry.targets().await,
+            vec![UsageTarget {
+                deployment_id: DeploymentId::new("dep-1"),
+                kind: DeploymentKind::Keycloak,
+                namespace: "ns-1".to_string(),
+            }]
         );
     }
 

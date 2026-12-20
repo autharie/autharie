@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO deployment_instance_health (deployment_id, ready, reported_at)\n                SELECT reported.deployment_id, reported.ready, $4\n                FROM UNNEST($1::uuid[], $2::bool[]) AS reported(deployment_id, ready)\n                JOIN deployments ON deployments.id = reported.deployment_id\n                WHERE deployments.dataplane_id = $3\n                ON CONFLICT (deployment_id) DO UPDATE\n                SET ready = EXCLUDED.ready, reported_at = EXCLUDED.reported_at\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "BoolArray",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e4deb4b290a874eaaa1905e6a71aa47106a65234288ca9995c028c142d90d68"
+}

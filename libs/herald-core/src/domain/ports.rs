@@ -10,6 +10,7 @@ use crate::domain::entities::outcome::{
 };
 use crate::domain::entities::usage::{CounterSample, UsagePoint, UsageTarget};
 use crate::domain::error::HeraldError;
+use crate::domain::instance_health::InstanceHealthCheck;
 use crate::domain::log_index::LogIndexDocument;
 use crate::domain::outcome_reconciliation::ObservedInstances;
 use crate::domain::trace_index::SpanDocument;
@@ -163,6 +164,12 @@ pub trait ControlPlaneRepository: Send + Sync {
         &self,
         deployment_id: &DeploymentId,
         points: &[UsagePoint],
+    ) -> impl Future<Output = Result<(), HeraldError>> + Send;
+
+    fn report_instance_health(
+        &self,
+        dp_id: &DataPlaneId,
+        checks: &[InstanceHealthCheck],
     ) -> impl Future<Output = Result<(), HeraldError>> + Send;
 
     /// Sends one batch of log lines for an open session, `ending` marking the
@@ -329,6 +336,15 @@ pub trait UsageSource: Send + Sync {
 #[cfg_attr(test, mockall::automock)]
 pub trait ArchiveSource: Send + Sync {
     fn finished_archives(&self) -> impl Future<Output = Result<Vec<Archive>, HeraldError>> + Send;
+}
+
+/// Whether one deployment's FerrisKey answers from inside its own cluster.
+///
+/// Returns a bool, never an error: an instance that cannot be reached is
+/// exactly the "not ready" this reports.
+#[cfg_attr(test, mockall::automock)]
+pub trait InstanceHealthSource: Send + Sync {
+    fn is_ready(&self, target: &UsageTarget) -> impl Future<Output = bool> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

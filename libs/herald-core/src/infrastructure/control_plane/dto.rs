@@ -17,6 +17,7 @@ use crate::domain::entities::deployment::{Deployment, DeploymentId, DeploymentKi
 use crate::domain::entities::logs::{Ending, LogLine, OrganisationId};
 use crate::domain::entities::usage::UsagePoint;
 use crate::domain::error::HeraldError;
+use crate::domain::instance_health::InstanceHealthCheck;
 
 /// Generic `{ data: T }` envelope used by every control plane response.
 #[derive(Debug, Deserialize)]
@@ -140,6 +141,11 @@ pub struct HeartbeatRequest {
     /// already there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub certificate_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstanceHealthRequest<'a> {
+    pub checks: &'a [InstanceHealthCheck],
 }
 
 /// `{ data: HeartbeatResponseDataDto }`, deserialised in full rather than
