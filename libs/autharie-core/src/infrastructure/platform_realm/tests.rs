@@ -10,7 +10,14 @@ use autharie_domain::{
     organisation::ports::{PlatformRealm, PlatformUserId},
 };
 
-use super::{FerrisKeyPlatformRealm, PlatformRealmAdapter};
+use std::time::{Duration, Instant};
+
+use autharie_domain::oncall::links::{OperatorDirectory, OperatorSubject};
+
+use super::{
+    FerrisKeyOperatorDirectory, FerrisKeyPlatformRealm, OperatorDirectoryAdapter,
+    OperatorRoleCache, PlatformRealmAdapter,
+};
 use crate::infrastructure::herald_identity::RealmAdmin;
 
 struct Script {
@@ -177,4 +184,106 @@ async fn without_an_administrator_the_adapter_skips_account_creation() {
             .expect("no call")
             .is_some()
     );
+}
+
+fn directory(base_url: String) -> FerrisKeyOperatorDirectory {
+    FerrisKeyOperatorDirectory::new(
+        RealmAdmin {
+            base_url,
+            realm: "autharie".to_string(),
+            admin_realm: "master".to_string(),
+            admin_client_id: "admin-cli".to_string(),
+            admin_username: "admin".to_string(),
+            admin_password: "secret".to_string(),
+        },
+        OperatorRoleCache::default(),
+    )
+}
+
+fn subject() -> OperatorSubject {
+    OperatorSubject::try_from("u-7").unwrap()
+}
+
+fn roles(status: u16, body: &str) -> Script {
+    Script {
+        users: (status, body.to_string()),
+        ..quiet()
+    }
+}
+
+#[tokio::test]
+async fn the_operator_role_among_the_roles_of_the_account_makes_an_operator() {
+    let (url, seen) = serve(roles(
+        200,
+        r#"{"data":[{"name":"default-roles-autharie"},{"name":"autharie-operator"}]}"#,
+    ));
+
+    let answer = directory(url).is_operator(&subject()).await;
+
+    assert!(answer.expect("answered"));
+    let requests = seen.lock().unwrap();
+    assert!(requests[1].starts_with("GET /realms/autharie/users/u-7/roles "));
+    assert!(requests[1].contains("authorization: Bearer admin-token"));
+}
+
+#[tokio::test]
+async fn an_account_without_the_role_or_gone_is_not_an_operator() {
+    let (url, _) = serve(roles(
+        200,
+        r#"{"data":[{"name":"default-roles-autharie"}]}"#,
+    ));
+    assert!(!directory(url).is_operator(&subject()).await.unwrap());
+
+    let (url, _) = serve(roles(404, "{}"));
+    assert!(!directory(url).is_operator(&subject()).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_realm_that_fails_is_an_error_not_an_operator() {
+    let (url, _) = serve(roles(500, "{}"));
+
+    assert!(matches!(
+        directory(url).is_operator(&subject()).await,
+        Err(CoreError::IdentityProviderUnavailable { .. })
+    ));
+
+    let (url, _) = serve(roles(200, "not json"));
+
+    assert!(matches!(
+        directory(url).is_operator(&subject()).await,
+        Err(CoreError::IdentityProviderUnavailable { .. })
+    ));
+}
+
+#[tokio::test]
+async fn an_answer_is_kept_for_a_minute_then_asked_again() {
+    let (url, seen) = serve(roles(200, r#"{"data":[{"name":"autharie-operator"}]}"#));
+    let directory = directory(url);
+    let start = Instant::now();
+
+    directory.is_operator_at(&subject(), start).await.unwrap();
+    let calls_after_first = seen.lock().unwrap().len();
+    directory
+        .is_operator_at(&subject(), start + Duration::from_secs(59))
+        .await
+        .unwrap();
+
+    assert_eq!(seen.lock().unwrap().len(), calls_after_first);
+
+    directory
+        .is_operator_at(&subject(), start + Duration::from_secs(60))
+        .await
+        .unwrap();
+
+    assert_eq!(seen.lock().unwrap().len(), calls_after_first * 2);
+}
+
+#[tokio::test]
+async fn without_an_administrator_nobody_is_vouched_for() {
+    let adapter = OperatorDirectoryAdapter::from_admin(None, OperatorRoleCache::default());
+
+    assert!(matches!(
+        adapter.is_operator(&subject()).await,
+        Err(CoreError::IdentityProviderUnavailable { .. })
+    ));
 }

@@ -238,6 +238,15 @@ pub enum CoreError {
     #[error("invalid on-call feed request: {reason}")]
     InvalidOncallFeed { reason: String },
 
+    #[error("invalid chat link: {reason}")]
+    InvalidChatLink { reason: String },
+
+    #[error("compte non lié / account not linked")]
+    ChatAccountNotLinked,
+
+    #[error("no chat link for this account")]
+    ChatLinkNotFound,
+
     /// The catalogue holds it, and says it must not be installed. Withdrawn
     /// means exactly that, and an upgrade is an install.
     /// Installable, and not offered here. A release reaches an estate by

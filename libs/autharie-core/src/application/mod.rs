@@ -119,6 +119,8 @@ pub struct AutharieService {
     portal_images: PortalImages,
 
     domain_resolver: HickoryDomainResolver,
+
+    operator_roles: crate::infrastructure::platform_realm::OperatorRoleCache,
 }
 
 /// How long a data plane may go without reporting before placement stops
@@ -169,6 +171,7 @@ impl AutharieService {
             announcement_images: AnnouncementImages::default(),
             portal_images: PortalImages::default(),
             domain_resolver: HickoryDomainResolver::new(),
+            operator_roles: crate::infrastructure::platform_realm::OperatorRoleCache::default(),
         }
     }
 

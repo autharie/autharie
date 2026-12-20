@@ -1,3 +1,5 @@
+mod links;
+
 use autharie_auth::Identity;
 use autharie_domain::oncall::{
     events::OncallEvent,

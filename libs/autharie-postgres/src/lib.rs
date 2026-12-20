@@ -132,6 +132,7 @@ pub mod registry {
         pub struct Action;
         pub struct Activity;
         pub struct Agent;
+        pub struct ChatLink;
         pub struct Announcement;
         pub struct ApiToken;
         pub struct Audit;
@@ -245,6 +246,7 @@ mod registry_completeness {
         assert_registered::<domain::Organisation>();
         assert_registered::<domain::Release>();
         assert_registered::<domain::OncallEvent>();
+        assert_registered::<domain::ChatLink>();
         assert_registered::<domain::Signal>();
         assert_registered::<domain::SignalNotification>();
         assert_registered::<domain::Smtp>();
