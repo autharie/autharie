@@ -6,7 +6,7 @@ use crate::{CoreError, signals::SignalId};
 
 use super::{
     DiscordRefs, Incident, IncidentId, IncidentLinks, IncidentNumber, NewIncident, TimelineEntry,
-    invalid,
+    invalid, postmortem::PostmortemUrl,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,4 +102,17 @@ pub trait IncidentRepository: Send + Sync {
         refs: &DiscordRefs,
         at: DateTime<Utc>,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn mark_postmortem_published(
+        &self,
+        incident: IncidentId,
+        url: Option<PostmortemUrl>,
+        at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
+    fn postmortems_due(
+        &self,
+        resolved_since: DateTime<Utc>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<Incident>, CoreError>> + Send;
 }

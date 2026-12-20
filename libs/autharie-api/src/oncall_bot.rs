@@ -20,6 +20,7 @@ const BOT_ROUTES: &[(&str, &str)] = &[
     ("GET", "oncall/now"),
     ("GET", "oncall/schedule"),
     ("GET", "oncall/rotation"),
+    ("GET", "incidents/*/postmortem"),
 ];
 
 /// Routes the bot reaches only while acting for an operator, through the
@@ -39,6 +40,7 @@ const BOT_ACTING_ROUTES: &[(&str, &str)] = &[
     ("POST", "oncall/swaps/*/accept"),
     ("POST", "oncall/swaps/*/refuse"),
     ("POST", "oncall/pages/*/ack"),
+    ("POST", "incidents/*/postmortem/published"),
 ];
 
 pub fn admits(method: &Method, path: &str) -> bool {
@@ -230,6 +232,18 @@ mod tests {
         }
         assert!(!admits(&Method::PUT, "/platform/oncall/rotation"));
         assert!(!admits_acting(&Method::PUT, "/platform/oncall/rotation"));
+    }
+
+    #[test]
+    fn the_bot_reads_a_postmortem_and_marks_it_published_only_for_someone() {
+        let read = "/platform/incidents/abc/postmortem";
+        assert!(admits(&Method::GET, read));
+        assert!(!admits_acting(&Method::GET, read));
+        assert!(!admits(&Method::POST, read));
+
+        let publish = "/platform/incidents/abc/postmortem/published";
+        assert!(admits_acting(&Method::POST, publish));
+        assert!(!admits(&Method::POST, publish));
     }
 
     #[test]

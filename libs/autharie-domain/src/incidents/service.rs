@@ -28,6 +28,7 @@ use super::{
     NewIncident, NoteSource, Severity, TimelineEntry, TimelineKind,
     actions::signal_actions,
     ports::{IncidentFilter, IncidentRepository},
+    postmortem::{Postmortem, PostmortemUrl, postmortem_of},
     refused,
 };
 
@@ -479,6 +480,61 @@ where
         self.commit(&identity, incident, entry, outcome).await
     }
 
+    pub async fn postmortem(
+        &self,
+        identity: Identity,
+        id: IncidentId,
+    ) -> Result<Postmortem, CoreError> {
+        let detail = self.get_incident(identity, id).await?;
+        let mut signals = Vec::new();
+        for signal in &detail.view.incident.signals {
+            signals.extend(self.signals.get(*signal).await?);
+        }
+        postmortem_of(&detail, &signals)
+    }
+
+    pub async fn publish_postmortem(
+        &self,
+        identity: Identity,
+        id: IncidentId,
+        url: Option<PostmortemUrl>,
+        now: DateTime<Utc>,
+    ) -> Result<IncidentView, CoreError> {
+        let actor = self.writer(&identity).await?;
+        let incident = self.locked(id).await?;
+        if !incident.is_resolved() {
+            return Err(refused("only a resolved incident has a post-mortem"));
+        }
+
+        if !self
+            .incidents
+            .mark_postmortem_published(id, url.clone(), now)
+            .await?
+        {
+            return self.view(incident).await;
+        }
+
+        let text = match &url {
+            Some(url) => format!("Post-mortem publié : {url}"),
+            None => "Post-mortem publié".to_string(),
+        };
+        let change = state_change(
+            json!({ "postmortem_published": false }),
+            json!({
+                "postmortem_published": true,
+                "url": url.as_ref().map(PostmortemUrl::as_str),
+            }),
+        )?;
+        let entry = TimelineEntry::record(id, now, Some(actor), TimelineKind::Note, text);
+
+        let outcome = Outcome::new(
+            OncallEventKind::IncidentNoteAdded,
+            FleetAuditAction::IncidentPostmortemPublished,
+        )
+        .changing(change);
+        self.commit(&identity, incident, entry, outcome).await
+    }
+
     pub async fn get_incident(
         &self,
         identity: Identity,
@@ -673,6 +729,7 @@ mod tests {
         incidents: Arc<Mutex<Vec<Incident>>>,
         timeline: Arc<Mutex<Vec<TimelineEntry>>>,
         links: Arc<Mutex<Vec<(IncidentId, DiscordRefs)>>>,
+        published: Arc<Mutex<Vec<IncidentId>>>,
     }
 
     impl Store {
@@ -800,6 +857,28 @@ mod tests {
                 .find(|(linked, _)| *linked == id)
                 .map(|(_, refs)| refs.clone());
             Ok(IncidentLinks { discord })
+        }
+
+        async fn mark_postmortem_published(
+            &self,
+            id: IncidentId,
+            _: Option<PostmortemUrl>,
+            _: DateTime<Utc>,
+        ) -> Result<bool, CoreError> {
+            let mut published = self.published.lock().unwrap();
+            if published.contains(&id) {
+                return Ok(false);
+            }
+            published.push(id);
+            Ok(true)
+        }
+
+        async fn postmortems_due(
+            &self,
+            _: DateTime<Utc>,
+            _: usize,
+        ) -> Result<Vec<Incident>, CoreError> {
+            Ok(Vec::new())
         }
 
         async fn set_discord_link(
@@ -1118,6 +1197,75 @@ mod tests {
         assert!(feed.kinds().is_empty());
         assert!(audit.entries().is_empty());
         assert_eq!(store.only().state, IncidentState::Resolved);
+    }
+
+    fn stored_resolved() -> Incident {
+        let mut incident = stored_open();
+        incident.resolve(text("restarted"), at()).unwrap();
+        incident
+    }
+
+    #[tokio::test]
+    async fn publishing_a_postmortem_is_written_once_with_its_trail() {
+        let incident = stored_resolved();
+        let id = incident.id;
+        let (service, store, feed, audit) = build(Store::holding(incident), signals_knowing(None));
+        let url = PostmortemUrl::try_from("https://wiki.example/pm-1").unwrap();
+
+        service
+            .publish_postmortem(operator("alice"), id, Some(url.clone()), at())
+            .await
+            .unwrap();
+        service
+            .publish_postmortem(operator("alice"), id, Some(url), at())
+            .await
+            .unwrap();
+
+        let entries = store.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].text,
+            "Post-mortem publié : https://wiki.example/pm-1"
+        );
+        assert_eq!(feed.kinds(), [OncallEventKind::IncidentNoteAdded]);
+        assert_eq!(audit.entries().len(), 1);
+        assert_eq!(
+            audit.only().action,
+            FleetAuditAction::IncidentPostmortemPublished
+        );
+    }
+
+    #[tokio::test]
+    async fn publishing_the_postmortem_of_an_open_incident_is_refused() {
+        let incident = stored_open();
+        let id = incident.id;
+        let (service, store, feed, audit) = build(Store::holding(incident), signals_knowing(None));
+
+        let result = service
+            .publish_postmortem(operator("alice"), id, None, at())
+            .await;
+
+        assert!(matches!(result, Err(CoreError::IncidentRefused { .. })));
+        assert!(store.entries().is_empty());
+        assert!(feed.kinds().is_empty());
+        assert!(audit.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_draft_of_an_open_incident_is_refused_and_a_resolved_one_is_rendered() {
+        let open = stored_open();
+        let open_id = open.id;
+        let (service, _, _, _) = build(Store::holding(open), signals_knowing(None));
+        assert!(matches!(
+            service.postmortem(operator("alice"), open_id).await,
+            Err(CoreError::IncidentRefused { .. })
+        ));
+
+        let resolved = stored_resolved();
+        let id = resolved.id;
+        let (service, _, _, _) = build(Store::holding(resolved), signals_knowing(None));
+        let draft = service.postmortem(operator("alice"), id).await.unwrap();
+        assert_eq!(draft.filename, "postmortem-1.md");
     }
 
     #[tokio::test]

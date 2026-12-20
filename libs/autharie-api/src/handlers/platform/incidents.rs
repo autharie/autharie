@@ -6,6 +6,7 @@ use autharie_core::{
         DiscordRefs, IncidentDetail, IncidentId, IncidentText, IncidentTitle, IncidentView,
         NoteSource, Severity,
         ports::IncidentFilter,
+        postmortem::{Postmortem, PostmortemUrl},
         service::{IncidentViewPage, OpenIncident},
     },
     oncall::feed::SignalView,
@@ -56,6 +57,18 @@ pub struct IncidentNotesRoute {
 #[derive(TypedPath, IntoParams, Deserialize)]
 #[typed_path("/platform/incidents/{incident_id}/resolve")]
 pub struct IncidentResolveRoute {
+    pub incident_id: Uuid,
+}
+
+#[derive(TypedPath, IntoParams, Deserialize)]
+#[typed_path("/platform/incidents/{incident_id}/postmortem")]
+pub struct IncidentPostmortemRoute {
+    pub incident_id: Uuid,
+}
+
+#[derive(TypedPath, IntoParams, Deserialize)]
+#[typed_path("/platform/incidents/{incident_id}/postmortem/published")]
+pub struct IncidentPostmortemPublishedRoute {
     pub incident_id: Uuid,
 }
 
@@ -150,6 +163,11 @@ pub struct AddNoteRequest {
 #[derive(Deserialize, ToSchema)]
 pub struct ResolveIncidentRequest {
     summary: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PostmortemPublishedRequest {
+    url: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -448,6 +466,78 @@ pub async fn resolve_incident_handler(
     let view = state
         .service
         .resolve_incident(identity, IncidentId(incident_id), summary, Utc::now())
+        .await?;
+
+    Ok(Response::OK(view))
+}
+
+#[utoipa::path(
+    get,
+    path = "/incidents/{incident_id}/postmortem",
+    summary = "draft the post-mortem of a resolved incident",
+    tag = "platform",
+    description = "A Markdown draft built from the incident record: summary, impact, the whole \
+                   timeline and the attached signals, with empty cause, what worked and actions \
+                   sections. Requires view_estate.",
+    params(IncidentPostmortemRoute),
+    responses(
+        (status = 200, description = "The file name and the Markdown draft", body = Postmortem),
+        (status = 401, description = "Unauthorized", body = ApiError),
+        (status = 403, description = "The caller does not hold view_estate", body = ApiError),
+        (status = 404, description = "No such incident", body = ApiError),
+        (status = 409, description = "The incident is not resolved yet", body = ApiError),
+        (status = 500, description = "Internal Server Error", body = ApiError)
+    ),
+    security(("bearer_auth" = []))
+)]
+pub async fn get_incident_postmortem_handler(
+    IncidentPostmortemRoute { incident_id }: IncidentPostmortemRoute,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+) -> Result<Response<Postmortem>, ApiError> {
+    let postmortem = state
+        .service
+        .incident_postmortem(identity, IncidentId(incident_id))
+        .await?;
+
+    Ok(Response::OK(postmortem))
+}
+
+#[utoipa::path(
+    post,
+    path = "/incidents/{incident_id}/postmortem/published",
+    summary = "record that the post-mortem of an incident is published",
+    tag = "platform",
+    description = "Idempotent: the first call writes a timeline entry and a fleet audit entry, \
+                   later calls change nothing. Requires operate_fleet.",
+    params(IncidentPostmortemPublishedRoute),
+    request_body = PostmortemPublishedRequest,
+    responses(
+        (status = 200, description = "The incident", body = IncidentView),
+        (status = 400, description = "The url is not an http(s) link", body = ApiError),
+        (status = 401, description = "Unauthorized", body = ApiError),
+        (status = 403, description = "The caller does not hold operate_fleet", body = ApiError),
+        (status = 404, description = "No such incident", body = ApiError),
+        (status = 409, description = "The incident is not resolved yet", body = ApiError),
+        (status = 500, description = "Internal Server Error", body = ApiError)
+    ),
+    security(("bearer_auth" = []))
+)]
+pub async fn publish_incident_postmortem_handler(
+    IncidentPostmortemPublishedRoute { incident_id }: IncidentPostmortemPublishedRoute,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+    Json(request): Json<PostmortemPublishedRequest>,
+) -> Result<Response<IncidentView>, ApiError> {
+    let url = request
+        .url
+        .as_deref()
+        .map(PostmortemUrl::try_from)
+        .transpose()?;
+
+    let view = state
+        .service
+        .publish_incident_postmortem(identity, IncidentId(incident_id), url, Utc::now())
         .await?;
 
     Ok(Response::OK(view))

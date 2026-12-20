@@ -44,14 +44,15 @@ use crate::{
         incidents::{
             __path_add_incident_note_handler, __path_attach_signal_handler,
             __path_change_incident_severity_handler, __path_get_incident_handler,
-            __path_get_signal_handler, __path_link_incident_to_discord_handler,
-            __path_list_incidents_handler, __path_open_incident_from_signal_handler,
-            __path_open_incident_handler, __path_resolve_incident_handler,
+            __path_get_incident_postmortem_handler, __path_get_signal_handler,
+            __path_link_incident_to_discord_handler, __path_list_incidents_handler,
+            __path_open_incident_from_signal_handler, __path_open_incident_handler,
+            __path_publish_incident_postmortem_handler, __path_resolve_incident_handler,
             __path_take_incident_handler, add_incident_note_handler, attach_signal_handler,
-            change_incident_severity_handler, get_incident_handler, get_signal_handler,
-            link_incident_to_discord_handler, list_incidents_handler,
-            open_incident_from_signal_handler, open_incident_handler, resolve_incident_handler,
-            take_incident_handler,
+            change_incident_severity_handler, get_incident_handler,
+            get_incident_postmortem_handler, get_signal_handler, link_incident_to_discord_handler,
+            list_incidents_handler, open_incident_from_signal_handler, open_incident_handler,
+            publish_incident_postmortem_handler, resolve_incident_handler, take_incident_handler,
         },
         list_estate_deployments::{
             __path_list_estate_deployments_handler, list_estate_deployments_handler,
@@ -198,6 +199,8 @@ pub mod signals;
         add_incident_note_handler,
         resolve_incident_handler,
         link_incident_to_discord_handler,
+        get_incident_postmortem_handler,
+        publish_incident_postmortem_handler,
         get_signal_handler,
         open_incident_from_signal_handler,
         attach_signal_handler,
@@ -283,6 +286,8 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_post(add_incident_note_handler)
         .typed_post(resolve_incident_handler)
         .typed_put(link_incident_to_discord_handler)
+        .typed_get(get_incident_postmortem_handler)
+        .typed_post(publish_incident_postmortem_handler)
         .typed_get(get_signal_handler)
         .typed_post(open_incident_from_signal_handler)
         .typed_post(attach_signal_handler)

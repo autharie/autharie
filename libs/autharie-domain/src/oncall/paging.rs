@@ -292,6 +292,7 @@ pub struct ShiftStarted {
     pub open_incidents: Vec<IncidentView>,
     pub open_signals: Vec<SignalView>,
     pub quiet_sev3: Vec<IncidentView>,
+    pub postmortems_due: Vec<IncidentView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

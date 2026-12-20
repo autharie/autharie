@@ -27,6 +27,8 @@ use super::{
     not_found_page, opening, page_actions, ports::PageRepository,
 };
 
+const POSTMORTEM_WINDOW_DAYS: i64 = 30;
+
 fn actor_of(identity: &Identity) -> Result<OperatorSubject, CoreError> {
     OperatorSubject::try_from(identity.id()).map_err(|_| CoreError::PermissionDenied {
         reason: "only an operator can acknowledge a page".to_string(),
@@ -286,6 +288,15 @@ where
             .filter(|incident| incident.state == IncidentState::Open))
     }
 
+    async fn postmortems_due(&self, now: DateTime<Utc>) -> Result<Vec<IncidentView>, CoreError> {
+        let since = now - Duration::days(POSTMORTEM_WINDOW_DAYS);
+        let mut views = Vec::new();
+        for incident in self.incidents.postmortems_due(since, BATCH).await? {
+            views.push(self.incident_view(incident).await?);
+        }
+        Ok(views)
+    }
+
     async fn quiet_incidents(
         &self,
         rotation: &Rotation,
@@ -460,6 +471,7 @@ where
             open_incidents,
             open_signals,
             quiet_sev3: self.quiet_incidents(&rotation, now).await?,
+            postmortems_due: self.postmortems_due(now).await?,
         };
         self.events
             .append(
