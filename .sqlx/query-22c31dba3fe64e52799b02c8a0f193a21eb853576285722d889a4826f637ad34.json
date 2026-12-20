@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO oncall_rotation (\n                id, members, shift_days, handover_weekday, handover_time, handover_zone,\n                starts_on, updated_at\n            )\n            VALUES (TRUE, $1, $2, $3, $4, $5, $6, $7)\n            ON CONFLICT (id) DO UPDATE SET\n                members = EXCLUDED.members,\n                shift_days = EXCLUDED.shift_days,\n                handover_weekday = EXCLUDED.handover_weekday,\n                handover_time = EXCLUDED.handover_time,\n                handover_zone = EXCLUDED.handover_zone,\n                starts_on = EXCLUDED.starts_on,\n                updated_at = EXCLUDED.updated_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int2",
+        "Int2",
+        "Time",
+        "Text",
+        "Date",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "22c31dba3fe64e52799b02c8a0f193a21eb853576285722d889a4826f637ad34"
+}

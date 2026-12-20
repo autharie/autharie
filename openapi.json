@@ -18485,6 +18485,773 @@
         ]
       }
     },
+    "/platform/oncall/now": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "who is on call now",
+        "description": "The primary and the secondary now, with their Discord ids when linked, and when the shift ends. Requires view_estate, or the on-call bot.",
+        "operationId": "get_oncall_now_handler",
+        "responses": {
+          "200": {
+            "description": "Who is on call",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnCallNow"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No rotation is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/overrides": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "replace someone on call for a period",
+        "description": "During the period the person replaces the rotation's for that role. At most 8 weeks. Refused when it overlaps another override of the same role, or when one person would be primary and secondary at once. Requires operate_fleet.",
+        "operationId": "create_oncall_override_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOverrideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverrideView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid role, person or period",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No rotation, or no operator linked to that Discord account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The override overlaps another or doubles a person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/overrides/{override_id}": {
+      "delete": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "delete an override",
+        "description": "Refused when the rotation alone would put one person in both roles. Requires operate_fleet.",
+        "operationId": "delete_oncall_override_handler",
+        "parameters": [
+          {
+            "name": "override_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Deleting it would put one person in both roles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/rotation": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read the rotation",
+        "description": "Requires view_estate, or the on-call bot.",
+        "operationId": "get_oncall_rotation_handler",
+        "responses": {
+          "200": {
+            "description": "The rotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No rotation is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "save the rotation",
+        "description": "Replaces the rotation. At least one member, at most 20, none twice. Refused when it would make one person primary and secondary at once during an override. Requires operate_fleet, and is not open to the on-call bot.",
+        "operationId": "put_oncall_rotation_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveRotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The saved rotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid members, shift length, handover or start",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An override would put one person in both roles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/schedule": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "the on-call schedule",
+        "description": "Who is primary and secondary over a window of at most 8 weeks, from now to four weeks ahead by default. Requires view_estate, or the on-call bot.",
+        "operationId": "get_oncall_schedule_handler",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The window is empty or longer than 8 weeks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No rotation is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/swaps": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "ask someone to take a shift",
+        "description": "The caller must hold that role in the shift, which has not started. The person asked accepts or refuses. Requires operate_fleet.",
+        "operationId": "request_oncall_swap_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestSwapRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The swap, with the actions it offers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwapView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid role, person or shift",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold operate_fleet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No rotation, or no operator linked to that Discord account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller does not hold that role in that shift, or it has started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/swaps/{swap_id}/accept": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "accept a swap",
+        "description": "Only the person asked. The shift becomes theirs, through an override. Requires operate_fleet.",
+        "operationId": "accept_oncall_swap_handler",
+        "parameters": [
+          {
+            "name": "swap_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The swap, accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwapView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not the person asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such swap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The swap is decided, expired, or no longer possible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/swaps/{swap_id}/refuse": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "refuse a swap",
+        "description": "Only the person asked. Requires operate_fleet.",
+        "operationId": "refuse_oncall_swap_handler",
+        "parameters": [
+          {
+            "name": "swap_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The swap, refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwapView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not the person asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such swap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The swap is decided or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/organisations": {
       "get": {
         "tags": [
@@ -25001,6 +25768,37 @@
           }
         }
       },
+      "CreateOverrideRequest": {
+        "type": "object",
+        "required": [
+          "role",
+          "person",
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "person": {
+            "$ref": "#/components/schemas/PersonRefRequest"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "CreateRoleRequest": {
         "type": "object",
         "required": [
@@ -26969,7 +27767,11 @@
           "incident.severity_changed",
           "incident.note_added",
           "incident.signal_attached",
-          "incident.resolved"
+          "incident.resolved",
+          "oncall.rotation_saved",
+          "oncall.override_created",
+          "oncall.override_deleted",
+          "oncall.swap_accepted"
         ]
       },
       "FleetAuditEntry": {
@@ -27146,6 +27948,56 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "oncall_rotation"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/OverrideId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "oncall_override"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/SwapId"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "oncall_swap"
+                ]
+              }
+            }
           }
         ],
         "description": "What an entry was recorded against.\n\nAn enum rather than the `(kind, Uuid)` pair [`super::AuditTarget`] uses: an\noperator is named by a subject, and a subject is not a UUID. Carrying one\nin a UUID column would mean inventing an identifier for a row the identity\nprovider owns, and inventing one is how two subjects eventually collide."
@@ -27306,6 +28158,47 @@
             "items": {
               "$ref": "#/components/schemas/Organisation"
             }
+          }
+        }
+      },
+      "HandoverRequest": {
+        "type": "object",
+        "required": [
+          "weekday",
+          "time",
+          "timezone"
+        ],
+        "properties": {
+          "time": {
+            "type": "string",
+            "example": "10:00"
+          },
+          "timezone": {
+            "type": "string",
+            "example": "Europe/Paris"
+          },
+          "weekday": {
+            "type": "string",
+            "example": "monday"
+          }
+        }
+      },
+      "HandoverView": {
+        "type": "object",
+        "required": [
+          "weekday",
+          "time",
+          "timezone"
+        ],
+        "properties": {
+          "time": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "weekday": {
+            "type": "string"
           }
         }
       },
@@ -30856,6 +31749,32 @@
           }
         }
       },
+      "OnCallNow": {
+        "type": "object",
+        "required": [
+          "primary",
+          "shift_ends_at"
+        ],
+        "properties": {
+          "primary": {
+            "$ref": "#/components/schemas/OncallPerson"
+          },
+          "secondary": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OncallPerson"
+              }
+            ]
+          },
+          "shift_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "OncallCursorResponse": {
         "type": "object",
         "required": [
@@ -30951,6 +31870,23 @@
           "url": {
             "type": "string",
             "description": "Where the operator confirms the link, signed in. Valid once."
+          }
+        }
+      },
+      "OncallPerson": {
+        "type": "object",
+        "required": [
+          "subject"
+        ],
+        "properties": {
+          "discord_user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": "string"
           }
         }
       },
@@ -31347,6 +32283,49 @@
           }
         }
       },
+      "OverrideId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "OverrideView": {
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "person",
+          "starts_at",
+          "ends_at",
+          "created_by"
+        ],
+        "properties": {
+          "created_by": {
+            "type": "string"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/OverrideId"
+          },
+          "person": {
+            "$ref": "#/components/schemas/OncallPerson"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "PageType": {
         "type": "string",
         "enum": [
@@ -31414,6 +32393,25 @@
             "type": "string"
           }
         }
+      },
+      "PersonRefRequest": {
+        "type": "object",
+        "description": "Names a person by operator subject or by linked Discord account, one of\nthe two.",
+        "properties": {
+          "discord_user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "Plan": {
         "type": "string",
@@ -32755,6 +33753,26 @@
           "failed"
         ]
       },
+      "RequestSwapRequest": {
+        "type": "object",
+        "required": [
+          "role",
+          "shift_starts_at",
+          "target"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "shift_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "target": {
+            "$ref": "#/components/schemas/PersonRefRequest"
+          }
+        }
+      },
       "RequestedUpgradeItem": {
         "type": "object",
         "required": [
@@ -33178,6 +34196,88 @@
         },
         "additionalProperties": false
       },
+      "RotationView": {
+        "type": "object",
+        "required": [
+          "members",
+          "shift_days",
+          "handover",
+          "starts_on"
+        ],
+        "properties": {
+          "handover": {
+            "$ref": "#/components/schemas/HandoverView"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OncallPerson"
+            }
+          },
+          "shift_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "starts_on": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "SaveRotationRequest": {
+        "type": "object",
+        "required": [
+          "members",
+          "shift_days",
+          "handover",
+          "starts_on"
+        ],
+        "properties": {
+          "handover": {
+            "$ref": "#/components/schemas/HandoverRequest"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shift_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "starts_on": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "ScheduleView": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "segments"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SegmentView"
+            }
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "SealingJwk": {
         "type": "object",
         "required": [
@@ -33206,6 +34306,35 @@
           },
           "n": {
             "type": "string"
+          }
+        }
+      },
+      "SegmentView": {
+        "type": "object",
+        "required": [
+          "role",
+          "person",
+          "starts_at",
+          "ends_at",
+          "source"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "person": {
+            "$ref": "#/components/schemas/OncallPerson"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -33943,6 +35072,13 @@
           }
         ]
       },
+      "Source": {
+        "type": "string",
+        "enum": [
+          "rotation",
+          "override"
+        ]
+      },
       "SpanHit": {
         "type": "object",
         "description": "One span the index matched.",
@@ -34199,6 +35335,75 @@
           },
           "tier": {
             "$ref": "#/components/schemas/TierCode"
+          }
+        }
+      },
+      "SwapId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "SwapState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "accepted",
+          "refused",
+          "expired"
+        ]
+      },
+      "SwapView": {
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "shift_starts_at",
+          "shift_ends_at",
+          "requester",
+          "target",
+          "state",
+          "created_at",
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferedAction"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/SwapId"
+          },
+          "requester": {
+            "$ref": "#/components/schemas/OncallPerson"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "shift_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "shift_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SwapState"
+          },
+          "target": {
+            "$ref": "#/components/schemas/OncallPerson"
           }
         }
       },
