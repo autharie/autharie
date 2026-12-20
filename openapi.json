@@ -20012,6 +20012,25 @@
           }
         ]
       },
+      "ActionForm": {
+        "type": "object",
+        "description": "What a client asks for before calling the action.",
+        "required": [
+          "title",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormField"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "ActionId": {
         "type": "string",
         "format": "uuid"
@@ -20038,6 +20057,14 @@
             "description": "Who requested the action (user, system, api)"
           }
         }
+      },
+      "ActionMethod": {
+        "type": "string",
+        "enum": [
+          "POST",
+          "PUT",
+          "DELETE"
+        ]
       },
       "ActionPayload": {
         "type": "object",
@@ -20195,6 +20222,15 @@
               }
             }
           }
+        ]
+      },
+      "ActionStyle": {
+        "type": "string",
+        "enum": [
+          "primary",
+          "secondary",
+          "success",
+          "danger"
         ]
       },
       "ActionTarget": {
@@ -25157,6 +25193,29 @@
           }
         }
       },
+      "FieldKind": {
+        "type": "string",
+        "enum": [
+          "short",
+          "paragraph",
+          "select"
+        ]
+      },
+      "FieldOption": {
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
       "Figures": {
         "type": "object",
         "required": [
@@ -25444,6 +25503,44 @@
           }
         ],
         "description": "What an entry was recorded against.\n\nAn enum rather than the `(kind, Uuid)` pair [`super::AuditTarget`] uses: an\noperator is named by a subject, and a subject is not a UUID. Carrying one\nin a UUID column would mean inventing an identifier for a row the identity\nprovider owns, and inventing one is how two subjects eventually collide."
+      },
+      "FormField": {
+        "type": "object",
+        "description": "One input of a form. The value typed or chosen is sent under `name`.",
+        "required": [
+          "name",
+          "label",
+          "kind",
+          "required"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/FieldKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "max_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldOption"
+            }
+          },
+          "required": {
+            "type": "boolean"
+          }
+        }
       },
       "FromEmail": {
         "type": "string",
@@ -28769,6 +28866,44 @@
           "hidden"
         ]
       },
+      "OfferedAction": {
+        "type": "object",
+        "description": "One action a client may offer. `id` names the action\n(`incident.take`), and stays the same for every object it applies to.",
+        "required": [
+          "id",
+          "label",
+          "style",
+          "method",
+          "path"
+        ],
+        "properties": {
+          "form": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ActionForm"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "method": {
+            "$ref": "#/components/schemas/ActionMethod"
+          },
+          "path": {
+            "type": "string"
+          },
+          "style": {
+            "$ref": "#/components/schemas/ActionStyle"
+          }
+        }
+      },
       "OffersResponse": {
         "type": "object",
         "required": [
@@ -28782,6 +28917,61 @@
             }
           }
         }
+      },
+      "OncallEvent": {
+        "type": "object",
+        "description": "One entry of the feed, as a client reads it.",
+        "required": [
+          "id",
+          "sequence",
+          "type",
+          "at",
+          "data"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "type": "object",
+            "description": "The object the event is about, with its offered actions."
+          },
+          "id": {
+            "$ref": "#/components/schemas/OncallEventId"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Strictly increasing across the feed. Gaps are possible."
+          },
+          "type": {
+            "$ref": "#/components/schemas/OncallEventKind"
+          }
+        }
+      },
+      "OncallEventId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "OncallEventKind": {
+        "type": "string",
+        "description": "Every kind of event there is. Renamed one by one, like `SignalKind`, so\nthe database and the wire carry the same name.",
+        "enum": [
+          "signal.opened",
+          "signal.closed",
+          "incident.opened",
+          "incident.taken",
+          "incident.severity_changed",
+          "incident.note_added",
+          "incident.signal_attached",
+          "incident.all_signals_closed",
+          "incident.resolved",
+          "oncall.page",
+          "oncall.page_acknowledged",
+          "oncall.shift_started",
+          "oncall.swap_requested"
+        ]
       },
       "Organisation": {
         "type": "object",

@@ -27,6 +27,7 @@ pub mod images;
 pub mod logs;
 pub mod metrics;
 pub mod offers;
+pub mod oncall;
 pub mod organisation;
 pub mod platform;
 pub mod portal_images;
