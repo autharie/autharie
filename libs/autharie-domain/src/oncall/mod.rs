@@ -8,4 +8,5 @@ pub mod actions;
 pub mod events;
 pub mod feed;
 pub mod links;
+pub mod paging;
 pub mod schedule;
