@@ -141,6 +141,28 @@ resource "ferriskey_role" "mcp_gateway" {
   permissions = ["evaluate_authorization", "view_authorization"]
 }
 
+# The on-call bot's identity. It reads the event feed and nothing else, and never
+# holds the operator role. Its role is granted to the service account by
+# bootstrap-ferriskey.sh, as the gateway's is: the provider cannot map a role to
+# a service account.
+resource "ferriskey_client" "oncall_bot" {
+  realm       = ferriskey_realm.autharie.name
+  client_id   = "autharie-oncall-bot"
+  name        = "Autharie on-call bot"
+  client_type = "confidential"
+
+  public_client                = false
+  service_account_enabled      = true
+  direct_access_grants_enabled = false
+}
+
+resource "ferriskey_role" "oncall_bot" {
+  realm       = ferriskey_realm.autharie.name
+  name        = "autharie-oncall-bot"
+  description = "Follows the on-call event feed. Holds no operator right."
+  permissions = []
+}
+
 # The API as a resource. A token exchange needs its target to be a client of
 # the realm, and the API accepts tokens whose audience is `<realm>-realm`, so
 # that is the client id. Nothing signs in as it.

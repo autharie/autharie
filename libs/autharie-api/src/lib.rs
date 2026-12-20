@@ -38,6 +38,7 @@ pub mod handlers;
 pub mod heartbeat_signal;
 pub mod keys;
 pub mod objectstore;
+pub mod oncall_bot;
 pub mod oncall_purge;
 pub mod openapi;
 pub mod purge;
@@ -134,6 +135,7 @@ pub enum MiddlewareError {
     InvalidAuthHeader,
     AuthenticationFailed(CoreError),
     DelegatedRouteForbidden,
+    OncallBotRouteForbidden,
     ApiTokenRouteForbidden,
     OrganisationMcpDisabled,
     DelegationCheckFailed(CoreError),
@@ -146,6 +148,7 @@ impl From<MiddlewareError> for StatusCode {
             MiddlewareError::InvalidAuthHeader => StatusCode::UNAUTHORIZED,
             MiddlewareError::AuthenticationFailed(_) => StatusCode::UNAUTHORIZED,
             MiddlewareError::DelegatedRouteForbidden
+            | MiddlewareError::OncallBotRouteForbidden
             | MiddlewareError::ApiTokenRouteForbidden
             | MiddlewareError::OrganisationMcpDisabled => StatusCode::FORBIDDEN,
             MiddlewareError::DelegationCheckFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -175,6 +178,11 @@ impl IntoResponse for MiddlewareError {
                 StatusCode::FORBIDDEN,
                 "E_DELEGATED_ROUTE_FORBIDDEN",
                 "This route is not available to AI agents",
+            ),
+            MiddlewareError::OncallBotRouteForbidden => (
+                StatusCode::FORBIDDEN,
+                "E_ONCALL_BOT_ROUTE_FORBIDDEN",
+                "This route is not available to the on-call bot",
             ),
             MiddlewareError::ApiTokenRouteForbidden => (
                 StatusCode::FORBIDDEN,
@@ -274,6 +282,8 @@ where
             MiddlewareError::AuthenticationFailed(e)
         })?
     };
+
+    oncall_bot::admit_oncall_bot(&identity, req.headers(), req.method(), req.uri().path())?;
 
     if identity.is_delegated() {
         admit_delegated(&state, &identity, req.method(), req.uri().path()).await?;

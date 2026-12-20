@@ -50,3 +50,17 @@ output "mcp_gateway_role_id" {
   description = "Granted to the gateway's service account by bootstrap-ferriskey.sh."
   value       = ferriskey_role.mcp_gateway.role_uuid
 }
+
+output "oncall_bot_client_id" {
+  value = ferriskey_client.oncall_bot.client_id
+}
+
+output "oncall_bot_client_uuid" {
+  description = "Needed to read the secret and to find the service account."
+  value       = ferriskey_client.oncall_bot.client_uuid
+}
+
+output "oncall_bot_role_id" {
+  description = "To grant to the bot's service account, never to a person."
+  value       = ferriskey_role.oncall_bot.role_uuid
+}

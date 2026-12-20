@@ -10,6 +10,10 @@ use crate::domain::models::{
 /// Realm role that marks an identity as operating this installation.
 pub const OPERATOR_ROLE: &str = "autharie-operator";
 
+/// Realm role of the on-call bot's service account. It carries no operator
+/// right: the bot reaches only the routes listed for it.
+pub const ONCALL_BOT_ROLE: &str = "autharie-oncall-bot";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Identity {
     User(User),
@@ -51,6 +55,10 @@ impl Identity {
             }
             Identity::ApiToken(_) => false,
         }
+    }
+
+    pub fn is_oncall_bot(&self) -> bool {
+        matches!(self, Identity::Client(c) if c.roles.iter().any(|role| role == ONCALL_BOT_ROLE))
     }
 
     pub fn username(&self) -> &str {
@@ -127,7 +135,10 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use crate::domain::models::{api_token::ApiToken, identity::OPERATOR_ROLE};
+    use crate::domain::models::{
+        api_token::ApiToken,
+        identity::{ONCALL_BOT_ROLE, OPERATOR_ROLE},
+    };
 
     /// Roles used to be dropped on the floor here: the field existed and was
     /// always empty, so any role check would have silently refused everyone.
@@ -355,5 +366,31 @@ mod tests {
         assert_eq!(identity.username(), "ferriscord-bot");
         assert_eq!(identity.roles(), ["service", "bot"]);
         assert!(identity.has_role("service"));
+    }
+
+    #[test]
+    fn a_client_with_the_bot_role_is_the_oncall_bot() {
+        let mut claims = create_service_account_claims();
+        claims.realm_access = Some(RealmAccess {
+            roles: vec![ONCALL_BOT_ROLE.to_string()],
+        });
+
+        assert!(Identity::from(claims).is_oncall_bot());
+    }
+
+    #[test]
+    fn a_user_with_the_bot_role_is_not_the_oncall_bot() {
+        let mut claims = create_user_claims();
+        claims.realm_access = Some(RealmAccess {
+            roles: vec![ONCALL_BOT_ROLE.to_string()],
+        });
+
+        assert!(!Identity::from(claims).is_oncall_bot());
+    }
+
+    #[test]
+    fn a_client_without_the_bot_role_and_an_api_token_are_not_the_oncall_bot() {
+        assert!(!Identity::from(create_service_account_claims()).is_oncall_bot());
+        assert!(!api_token().is_oncall_bot());
     }
 }
