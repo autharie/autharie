@@ -1,5 +1,6 @@
 pub mod cutover;
 pub mod environment;
+pub mod instance_health;
 pub mod network;
 pub mod network_service;
 pub mod power;

@@ -165,6 +165,7 @@ pub mod registry {
         pub struct Role;
         pub struct User;
         pub struct ReachabilityCheck;
+        pub struct InstanceHealth;
         pub struct SealedSecret;
         pub struct Webhook;
     }
@@ -239,6 +240,7 @@ mod registry_completeness {
         assert_registered::<domain::Role>();
         assert_registered::<domain::User>();
         assert_registered::<domain::ReachabilityCheck>();
+        assert_registered::<domain::InstanceHealth>();
         assert_registered::<domain::CloudCredential>();
         assert_registered::<domain::ClusterClaims>();
         assert_registered::<domain::ClusterInventory>();

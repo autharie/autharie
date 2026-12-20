@@ -1737,6 +1737,83 @@
         ]
       }
     },
+    "/dataplanes/{dataplane_id}/instance-health": {
+      "post": {
+        "tags": [
+          "dataplanes"
+        ],
+        "summary": "report whether each deployment's instance is ready",
+        "description": "Records, for each deployment on this data plane, whether its instance answered its readiness check from inside the cluster. The control plane reads these for deployments whose public address it is not allowed to reach. Entries for deployments that are not on this data plane are skipped.",
+        "operationId": "instance_health_handler",
+        "parameters": [
+          {
+            "name": "dataplane_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DataPlaneId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstanceHealthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Instance health recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceHealthResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is not herald of this data plane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/dataplanes/{dataplane_id}/service": {
       "put": {
         "tags": [
@@ -26737,6 +26814,60 @@
           }
         ],
         "description": "Why a release did not come back in [`ReleaseAvailability::eligible`],\nnamed rather than left for the client to guess. An empty list and a list\nof releases nobody may install look the same from the outside unless the\nreason travels with the entry."
+      },
+      "InstanceHealthReport": {
+        "type": "object",
+        "required": [
+          "deployment_id",
+          "ready"
+        ],
+        "properties": {
+          "deployment_id": {
+            "$ref": "#/components/schemas/DeploymentId"
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        }
+      },
+      "InstanceHealthRequest": {
+        "type": "object",
+        "required": [
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceHealthReport"
+            }
+          }
+        }
+      },
+      "InstanceHealthResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/InstanceHealthResponseData"
+          }
+        }
+      },
+      "InstanceHealthResponseData": {
+        "type": "object",
+        "required": [
+          "recorded"
+        ],
+        "properties": {
+          "recorded": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries stored. An entry for a deployment that is not on this data\nplane is skipped, so this can be lower than the number sent.",
+            "minimum": 0
+          }
+        }
       },
       "Invitation": {
         "type": "object",

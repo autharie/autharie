@@ -13,6 +13,7 @@ use crate::handlers::dataplanes::{
     delete_dataplane::{__path_delete_dataplane_handler, delete_dataplane_handler},
     get_dataplane::{__path_get_dataplane_handler, get_dataplane_handler},
     heartbeat::{__path_heartbeat_handler, heartbeat_handler},
+    instance_health::{__path_instance_health_handler, instance_health_handler},
     list_dataplanes::{__path_list_dataplanes_handler, list_dataplanes_handler},
     list_deployments_for_dataplane::{
         __path_list_deployments_for_dataplane_handler, list_deployments_for_dataplane_handler,
@@ -33,6 +34,7 @@ pub mod create_dataplane;
 pub mod delete_dataplane;
 pub mod get_dataplane;
 pub mod heartbeat;
+pub mod instance_health;
 pub mod list_dataplanes;
 pub mod list_deployments_for_dataplane;
 pub mod push_logs;
@@ -51,6 +53,7 @@ pub mod set_service;
     ack_actions_handler,
     ack_dataplane_actions_handler,
     heartbeat_handler,
+    instance_health_handler,
     report_outcome_handler,
     report_drill_outcome_handler,
     report_dump_restore_handler,
@@ -76,6 +79,7 @@ pub fn dataplanes_routes(app_state: AppState) -> Router<AppState> {
         .typed_post(ack_actions_handler)
         .typed_post(ack_dataplane_actions_handler)
         .typed_post(heartbeat_handler)
+        .typed_post(instance_health_handler)
         .typed_post(report_outcome_handler)
         .typed_post(report_drill_outcome_handler)
         .typed_post(report_dump_restore_handler)

@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 
 use autharie_auth::Identity;
+use autharie_domain::dataplane::value_objects::DataPlaneId;
 use autharie_domain::deployments::{
     Deployment, DeploymentId,
+    instance_health::{
+        InstanceHealth, InstanceHealthReport, InstanceHealthRepository, InstanceHealthServiceImpl,
+    },
     reachability_history::{
         AvailabilityHistory, DeploymentDowntime, DeploymentUptime, FirstChecks, ReachabilityCheck,
         ReachabilityCheckRepository, expected_to_answer,
@@ -27,6 +31,23 @@ impl AutharieService {
         check: ReachabilityCheck,
     ) -> Result<(), CoreError> {
         reachability_check_repository.record_check(check).await
+    }
+
+    #[transactional(instance_health, data_plane)]
+    pub async fn record_instance_health(
+        &self,
+        identity: Identity,
+        dataplane_id: DataPlaneId,
+        reports: &[InstanceHealthReport],
+    ) -> Result<u64, CoreError> {
+        InstanceHealthServiceImpl::new(instance_health_repository, data_plane_repository)
+            .record(identity, dataplane_id, reports)
+            .await
+    }
+
+    #[transactional(instance_health)]
+    pub async fn list_instance_health(&self) -> Result<Vec<InstanceHealth>, CoreError> {
+        instance_health_repository.list_all().await
     }
 
     #[transactional(reachability_check)]

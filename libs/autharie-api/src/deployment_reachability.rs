@@ -4,12 +4,14 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
+use autharie_core::deployments::instance_health::{InstanceHealth, ProbeSource, probe_source};
 use autharie_core::deployments::ports::DeploymentService;
 use autharie_core::deployments::reachability_history::{
     PROBE_INTERVAL_SECONDS, ReachabilityCheck, opens_unreachable_signal,
 };
+use autharie_core::deployments::{Deployment, DeploymentId};
 use autharie_core::signals::{Signal, SignalId, SignalKind, SignalSubject};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::{Certificate, Client};
 use tokio::time::interval;
 use tracing::{error, info, instrument, warn};
@@ -209,6 +211,18 @@ async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
         }
     };
 
+    let instance_health: HashMap<DeploymentId, InstanceHealth> =
+        match state.service.list_instance_health().await {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|row| (row.deployment_id, row))
+                .collect(),
+            Err(err) => {
+                error!(%err, "failed to load instance health for reachability probe");
+                return;
+            }
+        };
+
     let Some(zone) = state.args.ovh.domain() else {
         return;
     };
@@ -271,75 +285,94 @@ async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
     };
 
     for (deployment, hostname) in deployments.into_iter().zip(hostnames) {
-        let health_path = health_path_for_kind(&deployment.kind);
-        let url = ProbeTarget::new(&hostname, health_path, settings.via.as_ref()).url;
-
         let now = Utc::now();
-        let dedup_key = format!("deployment-unreachable-{}", deployment.id.0);
+        let health = instance_health.get(&deployment.id);
 
-        let reachable = check_deployment_reachable(&client, &url).await;
+        let reachable = match probe_source(&deployment.network_access, health, now) {
+            ProbeSource::Unobserved => continue,
+            ProbeSource::InCluster { reachable } => reachable,
+            ProbeSource::Public => {
+                let health_path = health_path_for_kind(&deployment.kind);
+                let url = ProbeTarget::new(&hostname, health_path, settings.via.as_ref()).url;
 
-        let check = ReachabilityCheck {
-            deployment_id: deployment.id,
-            checked_at: now,
-            reachable,
+                check_deployment_reachable(&client, &url).await
+            }
         };
 
-        if let Err(err) = state.service.record_reachability_check(check).await {
+        settle_check(state, &deployment, &hostname, reachable, now).await;
+    }
+}
+
+async fn settle_check(
+    state: &AppState,
+    deployment: &Deployment,
+    hostname: &str,
+    reachable: bool,
+    now: DateTime<Utc>,
+) {
+    let dedup_key = format!("deployment-unreachable-{}", deployment.id.0);
+
+    let check = ReachabilityCheck {
+        deployment_id: deployment.id,
+        checked_at: now,
+        reachable,
+    };
+
+    if let Err(err) = state.service.record_reachability_check(check).await {
+        error!(
+            deployment_id = %deployment.id,
+            %err,
+            "failed to record reachability check"
+        );
+    }
+
+    if reachable {
+        if let Err(err) = state.service.close_signal(&dedup_key, now).await {
             error!(
                 deployment_id = %deployment.id,
                 %err,
-                "failed to record reachability check"
+                "failed to close deployment reachability signal"
             );
         }
+        return;
+    }
 
-        if reachable {
-            if let Err(err) = state.service.close_signal(&dedup_key, now).await {
-                error!(
-                    deployment_id = %deployment.id,
-                    %err,
-                    "failed to close deployment reachability signal"
-                );
-            }
-        } else {
-            let first = match state.service.first_reachability_checks(deployment.id).await {
-                Ok(first) => first,
-                Err(err) => {
-                    error!(
-                        deployment_id = %deployment.id,
-                        %err,
-                        "failed to read the first reachability checks"
-                    );
-                    continue;
-                }
-            };
-
-            if !opens_unreachable_signal(&first, now) {
-                continue;
-            }
-
-            let message = format!(
-                "Deployment {} at {} did not respond to health check",
-                deployment.name.0, hostname
+    let first = match state.service.first_reachability_checks(deployment.id).await {
+        Ok(first) => first,
+        Err(err) => {
+            error!(
+                deployment_id = %deployment.id,
+                %err,
+                "failed to read the first reachability checks"
             );
-
-            let signal = Signal::open(
-                SignalId(Uuid::new_v4()),
-                SignalKind::DeploymentUnreachable,
-                SignalSubject::Deployment { id: deployment.id },
-                dedup_key,
-                message,
-                now,
-            );
-
-            if let Err(err) = state.service.write_signal(signal).await {
-                error!(
-                    deployment_id = %deployment.id,
-                    %err,
-                    "failed to write deployment reachability signal"
-                );
-            }
+            return;
         }
+    };
+
+    if !opens_unreachable_signal(&first, now) {
+        return;
+    }
+
+    let message = format!(
+        "Deployment {} at {} did not respond to health check",
+        deployment.name.0, hostname
+    );
+
+    let signal = Signal::open(
+        SignalId(Uuid::new_v4()),
+        SignalKind::DeploymentUnreachable,
+        SignalSubject::Deployment { id: deployment.id },
+        dedup_key,
+        message,
+        now,
+    );
+
+    if let Err(err) = state.service.write_signal(signal).await {
+        error!(
+            deployment_id = %deployment.id,
+            %err,
+            "failed to write deployment reachability signal"
+        );
     }
 }
 
