@@ -5,7 +5,8 @@ use chrono::{DateTime, Utc};
 use crate::{CoreError, signals::SignalId};
 
 use super::{
-    DiscordRefs, Incident, IncidentId, IncidentNumber, NewIncident, TimelineEntry, invalid,
+    DiscordRefs, Incident, IncidentId, IncidentLinks, IncidentNumber, NewIncident, TimelineEntry,
+    invalid,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,6 +90,11 @@ pub trait IncidentRepository: Send + Sync {
         &self,
         closed: SignalId,
     ) -> impl Future<Output = Result<Vec<Incident>, CoreError>> + Send;
+
+    fn links(
+        &self,
+        incident: IncidentId,
+    ) -> impl Future<Output = Result<IncidentLinks, CoreError>> + Send;
 
     fn set_discord_link(
         &self,

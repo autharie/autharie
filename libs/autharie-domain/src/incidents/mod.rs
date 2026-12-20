@@ -451,14 +451,25 @@ impl TimelineEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct IncidentView {
     pub incident: Incident,
+    pub links: IncidentLinks,
     pub actions: Vec<OfferedAction>,
 }
 
 impl IncidentView {
-    pub fn of(incident: Incident) -> Result<Self, CoreError> {
+    pub fn of(incident: Incident, links: IncidentLinks) -> Result<Self, CoreError> {
         let actions = actions::incident_actions(&incident)?;
-        Ok(Self { incident, actions })
+        Ok(Self {
+            incident,
+            links,
+            actions,
+        })
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct IncidentLinks {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discord: Option<DiscordRefs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -468,7 +479,7 @@ pub struct IncidentDetail {
     pub timeline: Vec<TimelineEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DiscordRefs {
     pub channel_id: String,
     pub message_id: String,

@@ -115,7 +115,8 @@ pub async fn announce_all_signals_closed<I: IncidentRepository, E: OncallEventRe
             "Tous les signals rattachés sont fermés".to_string(),
         );
         incidents.append_timeline(&entry).await?;
-        let view = IncidentView::of(incident)?;
+        let links = incidents.links(incident.id).await?;
+        let view = IncidentView::of(incident, links)?;
         let data = EventData {
             incident: &view,
             entry: &entry,
@@ -180,6 +181,11 @@ where
         actor_of(identity)
     }
 
+    async fn view(&self, incident: Incident) -> Result<IncidentView, CoreError> {
+        let links = self.incidents.links(incident.id).await?;
+        IncidentView::of(incident, links)
+    }
+
     async fn locked(&self, id: IncidentId) -> Result<Incident, CoreError> {
         self.incidents
             .find_for_update(id)
@@ -229,7 +235,7 @@ where
         let at = entry.at;
         self.incidents.append_timeline(&entry).await?;
         let id = incident.id;
-        let view = IncidentView::of(incident)?;
+        let view = self.view(incident).await?;
         let data = EventData {
             incident: &view,
             entry: &entry,
@@ -420,7 +426,7 @@ where
         let mut incident = self.locked(id).await?;
 
         if !incident.attach_signal(signal.id)? {
-            return IncidentView::of(incident);
+            return self.view(incident).await;
         }
         self.incidents.attach_signal(id, signal.id, now).await?;
 
@@ -485,7 +491,7 @@ where
             .await?
             .ok_or(CoreError::IncidentNotFound)?;
         Ok(IncidentDetail {
-            view: IncidentView::of(incident)?,
+            view: self.view(incident).await?,
             timeline: self.incidents.timeline(id).await?,
         })
     }
@@ -499,12 +505,12 @@ where
     ) -> Result<IncidentViewPage, CoreError> {
         require_feed_reader(&self.policy, identity).await?;
         let page = self.incidents.list(filter, limit, cursor).await?;
+        let mut incidents = Vec::with_capacity(page.incidents.len());
+        for incident in page.incidents {
+            incidents.push(self.view(incident).await?);
+        }
         Ok(IncidentViewPage {
-            incidents: page
-                .incidents
-                .into_iter()
-                .map(IncidentView::of)
-                .collect::<Result<_, _>>()?,
+            incidents,
             next_cursor: page.next_cursor,
         })
     }
@@ -556,7 +562,7 @@ mod tests {
     use crate::{
         audit::fleet::fixtures::Recording,
         dataplane::value_objects::DataPlaneId,
-        incidents::{IncidentNumber, IncidentState, ports::IncidentPage},
+        incidents::{IncidentLinks, IncidentNumber, IncidentState, ports::IncidentPage},
         oncall::{
             events::{OncallEvent, OncallEventId},
             feed::ConsumerName,
@@ -782,6 +788,18 @@ mod tests {
                 .filter(|i| !i.is_resolved() && i.signals.contains(&closed))
                 .cloned()
                 .collect())
+        }
+
+        async fn links(&self, id: IncidentId) -> Result<IncidentLinks, CoreError> {
+            let discord = self
+                .links
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|(linked, _)| *linked == id)
+                .map(|(_, refs)| refs.clone());
+            Ok(IncidentLinks { discord })
         }
 
         async fn set_discord_link(

@@ -9,9 +9,9 @@ use autharie_domain::{
     dataplane::value_objects::DataPlaneId,
     deployments::DeploymentId,
     incidents::{
-        DiscordRefs, Incident, IncidentId, IncidentNumber, IncidentState, IncidentText,
-        IncidentTitle, NewIncident, NoteSource, Severity, TimelineEntry, TimelineEntryId,
-        TimelineKind,
+        DiscordRefs, Incident, IncidentId, IncidentLinks, IncidentNumber, IncidentState,
+        IncidentText, IncidentTitle, NewIncident, NoteSource, Severity, TimelineEntry,
+        TimelineEntryId, TimelineKind,
         ports::{IncidentFilter, IncidentPage, IncidentRepository},
     },
     oncall::links::OperatorSubject,
@@ -517,6 +517,28 @@ impl IncidentRepository for PostgresIncidentRepository<'_> {
         .map_err(|e| failed("find incidents whose signals are closed", e))?;
 
         hydrate(&mut tx, rows).await
+    }
+
+    async fn links(&self, incident: IncidentId) -> Result<IncidentLinks, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        let refs = sqlx::query_scalar!(
+            r#"
+            SELECT refs AS "refs!"
+            FROM incident_links
+            WHERE incident_id = $1 AND system = 'discord'
+            "#,
+            incident.0,
+        )
+        .fetch_optional(&mut ***tx)
+        .await
+        .map_err(|e| failed("read the links of an incident", e))?;
+
+        let discord = refs
+            .map(serde_json::from_value::<DiscordRefs>)
+            .transpose()
+            .map_err(|e| CoreError::InternalError(format!("discord references: {e}")))?;
+        Ok(IncidentLinks { discord })
     }
 
     async fn set_discord_link(
