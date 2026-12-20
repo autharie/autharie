@@ -69,6 +69,11 @@ use crate::{
             __path_oncall_cursor_handler, confirm_oncall_events_handler,
             list_oncall_events_handler, oncall_cursor_handler,
         },
+        oncall_links::{
+            __path_confirm_oncall_link_handler, __path_start_oncall_link_handler,
+            __path_unlink_oncall_discord_handler, confirm_oncall_link_handler,
+            start_oncall_link_handler, unlink_oncall_discord_handler,
+        },
         organisation_quotas::{
             __path_list_tenant_organisation_quotas_handler,
             __path_set_tenant_organisation_quota_handler, list_tenant_organisation_quotas_handler,
@@ -109,6 +114,7 @@ pub mod my_rights;
 pub mod offers;
 pub mod offers_catalogue;
 pub mod oncall_events;
+pub mod oncall_links;
 pub mod organisation_quotas;
 pub mod quotas;
 pub mod reshape_dataplane;
@@ -161,6 +167,9 @@ pub mod signals;
         list_oncall_events_handler,
         confirm_oncall_events_handler,
         oncall_cursor_handler,
+        start_oncall_link_handler,
+        confirm_oncall_link_handler,
+        unlink_oncall_discord_handler,
         list_locations_handler,
         set_location_handler,
         remove_location_handler,
@@ -222,6 +231,9 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_get(list_oncall_events_handler)
         .typed_post(confirm_oncall_events_handler)
         .typed_get(oncall_cursor_handler)
+        .typed_post(start_oncall_link_handler)
+        .typed_post(confirm_oncall_link_handler)
+        .typed_delete(unlink_oncall_discord_handler)
         .typed_get(list_locations_handler)
         .typed_put(set_location_handler)
         .typed_delete(remove_location_handler)

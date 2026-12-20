@@ -356,6 +356,12 @@ impl From<CoreError> for ApiError {
                 reason,
             } => ApiError::BadRequest { reason },
             CoreError::PermissionDenied { reason } => ApiError::Forbidden { reason },
+            CoreError::ChatAccountNotLinked => ApiError::Forbidden {
+                reason: value.to_string(),
+            },
+            CoreError::ChatLinkNotFound => ApiError::NotFound {
+                reason: value.to_string(),
+            },
 
             // Placement failures are the caller's business, and each carries a
             // message written to be read. They used to fall through to a
@@ -509,7 +515,8 @@ impl From<CoreError> for ApiError {
             // to a catch-all.
             CoreError::InvalidLogWindow { .. }
             | CoreError::InvalidLogSearchWindow { .. }
-            | CoreError::InvalidOncallFeed { .. } => {
+            | CoreError::InvalidOncallFeed { .. }
+            | CoreError::InvalidChatLink { .. } => {
                 ApiError::BadRequest {
                     reason: value.to_string(),
                 }

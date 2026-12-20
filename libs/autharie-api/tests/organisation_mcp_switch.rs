@@ -105,6 +105,8 @@ impl OrganisationMcpSwitch for Gate {
     }
 }
 
+impl autharie_core::oncall::links::ChatActingResolver for Gate {}
+
 struct Person {
     id: Uuid,
 }
