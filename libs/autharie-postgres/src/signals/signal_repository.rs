@@ -99,6 +99,7 @@ impl SignalRepository for PostgresSignalRepository<'_> {
             let mut tx = self.tx.lock().await;
             sqlx::query!(
                 r#"
+            WITH written AS (
             INSERT INTO signals (
                 id,
                 kind,
@@ -117,6 +118,12 @@ impl SignalRepository for PostgresSignalRepository<'_> {
             DO UPDATE SET
                 message = $8,
                 last_seen_at = $10
+            RETURNING id, closed_at, (xmax = 0) AS inserted
+            )
+            INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)
+            SELECT id, 'opened', $9, $9
+            FROM written
+            WHERE inserted AND closed_at IS NULL
             "#,
                 signal.id.0,
                 signal.kind.to_string(),
@@ -145,9 +152,15 @@ impl SignalRepository for PostgresSignalRepository<'_> {
             let mut tx = self.tx.lock().await;
             sqlx::query!(
                 r#"
-            UPDATE signals
-            SET closed_at = $1
-            WHERE dedup_key = $2 AND closed_at IS NULL
+            WITH closed AS (
+                UPDATE signals
+                SET closed_at = $1
+                WHERE dedup_key = $2 AND closed_at IS NULL
+                RETURNING id
+            )
+            INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)
+            SELECT id, 'closed', $1, $1
+            FROM closed
             "#,
                 at,
                 dedup_key,

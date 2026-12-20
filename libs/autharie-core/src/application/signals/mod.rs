@@ -1,6 +1,10 @@
 use autharie_auth::Identity;
 use autharie_domain::signals::{
     Signal, SignalKind, SignalSubject,
+    notification::{
+        DeliveryFailure, SignalNotification, SignalNotificationId, SignalNotificationService,
+        SignalNotificationServiceImpl,
+    },
     ports::{SignalListPage, SignalRepository},
 };
 use autharie_macros::transactional;
@@ -35,6 +39,41 @@ impl AutharieService {
 
         service
             .list_open_signals(identity, kind_filter, subject_filter, limit, cursor)
+            .await
+    }
+}
+
+impl SignalNotificationService for AutharieService {
+    #[transactional(signal_notification)]
+    async fn claim_due_signal_notifications(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<SignalNotification>, CoreError> {
+        SignalNotificationServiceImpl::new(signal_notification_repository)
+            .claim_due_signal_notifications(now)
+            .await
+    }
+
+    #[transactional(signal_notification)]
+    async fn mark_signal_notification_sent(
+        &self,
+        id: SignalNotificationId,
+        at: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        SignalNotificationServiceImpl::new(signal_notification_repository)
+            .mark_signal_notification_sent(id, at)
+            .await
+    }
+
+    #[transactional(signal_notification)]
+    async fn reschedule_signal_notification(
+        &self,
+        notification: &SignalNotification,
+        failure: &DeliveryFailure,
+        now: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        SignalNotificationServiceImpl::new(signal_notification_repository)
+            .reschedule_signal_notification(notification, failure, now)
             .await
     }
 }

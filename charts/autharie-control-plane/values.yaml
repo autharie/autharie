@@ -103,6 +103,13 @@ support:
   existingSecret: ""
   existingSecretWebhookSecretKey: webhook-secret
 
+# Posts every signal open and close to a Discord channel. The webhook URL
+# carries a token, so it is read from a secret; nothing is posted without one.
+discordSignals:
+  existingSecret: ""
+  existingSecretWebhookUrlKey: webhook-url
+  username: Autharie
+
 postgresql:
   enabled: true
   instances: 1

@@ -71,6 +71,9 @@ pub struct Args {
     pub support: SupportArgs,
 
     #[command(flatten)]
+    pub discord_signals: DiscordSignalsArgs,
+
+    #[command(flatten)]
     pub reachability: ReachabilityArgs,
 }
 
@@ -927,6 +930,36 @@ impl fmt::Debug for SupportArgs {
         f.debug_struct("SupportArgs")
             .field("webhook_url", &self.webhook_url)
             .field("webhook_secret", &format_args!("[redacted]"))
+            .finish()
+    }
+}
+
+#[derive(Clone, Default, clap::Args)]
+pub struct DiscordSignalsArgs {
+    #[arg(
+        long = "discord-signals-webhook-url",
+        env = "DISCORD_SIGNALS_WEBHOOK_URL",
+        hide_env_values = true,
+        name = "DISCORD_SIGNALS_WEBHOOK_URL",
+        long_help = "The Discord webhook every signal open and close is posted to. It carries a token. Empty means signals are kept and nothing is posted"
+    )]
+    pub webhook_url: Option<String>,
+
+    #[arg(
+        long = "discord-signals-username",
+        env = "DISCORD_SIGNALS_USERNAME",
+        name = "DISCORD_SIGNALS_USERNAME",
+        default_value = "Autharie",
+        long_help = "The name the messages are posted under, which tells the environments apart in a shared channel"
+    )]
+    pub username: String,
+}
+
+impl fmt::Debug for DiscordSignalsArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscordSignalsArgs")
+            .field("webhook_url", &format_args!("[redacted]"))
+            .field("username", &self.username)
             .finish()
     }
 }

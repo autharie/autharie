@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE signal_notifications\n            SET state = 'expired'\n            WHERE state = 'pending' AND created_at < $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8322b1a582e1cfb186d830cd3bb9451e234c7050a387fe349f8ab6606fda9b79"
+}

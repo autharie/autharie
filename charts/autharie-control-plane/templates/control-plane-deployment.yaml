@@ -248,6 +248,16 @@ spec:
                   name: {{ required "support.existingSecret is required when support.webhookUrl is set" .Values.support.existingSecret }}
                   key: {{ .Values.support.existingSecretWebhookSecretKey }}
             {{- end }}
+            # Discord, signal notifications
+            {{- if .Values.discordSignals.existingSecret }}
+            - name: DISCORD_SIGNALS_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.discordSignals.existingSecret }}
+                  key: {{ .Values.discordSignals.existingSecretWebhookUrlKey }}
+            - name: DISCORD_SIGNALS_USERNAME
+              value: {{ .Values.discordSignals.username | quote }}
+            {{- end }}
             # OVH DNS
             - name: OVH_ENDPOINT
               value: {{ .Values.ovh.endpoint | quote }}

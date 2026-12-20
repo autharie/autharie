@@ -4,7 +4,10 @@ use chrono::{DateTime, Utc};
 
 use crate::CoreError;
 
-use super::{Signal, SignalKind, SignalSubject};
+use super::{
+    Signal, SignalKind, SignalSubject,
+    notification::{SignalNotification, SignalNotificationId},
+};
 
 #[cfg_attr(test, mockall::automock)]
 pub trait SignalRepository: Send + Sync {
@@ -29,4 +32,38 @@ pub trait SignalRepository: Send + Sync {
 pub struct SignalListPage {
     pub signals: Vec<Signal>,
     pub next_cursor: Option<String>,
+}
+
+#[cfg_attr(test, mockall::automock)]
+pub trait SignalNotificationRepository: Send + Sync {
+    /// Marks every pending notification created before `cutoff` expired, and
+    /// every pending close whose open will never be sent.
+    fn expire_older_than(
+        &self,
+        cutoff: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    /// Leases up to `limit` due notifications until `lease_until`, oldest
+    /// first, skipping any that waits behind an older pending one of the same
+    /// signal.
+    fn claim_due(
+        &self,
+        now: DateTime<Utc>,
+        limit: usize,
+        lease_until: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Vec<SignalNotification>, CoreError>> + Send;
+
+    fn mark_sent(
+        &self,
+        id: SignalNotificationId,
+        at: DateTime<Utc>,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    fn reschedule(
+        &self,
+        id: SignalNotificationId,
+        attempts: i32,
+        next_attempt_at: DateTime<Utc>,
+        error: &str,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }

@@ -20,6 +20,8 @@ use autharie_api::{
     retention::apply_backup_retention,
     router::router,
     run_server,
+    signal_notifier::DiscordNotifier,
+    signal_notifier_worker::run_signal_notifications,
     state::state,
     support_worker::run_support_outbox,
     telemetry::init_telemetry,
@@ -55,6 +57,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_state = state(args.clone()).await?;
 
     tokio::spawn(run_support_outbox(app_state.clone()));
+    match DiscordNotifier::from_args(&args.discord_signals)? {
+        Some(notifier) => {
+            tokio::spawn(run_signal_notifications(
+                app_state.clone(),
+                Arc::new(notifier),
+            ));
+        }
+        None => info!("no Discord webhook configured, signals are not posted"),
+    }
     let archives = archive_store(&args);
 
     tokio::spawn(purge_deleted_deployments(
