@@ -17,6 +17,9 @@ const BOT_ROUTES: &[(&str, &str)] = &[
     ("GET", "incidents/*"),
     ("GET", "signals/*"),
     ("PUT", "incidents/*/links/discord"),
+    ("GET", "oncall/now"),
+    ("GET", "oncall/schedule"),
+    ("GET", "oncall/rotation"),
 ];
 
 /// Routes the bot reaches only while acting for an operator, through the
@@ -30,6 +33,11 @@ const BOT_ACTING_ROUTES: &[(&str, &str)] = &[
     ("POST", "incidents/*/resolve"),
     ("POST", "signals/*/incident"),
     ("POST", "signals/*/attach"),
+    ("POST", "oncall/overrides"),
+    ("DELETE", "oncall/overrides/*"),
+    ("POST", "oncall/swaps"),
+    ("POST", "oncall/swaps/*/accept"),
+    ("POST", "oncall/swaps/*/refuse"),
 ];
 
 pub fn admits(method: &Method, path: &str) -> bool {
@@ -197,6 +205,30 @@ mod tests {
                 Ok(Some(_))
             ));
         }
+    }
+
+    #[test]
+    fn the_bot_reads_the_schedule_and_changes_it_only_for_someone() {
+        for path in [
+            "/platform/oncall/now",
+            "/platform/oncall/schedule",
+            "/platform/oncall/rotation",
+        ] {
+            assert!(admits(&Method::GET, path), "{path}");
+            assert!(!admits_acting(&Method::GET, path), "{path}");
+        }
+        for (method, path) in [
+            (Method::POST, "/platform/oncall/overrides"),
+            (Method::DELETE, "/platform/oncall/overrides/abc"),
+            (Method::POST, "/platform/oncall/swaps"),
+            (Method::POST, "/platform/oncall/swaps/abc/accept"),
+            (Method::POST, "/platform/oncall/swaps/abc/refuse"),
+        ] {
+            assert!(admits_acting(&method, path), "{path}");
+            assert!(!admits(&method, path), "{path}");
+        }
+        assert!(!admits(&Method::PUT, "/platform/oncall/rotation"));
+        assert!(!admits_acting(&Method::PUT, "/platform/oncall/rotation"));
     }
 
     #[test]

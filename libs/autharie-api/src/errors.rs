@@ -361,12 +361,15 @@ impl From<CoreError> for ApiError {
             },
             CoreError::ChatLinkNotFound
             | CoreError::IncidentNotFound
-            | CoreError::SignalNotFound => ApiError::NotFound {
+            | CoreError::SignalNotFound
+            | CoreError::ScheduleNotFound { .. } => ApiError::NotFound {
                 reason: value.to_string(),
             },
-            CoreError::IncidentRefused { .. } => ApiError::Conflict {
-                reason: value.to_string(),
-            },
+            CoreError::IncidentRefused { .. } | CoreError::ScheduleRefused { .. } => {
+                ApiError::Conflict {
+                    reason: value.to_string(),
+                }
+            }
 
             // Placement failures are the caller's business, and each carries a
             // message written to be read. They used to fall through to a
@@ -522,7 +525,8 @@ impl From<CoreError> for ApiError {
             | CoreError::InvalidLogSearchWindow { .. }
             | CoreError::InvalidOncallFeed { .. }
             | CoreError::InvalidChatLink { .. }
-            | CoreError::InvalidIncident { .. } => {
+            | CoreError::InvalidIncident { .. }
+            | CoreError::InvalidSchedule { .. } => {
                 ApiError::BadRequest {
                     reason: value.to_string(),
                 }
