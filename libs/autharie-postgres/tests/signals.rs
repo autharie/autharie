@@ -70,7 +70,7 @@ async fn a_signal_survives_a_round_trip() {
 
     let result: Result<(), CoreError> = with_tx(&pool, map_err, async |tx| {
         let repo = PostgresSignalRepository::new(&tx);
-        repo.write(written.clone()).await
+        repo.write(written.clone()).await.map(drop)
     })
     .await;
 
@@ -119,7 +119,7 @@ async fn an_open_signal_with_the_same_dedup_key_is_updated() {
     let result: Result<(), CoreError> = with_tx(&pool, map_err, async |tx| {
         let repo = PostgresSignalRepository::new(&tx);
         repo.write(first.clone()).await?;
-        repo.write(second.clone()).await
+        repo.write(second.clone()).await.map(drop)
     })
     .await;
 
@@ -200,7 +200,7 @@ async fn signals_with_different_subjects() {
         let repo = PostgresSignalRepository::new(&tx);
         repo.write(dataplane_signal.clone()).await?;
         repo.write(deployment_signal.clone()).await?;
-        repo.write(action_signal.clone()).await
+        repo.write(action_signal.clone()).await.map(drop)
     })
     .await;
 
@@ -259,13 +259,13 @@ async fn a_closed_signal_with_the_same_dedup_key_does_not_prevent_a_new_one() {
 
     let _: Result<(), CoreError> = with_tx(&pool, map_err, async |tx| {
         let repo = PostgresSignalRepository::new(&tx);
-        repo.write(first.clone()).await
+        repo.write(first.clone()).await.map(drop)
     })
     .await;
 
     let _: Result<(), CoreError> = with_tx(&pool, map_err, async |tx| {
         let repo = PostgresSignalRepository::new(&tx);
-        repo.close(&dedup_key, now()).await
+        repo.close(&dedup_key, now()).await.map(drop)
     })
     .await;
 
@@ -280,7 +280,7 @@ async fn a_closed_signal_with_the_same_dedup_key_does_not_prevent_a_new_one() {
 
     let result: Result<(), CoreError> = with_tx(&pool, map_err, async |tx| {
         let repo = PostgresSignalRepository::new(&tx);
-        repo.write(second.clone()).await
+        repo.write(second.clone()).await.map(drop)
     })
     .await;
 
@@ -332,7 +332,7 @@ async fn list_open_excludes_closed_signals() {
     with_tx(&pool, map_err, async |tx| {
         let repo = PostgresSignalRepository::new(&tx);
         repo.write(written.clone()).await?;
-        repo.close(&dedup_key, now()).await
+        repo.close(&dedup_key, now()).await.map(drop)
     })
     .await
     .expect("committed");
@@ -382,7 +382,7 @@ async fn list_open_filters_by_kind_and_subject() {
     with_tx(&pool, map_err, async |tx| {
         let repo = PostgresSignalRepository::new(&tx);
         repo.write(target.clone()).await?;
-        repo.write(other.clone()).await
+        repo.write(other.clone()).await.map(drop)
     })
     .await
     .expect("committed");

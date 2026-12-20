@@ -38,6 +38,7 @@ pub mod handlers;
 pub mod heartbeat_signal;
 pub mod keys;
 pub mod objectstore;
+pub mod oncall_purge;
 pub mod openapi;
 pub mod purge;
 pub mod quickwit;

@@ -67,6 +67,7 @@ async fn write(pool: &PgPool, signal: &Signal) {
         PostgresSignalRepository::new(&tx)
             .write(signal.clone())
             .await
+            .map(drop)
     })
     .await
     .expect("written");
@@ -77,6 +78,7 @@ async fn close(pool: &PgPool, dedup_key: &str, at: DateTime<Utc>) {
         PostgresSignalRepository::new(&tx)
             .close(dedup_key, at)
             .await
+            .map(drop)
     })
     .await
     .expect("closed");
