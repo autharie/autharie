@@ -499,6 +499,17 @@ async fn a_signal_escalates_every_fifteen_minutes() {
 }
 
 #[tokio::test]
+async fn a_signal_of_a_kind_that_does_not_page_is_left_to_the_handover() {
+    let mut quiet = signal(utc(T0));
+    quiet.kind = SignalKind::BackupMissing;
+    let world = World::new(vec![], vec![quiet]);
+
+    assert_eq!(world.tick(T0).await.opened, 0);
+    assert_eq!(world.pages.len(), 0);
+    assert_eq!(world.feed.count(OncallEventKind::OncallPage), 0);
+}
+
+#[tokio::test]
 async fn a_sev3_incident_is_paged_once_by_day_and_never_escalates() {
     let world = World::new(
         vec![incident(Severity::Sev3, utc("2027-03-02T20:59:00Z"))],

@@ -355,7 +355,7 @@ where
                 None => return Ok(false),
             },
             PageReason::Signal(id) => match self.signals.get(id).await? {
-                Some(signal) if signal.closed_at.is_none() => {
+                Some(signal) if signal.closed_at.is_none() && signal.kind.pages() => {
                     (Urgency::of_signal(), signal.opened_at)
                 }
                 _ => return Ok(false),
