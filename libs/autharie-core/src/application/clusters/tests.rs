@@ -1,7 +1,7 @@
 use std::{
     io::Write,
     net::IpAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -1055,22 +1055,42 @@ impl<'a> MakeWriter<'a> for Capture {
     }
 }
 
+/// One subscriber for the whole test binary. A scoped one (`set_default`)
+/// misses events when other tests register the same callsites on other
+/// threads at the same time, so the test reads the lines of its own planes
+/// out of a shared capture instead.
+fn captured_logs() -> &'static Capture {
+    static CAPTURE: OnceLock<Capture> = OnceLock::new();
+    CAPTURE.get_or_init(|| {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).ok();
+        capture
+    })
+}
+
+fn lines_about(capture: &Capture, planes: &[DataPlaneId]) -> String {
+    let logs = String::from_utf8(capture.0.lock().expect("lock").clone()).expect("utf8 logs");
+    logs.lines()
+        .filter(|line| planes.iter().any(|id| line.contains(&id.0.to_string())))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[tokio::test]
 async fn the_worker_logs_what_happened_and_never_a_secret() {
-    let capture = Capture::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(capture.clone())
-        .with_ansi(false)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    // Another test running on another thread may have registered a callsite
-    // before this subscriber existed: ask every callsite again.
-    tracing::callsite::rebuild_interest_cache();
+    let capture = captured_logs();
 
     let journal = journal();
+    let claimed_plane = customer_plane();
+    let deleted_plane = deleted_plane_with_herald();
+    let planes = [claimed_plane.id, deleted_plane.id];
     let queue = FakeQueue::new()
-        .with_claim(claimed(customer_plane()))
-        .with_plane(deleted_plane_with_herald());
+        .with_claim(claimed(claimed_plane))
+        .with_plane(deleted_plane);
     let provisioner = FakeProvisioner::new(&journal)
         .provisioning(Err(ProvisionError::CredentialRejected.into()))
         .deprovisioning(Ok(()))
@@ -1081,10 +1101,13 @@ async fn the_worker_logs_what_happened_and_never_a_secret() {
     worker.provision_pending().await.expect("a pass");
     worker.teardown_released().await.expect("a pass");
 
-    let logs = String::from_utf8(capture.0.lock().expect("lock").clone()).expect("utf8 logs");
-    assert!(logs.contains("provisioning a cluster failed"));
-    assert!(logs.contains("the provider rejected the credential"));
-    assert!(logs.contains("tearing a cluster down failed"));
+    let logs = lines_about(capture, &planes);
+    assert!(logs.contains("provisioning a cluster failed"), "{logs}");
+    assert!(
+        logs.contains("the provider rejected the credential"),
+        "{logs}"
+    );
+    assert!(logs.contains("tearing a cluster down failed"), "{logs}");
     assert!(!logs.contains(SECRET));
 }
 
