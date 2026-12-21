@@ -5,19 +5,21 @@ use autharie_core::{
     FerrisKeyHeraldIdentities, HelmBootstrapper, HelmConfig, PooledCredentialStore,
     PooledDataPlanes, PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
     clusters::{
-        ClusterWorker, PlatformProvisioners, ProvisionReport, ReshapeReport, TeardownReport,
-        WorkerSettings,
+        ClusterWorker, PlatformProvisioners, ProvisionReport, ReshapeReport, TEARDOWN_GRACE,
+        TeardownReport, WorkerSettings, resolved_teardowns,
     },
     dataplane::{
         cloud_provider::Provider,
         credential::{CloudCredentialId, CloudCredentialStore, CredentialError, SecretString},
     },
     organisation::OrganisationId,
+    signals::SignalKind,
 };
 use autharie_ovh::OvhKubeProvisioner;
 use autharie_transit::TransitKeyProvider;
+use chrono::Utc;
 use tokio::time::{MissedTickBehavior, interval};
-use tracing::{error, info, instrument};
+use tracing::{error, info, instrument, warn};
 
 pub async fn run_customer_cluster_worker(args: Arc<Args>, state: AppState) {
     if !args.cluster_worker_active() {
@@ -34,10 +36,12 @@ pub async fn run_customer_cluster_worker(args: Arc<Args>, state: AppState) {
         "building and releasing customer clusters"
     );
 
+    let overdue = PostgresClusterQueue::new(state.service.pool().clone());
     tokio::join!(
         provision_loop(&worker, every),
         reshape_loop(&worker, every),
-        teardown_loop(&worker, every)
+        teardown_loop(&worker, every),
+        overdue_teardown_loop(&overdue, &state)
     );
 }
 
@@ -74,6 +78,62 @@ async fn teardown_loop(worker: &Worker, every: Duration) {
         ticker.tick().await;
 
         release_customer_clusters_once(worker).await;
+    }
+}
+
+const OVERDUE_EVERY: Duration = Duration::from_secs(60);
+
+async fn overdue_teardown_loop(queue: &PostgresClusterQueue, state: &AppState) {
+    let mut ticker = ticker(OVERDUE_EVERY);
+
+    loop {
+        ticker.tick().await;
+
+        signal_overdue_teardowns_once(queue, state).await;
+    }
+}
+
+/// Opens a `teardown.overdue` signal for each deleted deployment whose cluster
+/// still holds provider resources past the grace period, and closes the ones
+/// whose cluster has released everything since.
+#[instrument(name = "signal_overdue_teardowns", skip_all, fields(otel.kind = "internal"))]
+async fn signal_overdue_teardowns_once(queue: &PostgresClusterQueue, state: &AppState) {
+    let overdue = match queue.overdue_teardowns(TEARDOWN_GRACE).await {
+        Ok(overdue) => overdue,
+        Err(err) => {
+            error!(%err, "listing the overdue teardowns failed, it is retried on the next pass");
+            return;
+        }
+    };
+    let open = match state
+        .service
+        .open_signal_keys(SignalKind::TeardownOverdue)
+        .await
+    {
+        Ok(open) => open,
+        Err(err) => {
+            error!(%err, "listing the open overdue teardown signals failed, it is retried on the next pass");
+            return;
+        }
+    };
+
+    let now = Utc::now();
+    for teardown in &overdue {
+        warn!(
+            deployment_id = %teardown.deployment_id.0,
+            data_plane_id = %teardown.data_plane_id.0,
+            provider = teardown.provider.as_str(),
+            region = teardown.region.as_str(),
+            "a deleted deployment's cluster still holds provider resources"
+        );
+        if let Err(err) = state.service.write_signal(teardown.signal(now)).await {
+            error!(data_plane_id = %teardown.data_plane_id.0, %err, "failed to write an overdue teardown signal");
+        }
+    }
+    for key in resolved_teardowns(&open, &overdue) {
+        if let Err(err) = state.service.close_signal(key, now).await {
+            error!(dedup_key = key, %err, "failed to close an overdue teardown signal");
+        }
     }
 }
 

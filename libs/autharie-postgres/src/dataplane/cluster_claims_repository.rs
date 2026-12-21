@@ -18,8 +18,9 @@ use autharie_domain::{
 };
 use autharie_macros::repository;
 use autharie_persistence::SharedTx;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::{
     audit::PostgresFleetAuditRepository, dataplane::PostgresDataPlaneRepository,
@@ -238,6 +239,54 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .rows_affected();
 
         Ok(renewed > 0)
+    }
+
+    /// Deleted deployments whose data plane still holds unreleased provider
+    /// resources `grace_seconds` after the deletion: `(data plane, deployment,
+    /// provider, region, deleted at)`.
+    pub async fn overdue_teardowns(
+        &self,
+        grace_seconds: f64,
+    ) -> Result<Vec<(Uuid, Uuid, String, String, DateTime<Utc>)>, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let rows = sqlx::query!(
+            r#"
+            SELECT dp.id AS "data_plane_id!",
+                   d.id AS "deployment_id!",
+                   dp.provider AS "provider!",
+                   dp.region AS "region!",
+                   d.deleted_at AS "deleted_at!"
+            FROM data_planes dp
+            JOIN deployments d ON d.id = dp.deployment_id
+            WHERE dp.mode IN ('customer', 'exclusive')
+              AND d.deleted_at IS NOT NULL
+              AND d.deleted_at < now() - make_interval(secs => $1)
+              AND EXISTS (
+                  SELECT 1
+                  FROM cluster_inventory ci
+                  WHERE ci.data_plane_id = dp.id
+                    AND ci.released_at IS NULL
+              )
+            ORDER BY d.deleted_at
+            "#,
+            grace_seconds
+        )
+        .fetch_all(&mut ***tx)
+        .await
+        .map_err(database_error("list the overdue teardowns"))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.data_plane_id,
+                    row.deployment_id,
+                    row.provider,
+                    row.region,
+                    row.deleted_at,
+                )
+            })
+            .collect())
     }
 
     pub async fn release_claim(&self, id: &DataPlaneId) -> Result<(), CoreError> {

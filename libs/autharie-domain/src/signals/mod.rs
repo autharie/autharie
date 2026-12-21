@@ -62,12 +62,16 @@ pub enum SignalKind {
     /// segment it could not ship until its volume is full.
     #[serde(rename = "deployment.archiving_failing")]
     ArchivingFailing,
+    /// A deleted deployment's cluster still holds resources at its provider
+    /// long after its teardown should have finished.
+    #[serde(rename = "teardown.overdue")]
+    TeardownOverdue,
 }
 
 impl SignalKind {
     /// Every kind there is. Walking this ensures a new variant is handled
     /// everywhere it is needed.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::DataplaneHeartbeatStale,
         Self::DeploymentUnreachable,
         Self::BackupMissing,
@@ -75,6 +79,7 @@ impl SignalKind {
         Self::DrillOverdue,
         Self::ActionStuck,
         Self::ArchivingFailing,
+        Self::TeardownOverdue,
     ];
 
     /// Whether opening a signal of this kind should wake somebody up. Only an
@@ -86,7 +91,8 @@ impl SignalKind {
             | Self::BackupFailed
             | Self::DrillOverdue
             | Self::ActionStuck
-            | Self::ArchivingFailing => false,
+            | Self::ArchivingFailing
+            | Self::TeardownOverdue => false,
         }
     }
 
@@ -100,6 +106,7 @@ impl SignalKind {
             Self::DrillOverdue => "drill.overdue",
             Self::ActionStuck => "action.stuck",
             Self::ArchivingFailing => "deployment.archiving_failing",
+            Self::TeardownOverdue => "teardown.overdue",
         }
     }
 }
@@ -122,6 +129,7 @@ impl std::str::FromStr for SignalKind {
             "drill.overdue" => Ok(Self::DrillOverdue),
             "action.stuck" => Ok(Self::ActionStuck),
             "deployment.archiving_failing" => Ok(Self::ArchivingFailing),
+            "teardown.overdue" => Ok(Self::TeardownOverdue),
             other => Err(CoreError::InternalError(format!(
                 "unknown signal kind '{other}'"
             ))),

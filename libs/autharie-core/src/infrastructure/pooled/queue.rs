@@ -4,13 +4,14 @@ use autharie_domain::{
     CoreError,
     billing::{EndReason, lifecycle::SubscriptionLifecycle},
     dataplane::{
+        cloud_provider::Provider,
         entities::DataPlane,
         ports::DataPlaneRepository,
         provisioner::ProvisionTarget,
         shape::ClusterShape,
-        value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, DeploymentResources},
+        value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, DeploymentResources, Region},
     },
-    deployments::{distribution::Distribution, ports::DeploymentRepository},
+    deployments::{DeploymentId, distribution::Distribution, ports::DeploymentRepository},
 };
 use autharie_persistence::{SharedTx, with_tx};
 use autharie_postgres::{
@@ -25,7 +26,7 @@ use sqlx::PgPool;
 use tracing::error;
 
 use crate::{
-    clusters::{ClaimedCluster, ClusterQueue},
+    clusters::{ClaimedCluster, ClusterQueue, OverdueTeardown},
     infrastructure::role::permissions_in,
     policy::AuthariePolicy,
 };
@@ -44,6 +45,33 @@ pub struct PostgresClusterQueue {
 impl PostgresClusterQueue {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// The deleted deployments whose cluster still holds resources at its
+    /// provider `grace` after the deletion. A plane whose provider is not
+    /// known any more is skipped.
+    pub async fn overdue_teardowns(
+        &self,
+        grace: chrono::Duration,
+    ) -> Result<Vec<OverdueTeardown>, CoreError> {
+        let rows = with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .overdue_teardowns(grace.as_seconds_f64())
+                .await
+        })
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(plane, deployment, provider, region, deleted_at)| {
+                Some(OverdueTeardown {
+                    data_plane_id: DataPlaneId(plane),
+                    deployment_id: DeploymentId(deployment),
+                    provider: Provider::parse(&provider)?,
+                    region: Region::new(region),
+                    deleted_at,
+                })
+            })
+            .collect())
     }
 }
 

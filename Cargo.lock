@@ -604,6 +604,7 @@ dependencies = [
  "autharie-core",
  "autharie-ovh",
  "autharie-transit",
+ "chrono",
  "clap",
  "dotenvy",
  "rustls",
