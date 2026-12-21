@@ -34917,7 +34917,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The ranges that may reach this deployment, in CIDR notation.\n\nAn empty list is open, not closed. Somebody removing the last entry in\na form means \"stop restricting this\", and reading it as \"restrict this\nto nobody\" would take their identity provider off the air."
+            "description": "The ranges that may reach this deployment, in CIDR notation. A bare\naddress stands for that one host and is read back with /32 or /128.\n\nAn empty list is open, not closed. Somebody removing the last entry in\na form means \"stop restricting this\", and reading it as \"restrict this\nto nobody\" would take their identity provider off the air."
           }
         }
       },

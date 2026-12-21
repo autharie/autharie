@@ -24,7 +24,8 @@ pub struct NetworkAccessRoute {
 
 #[derive(Deserialize, ToSchema)]
 pub struct SetNetworkAccessRequest {
-    /// The ranges that may reach this deployment, in CIDR notation.
+    /// The ranges that may reach this deployment, in CIDR notation. A bare
+    /// address stands for that one host and is read back with /32 or /128.
     ///
     /// An empty list is open, not closed. Somebody removing the last entry in
     /// a form means "stop restricting this", and reading it as "restrict this

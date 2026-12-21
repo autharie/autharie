@@ -45,13 +45,21 @@ impl FromStr for Cidr {
             value: raw.to_string(),
         };
 
-        let (address, prefix) = raw.split_once('/').ok_or_else(invalid)?;
+        // A bare address is the one host it names: people paste their own IP
+        // far more often than they write the /32 after it.
+        let (address, prefix) = match raw.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix)),
+            None => (raw, None),
+        };
         let address: IpAddr = address.parse().map_err(|_| invalid())?;
-        let prefix: u8 = prefix.parse().map_err(|_| invalid())?;
 
         let width = match address {
             IpAddr::V4(_) => 32,
             IpAddr::V6(_) => 128,
+        };
+        let prefix: u8 = match prefix {
+            Some(prefix) => prefix.parse().map_err(|_| invalid())?,
+            None => width,
         };
         if prefix > width {
             return Err(NetworkAccessError::PrefixTooLong {
@@ -253,7 +261,7 @@ fn contains(range: &Cidr, address: IpAddr) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NetworkAccessError {
-    #[error("'{value}' is not a CIDR range: expected something like 203.0.113.0/24")]
+    #[error("'{value}' is not a CIDR range: expected an address or a range like 203.0.113.0/24")]
     NotACidr { value: String },
 
     #[error("'{value}' has a /{prefix} prefix, but an address of this family stops at /{width}")]
@@ -318,8 +326,24 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_address_is_the_single_host_it_names() {
+        assert_eq!(cidr("203.0.113.9"), cidr("203.0.113.9/32"));
+        assert_eq!(cidr(" 203.0.113.9 ").to_string(), "203.0.113.9/32");
+        assert_eq!(cidr("2001:db8::1"), cidr("2001:db8::1/128"));
+        assert_eq!(cidr("2001:db8::1").to_string(), "2001:db8::1/128");
+    }
+
+    #[test]
+    fn a_bare_address_admits_that_host_and_no_other() {
+        let access = NetworkAccess::from_ranges(vec![cidr("203.0.113.9")]).expect("restricted");
+
+        assert!(access.admits(ip("203.0.113.9")));
+        assert!(!access.admits(ip("203.0.113.10")));
+    }
+
+    #[test]
     fn what_is_not_a_range_is_refused_at_the_boundary() {
-        for raw in ["", "203.0.113.0", "not/a/range", "203.0.113.0/", "/24"] {
+        for raw in ["", "not/a/range", "203.0.113.0/", "/24", "203.0.113"] {
             assert!(
                 raw.parse::<Cidr>().is_err(),
                 "'{raw}' was accepted as a range"
