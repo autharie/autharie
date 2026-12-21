@@ -1,10 +1,13 @@
 use autharie_auth::Identity;
 use autharie_core::{
-    dataplane::value_objects::DataPlaneId, deployments::instance_health::InstanceHealthReport,
+    dataplane::value_objects::DataPlaneId,
+    deployments::instance_health::{InstanceHealthReport, WalArchivingSignal},
 };
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use tracing::error;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{errors::ApiError, response::Response, state::AppState};
@@ -40,7 +43,10 @@ pub struct InstanceHealthResponse {
     description = "Records, for each deployment on this data plane, whether its instance \
                    answered its readiness check from inside the cluster. The control plane \
                    reads these for deployments whose public address it is not allowed to \
-                   reach. Entries for deployments that are not on this data plane are skipped.",
+                   reach. Entries for deployments that are not on this data plane are skipped. \
+                   An entry carrying `wal_archiving` opens a `deployment.archiving_failing` \
+                   signal on the deployment while it is `failing`, and closes it once it is \
+                   `healthy`; an entry without it leaves the signal as it is.",
     params(InstanceHealthRoute),
     request_body = InstanceHealthRequest,
     responses(
@@ -64,9 +70,29 @@ pub async fn instance_health_handler(
         .record_instance_health(identity, dataplane_id, &request.checks)
         .await?;
 
+    settle_wal_archiving(&state, recorded.wal_archiving).await;
+
     Ok(Response::OK(InstanceHealthResponse {
-        data: InstanceHealthResponseData { recorded },
+        data: InstanceHealthResponseData {
+            recorded: recorded.recorded,
+        },
     }))
+}
+
+/// Best effort, like every other probe writing signals: the health is
+/// recorded either way, and the next report, a minute later, tries again.
+async fn settle_wal_archiving(state: &AppState, signals: Vec<WalArchivingSignal>) {
+    for signal in signals {
+        let written = match signal {
+            WalArchivingSignal::Open(signal) => state.service.write_signal(signal).await,
+            WalArchivingSignal::Close { dedup_key } => {
+                state.service.close_signal(&dedup_key, Utc::now()).await
+            }
+        };
+        if let Err(err) = written {
+            error!(%err, "failed to settle a WAL archiving signal");
+        }
+    }
 }
 
 #[cfg(test)]

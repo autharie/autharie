@@ -58,18 +58,23 @@ pub enum SignalKind {
     /// An action is stuck and has not progressed.
     #[serde(rename = "action.stuck")]
     ActionStuck,
+    /// A deployment's database cannot archive its WAL, and keeps every
+    /// segment it could not ship until its volume is full.
+    #[serde(rename = "deployment.archiving_failing")]
+    ArchivingFailing,
 }
 
 impl SignalKind {
     /// Every kind there is. Walking this ensures a new variant is handled
     /// everywhere it is needed.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::DataplaneHeartbeatStale,
         Self::DeploymentUnreachable,
         Self::BackupMissing,
         Self::BackupFailed,
         Self::DrillOverdue,
         Self::ActionStuck,
+        Self::ArchivingFailing,
     ];
 
     /// Whether opening a signal of this kind should wake somebody up. Only an
@@ -77,9 +82,11 @@ impl SignalKind {
     pub fn pages(&self) -> bool {
         match self {
             Self::DataplaneHeartbeatStale | Self::DeploymentUnreachable => true,
-            Self::BackupMissing | Self::BackupFailed | Self::DrillOverdue | Self::ActionStuck => {
-                false
-            }
+            Self::BackupMissing
+            | Self::BackupFailed
+            | Self::DrillOverdue
+            | Self::ActionStuck
+            | Self::ArchivingFailing => false,
         }
     }
 
@@ -92,6 +99,7 @@ impl SignalKind {
             Self::BackupFailed => "backup.failed",
             Self::DrillOverdue => "drill.overdue",
             Self::ActionStuck => "action.stuck",
+            Self::ArchivingFailing => "deployment.archiving_failing",
         }
     }
 }
@@ -113,6 +121,7 @@ impl std::str::FromStr for SignalKind {
             "backup.failed" => Ok(Self::BackupFailed),
             "drill.overdue" => Ok(Self::DrillOverdue),
             "action.stuck" => Ok(Self::ActionStuck),
+            "deployment.archiving_failing" => Ok(Self::ArchivingFailing),
             other => Err(CoreError::InternalError(format!(
                 "unknown signal kind '{other}'"
             ))),

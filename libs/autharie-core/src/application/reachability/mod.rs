@@ -5,7 +5,8 @@ use autharie_domain::dataplane::value_objects::DataPlaneId;
 use autharie_domain::deployments::{
     Deployment, DeploymentId,
     instance_health::{
-        InstanceHealth, InstanceHealthReport, InstanceHealthRepository, InstanceHealthServiceImpl,
+        InstanceHealth, InstanceHealthRecorded, InstanceHealthReport, InstanceHealthRepository,
+        InstanceHealthServiceImpl,
     },
     reachability_history::{
         AvailabilityHistory, DeploymentDowntime, DeploymentUptime, FirstChecks, ReachabilityCheck,
@@ -33,16 +34,20 @@ impl AutharieService {
         reachability_check_repository.record_check(check).await
     }
 
-    #[transactional(instance_health, data_plane)]
+    #[transactional(instance_health, data_plane, deployment)]
     pub async fn record_instance_health(
         &self,
         identity: Identity,
         dataplane_id: DataPlaneId,
         reports: &[InstanceHealthReport],
-    ) -> Result<u64, CoreError> {
-        InstanceHealthServiceImpl::new(instance_health_repository, data_plane_repository)
-            .record(identity, dataplane_id, reports)
-            .await
+    ) -> Result<InstanceHealthRecorded, CoreError> {
+        InstanceHealthServiceImpl::new(
+            instance_health_repository,
+            data_plane_repository,
+            deployment_repository,
+        )
+        .record(identity, dataplane_id, reports)
+        .await
     }
 
     #[transactional(instance_health)]

@@ -141,3 +141,9 @@ helm lint charts/autharie-control-plane charts/autharie-dataplane
 ```
 
 Amended: 2026-12-20 Part 1 as built: no `failed` state, port names, untraced delivery, chart keys.
+
+Amended: 2026-12-21 Part 2, archiving check as built (#126):
+
+- Operator: `ArchivingHealthy=False` with CloudNativePG's reason and message (cut at 512 characters) once `ContinuousArchiving=False` is older than 15 min. The condition is absent otherwise, never `True`. Only for an instance with `spec.backup` and its own cluster. A cluster that cannot be read keeps the last condition. `libs/autharie-operator-core/src/domain/identity_instance/wal_archiving.rs`.
+- Transport: no Genesis change and no new route. Herald reads the condition on the IdentityInstance and adds `wal_archiving` (`{ state: healthy }` or `{ state: failing, reason, message }`) to each entry of `POST /dataplanes/{id}/instance-health`, sent every 60 s. An instance Herald cannot read sends no `wal_archiving`, which changes nothing.
+- Control plane: `failing` opens `deployment.archiving_failing` (dedup key `deployment-archiving_failing-<deployment id>`), `healthy` closes it. An entry for a deployment of another data plane is skipped, like the readiness it travels with, rather than refused.
