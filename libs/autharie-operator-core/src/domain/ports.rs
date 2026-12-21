@@ -7,6 +7,7 @@ use autharie_crds::v1alpha::identity_instance::{IdentityInstance, IdentityInstan
 
 use crate::domain::dataplane_upgrade::{ComponentVersions, DataplaneComponentKind};
 use crate::domain::identity_instance::theme::ThemeError;
+use crate::domain::identity_instance::wal_archiving::ArchivingFailure;
 use crate::domain::{OperatorError, ReconcileOutcome};
 
 pub trait IdentityInstanceService: Send + Sync {
@@ -70,6 +71,13 @@ pub trait IdentityInstanceDeployer: Send + Sync {
         &self,
         instance: &IdentityInstance,
     ) -> impl Future<Output = Result<bool, OperatorError>> + Send;
+
+    /// Why the instance's own database cannot archive its WAL, if it cannot.
+    /// `None` for an instance that archives nowhere or shares its database.
+    fn wal_archiving(
+        &self,
+        instance: &IdentityInstance,
+    ) -> impl Future<Output = Result<Option<ArchivingFailure>, OperatorError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

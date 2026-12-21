@@ -4,7 +4,8 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::common::types::{Condition, Phase, ResourceRequirements};
+use crate::common::constants::CONDITION_ARCHIVING_HEALTHY;
+use crate::common::types::{Condition, ConditionStatus, Phase, ResourceRequirements};
 
 #[derive(CustomResource, Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
@@ -975,6 +976,14 @@ impl IdentityInstanceStatus {
             _ => None,
         }
     }
+
+    /// The `WalArchiving` condition while it says archiving fails.
+    pub fn wal_archiving_failure(&self) -> Option<&Condition> {
+        self.conditions.iter().find(|condition| {
+            condition.condition_type == CONDITION_ARCHIVING_HEALTHY
+                && condition.status == ConditionStatus::False
+        })
+    }
 }
 
 impl IdentityInstance {
@@ -1000,7 +1009,9 @@ mod tests {
     use serde_json::json;
 
     use super::{AgentPolicyPhase, AgentServerPhase, AgentsPhase, AgentsSpec};
-    use crate::common::types::{Phase, ResourceList, ResourceRequirements};
+    use crate::common::types::{
+        Condition, ConditionStatus, Phase, ResourceList, ResourceRequirements,
+    };
     use crate::v1alpha::identity_instance::{
         DatabaseConfig, DatabaseMode, IdentityInstance, IdentityInstanceSpec,
         IdentityInstanceStatus, IdentityProvider, ManagedClusterConfig, ManagedClusterStorage,
@@ -2135,6 +2146,43 @@ mod tests {
             Phase::Deleting,
         ] {
             assert_eq!(status_at(phase.clone(), true).settled(), None, "{phase:?}");
+        }
+    }
+
+    fn with_condition(condition_type: &str, status: ConditionStatus) -> IdentityInstanceStatus {
+        IdentityInstanceStatus {
+            conditions: vec![Condition {
+                condition_type: condition_type.to_string(),
+                status,
+                last_transition_time: "2026-12-21T10:00:00Z".to_string(),
+                reason: Some("ContinuousArchivingFailing".to_string()),
+                message: Some("exit status 4".to_string()),
+            }],
+            ..status_at(Phase::Running, true)
+        }
+    }
+
+    #[test]
+    fn a_false_wal_archiving_condition_is_a_failure() {
+        let status = with_condition("ArchivingHealthy", ConditionStatus::False);
+
+        assert_eq!(
+            status
+                .wal_archiving_failure()
+                .and_then(|condition| condition.message.as_deref()),
+            Some("exit status 4")
+        );
+    }
+
+    #[test]
+    fn no_failure_without_a_false_wal_archiving_condition() {
+        for status in [
+            status_at(Phase::Running, true),
+            with_condition("ArchivingHealthy", ConditionStatus::True),
+            with_condition("ArchivingHealthy", ConditionStatus::Unknown),
+            with_condition("Ready", ConditionStatus::False),
+        ] {
+            assert_eq!(status.wal_archiving_failure(), None, "{status:?}");
         }
     }
 }

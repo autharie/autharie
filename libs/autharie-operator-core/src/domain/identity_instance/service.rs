@@ -9,6 +9,7 @@ use autharie_crds::v1alpha::identity_instance::{
 use crate::domain::identity_instance::theme::{
     ThemeDecision, decide, default_theme_config, differs, marker, outcome_status, theme_config,
 };
+use crate::domain::identity_instance::wal_archiving::with_archiving;
 use crate::domain::ports::{
     IdentityInstanceDeployer, IdentityInstanceRepository, IdentityInstanceService,
     InstanceThemePort,
@@ -147,13 +148,15 @@ where
         let edge_ready = self.deployer.edge_ready(&instance).await?;
         let upgrade_in_progress = self.deployer.upgrade_in_progress(&instance).await?;
         let current_status = instance.status.clone().unwrap_or_default();
-        let desired_status = self.build_desired_status(
+        let mut desired_status = self.build_desired_status(
             &instance,
             database_ready,
             provider_ready,
             edge_ready,
             upgrade_in_progress,
         );
+        self.report_wal_archiving(&instance, &mut desired_status)
+            .await;
 
         if desired_status != current_status {
             self.repository
@@ -254,6 +257,30 @@ impl<R, D, T> IdentityInstanceServiceImpl<R, D, T>
 where
     D: IdentityInstanceDeployer,
 {
+    /// A stopped instance archives nothing, so it has nothing to report. A
+    /// cluster that could not be read leaves the last report as it was: a
+    /// failure must not disappear because one look at it failed.
+    async fn report_wal_archiving(
+        &self,
+        instance: &IdentityInstance,
+        status: &mut IdentityInstanceStatus,
+    ) {
+        if instance.spec.stopped {
+            with_archiving(&mut status.conditions, None, "");
+            return;
+        }
+        match self.deployer.wal_archiving(instance).await {
+            Ok(failure) => with_archiving(
+                &mut status.conditions,
+                failure.as_ref(),
+                &chrono::Utc::now().to_rfc3339(),
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the WAL archiving of the database");
+            }
+        }
+    }
+
     async fn ensure_instance(&self, instance: &IdentityInstance) -> Result<(), OperatorError> {
         self.deployer.ensure_provider_resources(instance).await?;
         Ok(())
@@ -264,6 +291,7 @@ where
 mod tests {
     use super::*;
     use crate::domain::identity_instance::theme::ThemeError;
+    use crate::domain::identity_instance::wal_archiving::ArchivingFailure;
     use crate::domain::ports::{
         MockIdentityInstanceDeployer, MockIdentityInstanceRepository, MockInstanceThemePort,
     };
@@ -350,6 +378,9 @@ mod tests {
             .expect_upgrade_in_progress()
             .times(1)
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
 
         repository
             .expect_patch_status()
@@ -409,6 +440,9 @@ mod tests {
             .expect_upgrade_in_progress()
             .times(1)
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
         repository.expect_patch_status().times(0);
 
         let service = IdentityInstanceServiceImpl::new(
@@ -457,6 +491,9 @@ mod tests {
             .expect_upgrade_in_progress()
             .times(1)
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
         repository.expect_patch_status().times(0);
 
         let service = IdentityInstanceServiceImpl::new(
@@ -623,6 +660,9 @@ mod tests {
         deployer
             .expect_upgrade_in_progress()
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
         let mut repository = MockIdentityInstanceRepository::new();
         repository.expect_patch_status().times(0);
 
@@ -661,6 +701,9 @@ mod tests {
         deployer
             .expect_upgrade_in_progress()
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
         let mut theme = MockInstanceThemePort::new();
         theme.expect_put_theme().times(0);
         let mut repository = MockIdentityInstanceRepository::new();
@@ -680,6 +723,12 @@ mod tests {
     }
 
     fn ready_deployer() -> MockIdentityInstanceDeployer {
+        deployer_reading_archiving(|| Ok(None))
+    }
+
+    fn deployer_reading_archiving(
+        read: impl Fn() -> Result<Option<ArchivingFailure>, OperatorError> + Send + Sync + 'static,
+    ) -> MockIdentityInstanceDeployer {
         let mut deployer = MockIdentityInstanceDeployer::new();
         deployer
             .expect_ensure_provider_resources()
@@ -696,6 +745,10 @@ mod tests {
         deployer
             .expect_upgrade_in_progress()
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer.expect_wal_archiving().returning(move |_| {
+            let read = read();
+            Box::pin(async move { read })
+        });
         deployer
     }
 
@@ -708,6 +761,119 @@ mod tests {
             iam,
             ..Default::default()
         }
+    }
+
+    fn failing_archive() -> ArchivingFailure {
+        ArchivingFailure {
+            reason: "ContinuousArchivingFailing".to_string(),
+            message: "unexpected failure invoking barman-cloud-wal-archive: exit status 4"
+                .to_string(),
+        }
+    }
+
+    fn reconciled_with(
+        instance: IdentityInstance,
+        repository: MockIdentityInstanceRepository,
+        deployer: MockIdentityInstanceDeployer,
+    ) -> impl std::future::Future<Output = Result<ReconcileOutcome, OperatorError>> {
+        let service = IdentityInstanceServiceImpl::new(
+            Arc::new(repository),
+            Arc::new(deployer),
+            Arc::new(MockInstanceThemePort::new()),
+        );
+        async move { service.reconcile(instance).await }
+    }
+
+    #[tokio::test]
+    async fn a_failing_archive_is_reported_on_a_running_instance_that_stays_ready() {
+        let instance = instance_with_status(Some(running_status(None)));
+        let mut repository = MockIdentityInstanceRepository::new();
+        repository
+            .expect_patch_status()
+            .times(1)
+            .withf(|_, status| {
+                status.ready
+                    && status.phase == Some(Phase::Running)
+                    && status.wal_archiving_failure().is_some_and(|condition| {
+                        condition.reason.as_deref() == Some("ContinuousArchivingFailing")
+                            && condition.message.as_deref()
+                                == Some(
+                                    "unexpected failure invoking barman-cloud-wal-archive: exit status 4",
+                                )
+                    })
+            })
+            .returning(|instance, _| {
+                let instance = instance.clone();
+                Box::pin(async move { Ok(instance) })
+            });
+
+        reconciled_with(
+            instance,
+            repository,
+            deployer_reading_archiving(|| Ok(Some(failing_archive()))),
+        )
+        .await
+        .unwrap();
+    }
+
+    fn reporting_failing_archive() -> IdentityInstanceStatus {
+        let mut status = running_status(None);
+        with_archiving(&mut status.conditions, Some(&failing_archive()), "t1");
+        status
+    }
+
+    #[tokio::test]
+    async fn an_archive_back_to_work_clears_the_report() {
+        let instance = instance_with_status(Some(reporting_failing_archive()));
+        let mut repository = MockIdentityInstanceRepository::new();
+        repository
+            .expect_patch_status()
+            .times(1)
+            .withf(|_, status| status.ready && status.conditions.is_empty())
+            .returning(|instance, _| {
+                let instance = instance.clone();
+                Box::pin(async move { Ok(instance) })
+            });
+
+        reconciled_with(instance, repository, ready_deployer())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_same_failure_again_writes_nothing() {
+        let instance = instance_with_status(Some(reporting_failing_archive()));
+        let mut repository = MockIdentityInstanceRepository::new();
+        repository.expect_patch_status().times(0);
+
+        reconciled_with(
+            instance,
+            repository,
+            deployer_reading_archiving(|| Ok(Some(failing_archive()))),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cluster_that_cannot_be_read_keeps_the_last_report() {
+        let instance = instance_with_status(Some(reporting_failing_archive()));
+        let mut repository = MockIdentityInstanceRepository::new();
+        repository.expect_patch_status().times(0);
+
+        let outcome = reconciled_with(
+            instance,
+            repository,
+            deployer_reading_archiving(|| {
+                Err(OperatorError::Kube {
+                    message: "connection refused".to_string(),
+                })
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.requeue_after, Some(Duration::from_secs(60)));
     }
 
     fn ferriskey_with(branding: Option<Branding>, iam: Option<IamStatus>) -> IdentityInstance {
@@ -959,6 +1125,9 @@ mod tests {
         deployer
             .expect_upgrade_in_progress()
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
         let mut repository = MockIdentityInstanceRepository::new();
         repository.expect_patch_status().returning(|instance, _| {
             let instance = instance.clone();

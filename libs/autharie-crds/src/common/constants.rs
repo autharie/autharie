@@ -9,6 +9,9 @@ pub const CONDITION_READY: &str = "Ready";
 pub const CONDITION_AVAILABLE: &str = "Available";
 pub const CONDITION_PROGRESSING: &str = "Progressing";
 pub const CONDITION_DEGRADED: &str = "Degraded";
+/// Set to `False` on an `IdentityInstance` while its database cannot archive
+/// its WAL, absent otherwise.
+pub const CONDITION_ARCHIVING_HEALTHY: &str = "ArchivingHealthy";
 
 // Reasons
 pub const REASON_DEPLOYING: &str = "Deploying";
