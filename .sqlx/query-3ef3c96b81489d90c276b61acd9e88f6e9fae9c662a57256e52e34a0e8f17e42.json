@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE incidents\n            SET postmortem_published_at = $2,\n                postmortem_url = $3\n            WHERE id = $1\n              AND state = 'resolved'\n              AND postmortem_published_at IS NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3ef3c96b81489d90c276b61acd9e88f6e9fae9c662a57256e52e34a0e8f17e42"
+}

@@ -13,6 +13,7 @@ use autharie_domain::{
         IncidentText, IncidentTitle, NewIncident, NoteSource, Severity, TimelineEntry,
         TimelineEntryId, TimelineKind,
         ports::{IncidentFilter, IncidentPage, IncidentRepository},
+        postmortem::PostmortemUrl,
     },
     oncall::links::OperatorSubject,
     signals::{SignalId, SignalSubject},
@@ -388,6 +389,65 @@ impl IncidentRepository for PostgresIncidentRepository<'_> {
         .fetch_all(&mut ***tx)
         .await
         .map_err(|e| failed("list open incidents", e))?;
+
+        hydrate(&mut tx, rows).await
+    }
+
+    async fn mark_postmortem_published(
+        &self,
+        incident: IncidentId,
+        url: Option<PostmortemUrl>,
+        at: DateTime<Utc>,
+    ) -> Result<bool, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        let marked = sqlx::query!(
+            r#"
+            UPDATE incidents
+            SET postmortem_published_at = $2,
+                postmortem_url = $3
+            WHERE id = $1
+              AND state = 'resolved'
+              AND postmortem_published_at IS NULL
+            "#,
+            incident.0,
+            at,
+            url.as_ref().map(PostmortemUrl::as_str),
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(|e| failed("publish a post-mortem", e))?;
+
+        Ok(marked.rows_affected() == 1)
+    }
+
+    async fn postmortems_due(
+        &self,
+        resolved_since: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<Incident>, CoreError> {
+        let mut tx = self.tx.lock().await;
+
+        let rows = sqlx::query_as!(
+            IncidentRow,
+            r#"
+            SELECT id, number AS "number!", title, description, severity, state, responsible,
+                   subject_kind, subject_dataplane_id, subject_deployment_id, subject_action_id,
+                   opened_at, acknowledged_at, resolved_at, resolution, follows
+            FROM incidents
+            WHERE state = 'resolved'
+              AND severity = 'sev1'
+              AND postmortem_published_at IS NULL
+              AND resolved_at >= $1
+            ORDER BY resolved_at DESC, id DESC
+            LIMIT $2
+            "#,
+            resolved_since,
+            limit as i64,
+        )
+        .fetch_all(&mut ***tx)
+        .await
+        .map_err(|e| failed("list the post-mortems still due", e))?;
 
         hydrate(&mut tx, rows).await
     }

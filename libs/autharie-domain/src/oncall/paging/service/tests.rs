@@ -7,7 +7,8 @@ use uuid::Uuid;
 use crate::{
     dataplane::value_objects::DataPlaneId,
     incidents::{
-        IncidentNumber, IncidentTitle, NewIncident, Severity, ports::MockIncidentRepository,
+        IncidentNumber, IncidentText, IncidentTitle, NewIncident, Severity,
+        ports::MockIncidentRepository,
     },
     oncall::{
         events::{OncallEvent, OncallEventId},
@@ -366,9 +367,14 @@ fn incidents_of(known: Vec<Incident>) -> MockIncidentRepository {
     incidents
         .expect_links()
         .returning(|_| Box::pin(async { Ok(Default::default()) }));
+    let resolved: Vec<Incident> = known.iter().filter(|i| i.is_resolved()).cloned().collect();
     incidents.expect_recent_open().returning(move |_| {
         let open = known.clone();
         Box::pin(async move { Ok(open) })
+    });
+    incidents.expect_postmortems_due().returning(move |_, _| {
+        let due = resolved.clone();
+        Box::pin(async move { Ok(due) })
     });
     incidents
 }
@@ -745,6 +751,22 @@ async fn the_handover_lists_the_sev3_incidents_kept_quiet_at_night() {
 
     let started = world.feed.last(OncallEventKind::OncallShiftStarted);
     assert_eq!(started["quiet_sev3"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_handover_lists_the_postmortems_still_due() {
+    let mut done = incident(Severity::Sev1, utc("2027-03-01T10:00:00Z"));
+    done.resolve(
+        IncidentText::try_from("fixed").unwrap(),
+        utc("2027-03-01T11:00:00Z"),
+    )
+    .unwrap();
+    let world = World::new(vec![done], vec![]);
+
+    world.tick("2027-03-08T09:00:00Z").await;
+
+    let started = world.feed.last(OncallEventKind::OncallShiftStarted);
+    assert_eq!(started["postmortems_due"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

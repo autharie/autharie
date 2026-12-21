@@ -166,6 +166,8 @@ pub enum FleetAuditAction {
     IncidentSignalAttached,
     #[serde(rename = "incident.resolved")]
     IncidentResolved,
+    #[serde(rename = "incident.postmortem_published")]
+    IncidentPostmortemPublished,
     #[serde(rename = "oncall.rotation_saved")]
     OncallRotationSaved,
     #[serde(rename = "oncall.override_created")]
@@ -182,7 +184,7 @@ impl FleetAuditAction {
     /// Walked by the round trip test below, the same way
     /// [`crate::platform::PlatformRight::ALL`] is: an action with no name is
     /// one the trail silently drops.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::DataPlaneRegistered,
         Self::DataPlaneBuildRequested,
         Self::DataPlaneReshapeRequested,
@@ -214,6 +216,7 @@ impl FleetAuditAction {
         Self::IncidentNoteAdded,
         Self::IncidentSignalAttached,
         Self::IncidentResolved,
+        Self::IncidentPostmortemPublished,
         Self::OncallRotationSaved,
         Self::OncallOverrideCreated,
         Self::OncallOverrideDeleted,
@@ -255,6 +258,7 @@ impl fmt::Display for FleetAuditAction {
             Self::IncidentNoteAdded => "incident.note_added",
             Self::IncidentSignalAttached => "incident.signal_attached",
             Self::IncidentResolved => "incident.resolved",
+            Self::IncidentPostmortemPublished => "incident.postmortem_published",
             Self::OncallRotationSaved => "oncall.rotation_saved",
             Self::OncallOverrideCreated => "oncall.override_created",
             Self::OncallOverrideDeleted => "oncall.override_deleted",
@@ -301,6 +305,7 @@ impl FromStr for FleetAuditAction {
             "incident.note_added" => Ok(Self::IncidentNoteAdded),
             "incident.signal_attached" => Ok(Self::IncidentSignalAttached),
             "incident.resolved" => Ok(Self::IncidentResolved),
+            "incident.postmortem_published" => Ok(Self::IncidentPostmortemPublished),
             "oncall.rotation_saved" => Ok(Self::OncallRotationSaved),
             "oncall.override_created" => Ok(Self::OncallOverrideCreated),
             "oncall.override_deleted" => Ok(Self::OncallOverrideDeleted),

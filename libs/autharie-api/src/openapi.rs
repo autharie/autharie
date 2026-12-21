@@ -345,6 +345,8 @@ fn served_paths() -> Vec<&'static str> {
         <platform::incidents::IncidentNotesRoute as TypedPath>::PATH,
         <platform::incidents::IncidentResolveRoute as TypedPath>::PATH,
         <platform::incidents::IncidentDiscordLinkRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentPostmortemRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentPostmortemPublishedRoute as TypedPath>::PATH,
         <platform::incidents::SignalRoute as TypedPath>::PATH,
         <platform::incidents::SignalIncidentRoute as TypedPath>::PATH,
         <platform::incidents::SignalAttachRoute as TypedPath>::PATH,

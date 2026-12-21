@@ -7,6 +7,7 @@ use autharie_domain::{
         DiscordRefs, IncidentId, IncidentState, IncidentText, IncidentTitle, IncidentView,
         Severity,
         ports::{IncidentFilter, IncidentRepository},
+        postmortem::PostmortemUrl,
         service::{IncidentServiceImpl, OpenIncident, announce_all_signals_closed},
     },
     platform::{PlatformRight, PlatformRights, ports::PlatformPolicy},
@@ -594,6 +595,143 @@ async fn the_discord_link_is_replaced_and_writes_no_event() {
         assert_eq!(stored[0]["message_id"], "3");
         assert_eq!(stored[0]["thread_id"], "4");
         assert_eq!(event_kinds(&tx, id).await, ["incident.opened"]);
+        Ok::<_, CoreError>(())
+    })
+    .await
+    .expect("scenario");
+}
+
+async fn resolve(service: &Service<'_>, view: &IncidentView, at: DateTime<Utc>) {
+    service
+        .resolve(operator("alice"), view.incident.id, text("restarted"), at)
+        .await
+        .expect("resolved");
+}
+
+#[tokio::test]
+async fn publishing_a_postmortem_is_idempotent_and_refused_while_open() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    in_scratch_tx(&pool, map_err, async |tx| {
+        let service = service(&tx);
+        let view = open(&service, "db down").await;
+        let id = view.incident.id;
+
+        let early = service
+            .publish_postmortem(operator("alice"), id, None, now())
+            .await;
+        assert!(matches!(early, Err(CoreError::IncidentRefused { .. })));
+
+        resolve(&service, &view, now()).await;
+        let url = PostmortemUrl::try_from("https://wiki.example/pm")?;
+        service
+            .publish_postmortem(operator("alice"), id, Some(url), now())
+            .await?;
+        service
+            .publish_postmortem(operator("alice"), id, None, now())
+            .await?;
+
+        let (published, stored_url) = {
+            let mut conn = tx.lock().await;
+            let row = sqlx::query!(
+                "SELECT postmortem_published_at, postmortem_url FROM incidents WHERE id = $1",
+                id.0
+            )
+            .fetch_one(&mut ***conn)
+            .await
+            .expect("row");
+            (row.postmortem_published_at, row.postmortem_url)
+        };
+        assert!(published.is_some());
+        assert_eq!(stored_url.as_deref(), Some("https://wiki.example/pm"));
+
+        let notes = service
+            .get_incident(operator("alice"), id)
+            .await?
+            .timeline
+            .iter()
+            .filter(|entry| entry.text.starts_with("Post-mortem publié"))
+            .count();
+        assert_eq!(notes, 1);
+        let audited = {
+            let repository = PostgresFleetAuditRepository::new(&tx);
+            repository
+                .list(None, 500)
+                .await?
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.action == FleetAuditAction::IncidentPostmortemPublished
+                        && entry.target == FleetTarget::Incident { id }
+                })
+                .count()
+        };
+        assert_eq!(audited, 1);
+        Ok::<_, CoreError>(())
+    })
+    .await
+    .expect("scenario");
+}
+
+#[tokio::test]
+async fn only_resolved_sev1_incidents_without_a_postmortem_are_due() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    in_scratch_tx(&pool, map_err, async |tx| {
+        let service = service(&tx);
+        let repository = PostgresIncidentRepository::new(&tx);
+        let at = now();
+
+        for (title, severity, resolved, published, age) in [
+            ("due", Severity::Sev1, true, false, 1),
+            ("published", Severity::Sev1, true, true, 1),
+            ("sev2", Severity::Sev2, true, false, 1),
+            ("still open", Severity::Sev1, false, false, 1),
+            ("too old", Severity::Sev1, true, false, 40),
+        ] {
+            let mut command = command(title);
+            command.severity = severity;
+            let view = service
+                .open_incident(operator("alice"), command, at - Duration::days(age))
+                .await?;
+            if resolved {
+                resolve(&service, &view, at - Duration::days(age)).await;
+            }
+            if published {
+                service
+                    .publish_postmortem(operator("alice"), view.incident.id, None, at)
+                    .await?;
+            }
+        }
+
+        let found: Vec<IncidentId> = repository
+            .postmortems_due(at - Duration::days(30), 50)
+            .await?
+            .into_iter()
+            .map(|incident| incident.id)
+            .collect();
+        let titles = {
+            let mut titles = Vec::new();
+            for id in &found {
+                titles.push(
+                    repository
+                        .find(*id)
+                        .await?
+                        .expect("found")
+                        .title
+                        .to_string(),
+                );
+            }
+            titles
+        };
+        assert!(titles.contains(&"due".to_string()));
+        for excluded in ["published", "sev2", "still open", "too old"] {
+            assert!(!titles.contains(&excluded.to_string()), "{excluded}");
+        }
         Ok::<_, CoreError>(())
     })
     .await

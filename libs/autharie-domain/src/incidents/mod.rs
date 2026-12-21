@@ -13,6 +13,7 @@ use crate::{
 
 pub mod actions;
 pub mod ports;
+pub mod postmortem;
 pub mod service;
 
 const TITLE_MAX: usize = 100;

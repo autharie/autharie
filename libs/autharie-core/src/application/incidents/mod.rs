@@ -4,6 +4,7 @@ use autharie_domain::{
         DiscordRefs, IncidentDetail, IncidentId, IncidentText, IncidentTitle, IncidentView,
         NoteSource, Severity,
         ports::IncidentFilter,
+        postmortem::{Postmortem, PostmortemUrl},
         service::{IncidentServiceImpl, IncidentViewPage, OpenIncident},
     },
     oncall::feed::SignalView,
@@ -232,6 +233,42 @@ impl AutharieService {
             PlatformRightsPolicy::new(),
         )
         .set_discord_link(identity, id, refs, now)
+        .await
+    }
+
+    #[transactional(incident, signal, oncall_event, fleet_audit)]
+    pub async fn incident_postmortem(
+        &self,
+        identity: Identity,
+        id: IncidentId,
+    ) -> Result<Postmortem, CoreError> {
+        IncidentServiceImpl::new(
+            incident_repository,
+            signal_repository,
+            oncall_event_repository,
+            fleet_audit_repository,
+            PlatformRightsPolicy::new(),
+        )
+        .postmortem(identity, id)
+        .await
+    }
+
+    #[transactional(incident, signal, oncall_event, fleet_audit)]
+    pub async fn publish_incident_postmortem(
+        &self,
+        identity: Identity,
+        id: IncidentId,
+        url: Option<PostmortemUrl>,
+        now: DateTime<Utc>,
+    ) -> Result<IncidentView, CoreError> {
+        IncidentServiceImpl::new(
+            incident_repository,
+            signal_repository,
+            oncall_event_repository,
+            fleet_audit_repository,
+            PlatformRightsPolicy::new(),
+        )
+        .publish_postmortem(identity, id, url, now)
         .await
     }
 }
