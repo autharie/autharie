@@ -91,6 +91,7 @@ spec:
                   name: {{ $objectStoreSecret }}
                   key: {{ .Values.objectStore.existingSecretSecretKeyKey }}
             # Key manager
+            {{- if .Values.keyManager.address }}
             - name: KEY_MANAGER_ADDRESS
               value: {{ .Values.keyManager.address | quote }}
             - name: KEY_MANAGER_MOUNT
@@ -103,6 +104,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.keyManager.existingSecret }}
                   key: {{ .Values.keyManager.existingSecretTokenKey }}
+            {{- end }}
+            {{- else }}
+            # Empty rather than absent: left out, the binary falls back to the
+            # key manager of docker-compose.
+            - name: KEY_MANAGER_KEY
+              value: ""
             {{- end }}
             # Realm admin
             - name: REALM_ADMIN_URL
