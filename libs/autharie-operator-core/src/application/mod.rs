@@ -125,6 +125,9 @@ mod tests {
             .expect_upgrade_in_progress()
             .times(1)
             .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
 
         repository
             .expect_patch_status()

@@ -671,10 +671,12 @@ mod tests {
                     InstanceHealthCheck {
                         deployment_id: DeploymentId::new("22222222-2222-2222-2222-222222222222"),
                         ready: true,
+                        wal_archiving: None,
                     },
                     InstanceHealthCheck {
                         deployment_id: DeploymentId::new("33333333-3333-3333-3333-333333333333"),
                         ready: false,
+                        wal_archiving: None,
                     },
                 ],
             )

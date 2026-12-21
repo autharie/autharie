@@ -1743,7 +1743,7 @@
           "dataplanes"
         ],
         "summary": "report whether each deployment's instance is ready",
-        "description": "Records, for each deployment on this data plane, whether its instance answered its readiness check from inside the cluster. The control plane reads these for deployments whose public address it is not allowed to reach. Entries for deployments that are not on this data plane are skipped.",
+        "description": "Records, for each deployment on this data plane, whether its instance answered its readiness check from inside the cluster. The control plane reads these for deployments whose public address it is not allowed to reach. Entries for deployments that are not on this data plane are skipped. An entry carrying `wal_archiving` opens a `deployment.archiving_failing` signal on the deployment while it is `failing`, and closes it once it is `healthy`; an entry without it leaves the signal as it is.",
         "operationId": "instance_health_handler",
         "parameters": [
           {
@@ -30496,6 +30496,17 @@
           },
           "ready": {
             "type": "boolean"
+          },
+          "wal_archiving": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WalArchivingReport",
+                "description": "Whether the instance's database archives its WAL. Absent when the\ndata plane could not tell, which changes nothing."
+              }
+            ]
           }
         }
       },
@@ -35157,7 +35168,8 @@
           "backup.missing",
           "backup.failed",
           "drill.overdue",
-          "action.stuck"
+          "action.stuck",
+          "deployment.archiving_failing"
         ]
       },
       "SignalSubject": {
@@ -36870,6 +36882,48 @@
         "type": "string",
         "description": "A released version, e.g. `26.0.1`.\n\nOrdered by semver rules rather than lexically, so `26.0.10` comes after\n`26.0.9` and a prerelease comes before the release it leads to.",
         "example": "26.0.1"
+      },
+      "WalArchivingReport": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "healthy"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`reason` and `message` are CloudNativePG's, as the operator copied them.",
+            "required": [
+              "reason",
+              "message",
+              "state"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "failing"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What the data plane read on the instance about its WAL archiving."
       },
       "Webhook": {
         "type": "object",

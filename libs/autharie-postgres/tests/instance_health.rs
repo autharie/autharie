@@ -138,6 +138,7 @@ fn report(deployment_id: DeploymentId, ready: bool) -> InstanceHealthReport {
     InstanceHealthReport {
         deployment_id,
         ready,
+        wal_archiving: None,
     }
 }
 

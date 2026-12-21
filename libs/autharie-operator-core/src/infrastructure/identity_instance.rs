@@ -37,6 +37,7 @@ use crate::domain::agents::service::AgentsReconciler;
 use crate::domain::agents::{agents_enabled, authz_required};
 use crate::domain::iam::ports::{IamOutcome, IdentityInstanceIam};
 use crate::domain::iam::service::IamReconciler;
+use crate::domain::identity_instance::wal_archiving::{ArchivingFailure, archiving_failure};
 use crate::domain::ports::{
     IdentityInstanceDeployer, IdentityInstanceRepository, IdentityInstanceService,
 };
@@ -359,6 +360,41 @@ impl IdentityInstanceDeployer for KubeIdentityInstanceDeployer {
                 && upgrade.spec.approved
                 && !upgrade_is_over(upgrade)
         }))
+    }
+
+    async fn wal_archiving(
+        &self,
+        instance: &IdentityInstance,
+    ) -> Result<Option<ArchivingFailure>, OperatorError> {
+        // A shared database is archived, or not, by whoever runs it: its
+        // failures are the plane's, not this instance's.
+        if instance.spec.backup.is_none() || instance.spec.database.mode == DatabaseMode::Shared {
+            return Ok(None);
+        }
+        let namespace =
+            instance
+                .metadata
+                .namespace
+                .clone()
+                .ok_or_else(|| OperatorError::MissingNamespace {
+                    name: instance.metadata.name.clone().unwrap_or_default(),
+                })?;
+        let gvk = GroupVersionKind::gvk("postgresql.cnpg.io", "v1", "Cluster");
+        let clusters: Api<DynamicObject> = Api::namespaced_with(
+            self.client.clone(),
+            &namespace,
+            &ApiResource::from_gvk(&gvk),
+        );
+
+        let cluster = clusters
+            .get_opt(&cnpg_cluster_name(instance))
+            .await
+            .map_err(|error| OperatorError::Kube {
+                message: error.to_string(),
+            })?;
+
+        Ok(cluster
+            .and_then(|cluster| archiving_failure(cluster.data.get("status"), chrono::Utc::now())))
     }
 }
 
