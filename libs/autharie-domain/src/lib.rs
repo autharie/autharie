@@ -260,6 +260,15 @@ pub enum CoreError {
     #[error("no such signal")]
     SignalNotFound,
 
+    #[error("invalid on-call schedule: {reason}")]
+    InvalidSchedule { reason: String },
+
+    #[error("on-call schedule refused: {reason}")]
+    ScheduleRefused { reason: String },
+
+    #[error("{reason}")]
+    ScheduleNotFound { reason: String },
+
     /// The catalogue holds it, and says it must not be installed. Withdrawn
     /// means exactly that, and an upgrade is an install.
     /// Installable, and not offered here. A release reaches an estate by

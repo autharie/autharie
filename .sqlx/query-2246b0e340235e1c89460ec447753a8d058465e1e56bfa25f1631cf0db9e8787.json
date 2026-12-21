@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id,\n                       actor_type,\n                       actor_subject,\n                       actor_client_id,\n                       actor_agent_client_id,\n                       action,\n                       target_dataplane_id,\n                       target_subject,\n                       target_feature,\n                       target_announcement_id,\n                       target_location,\n                       target_offer_code,\n                       target_incident_id,\n                       change_before,\n                       change_after,\n                       recorded_at\n                FROM fleet_audit_log\n                WHERE (recorded_at, id) < ($1, $2)\n                ORDER BY recorded_at DESC, id DESC\n                LIMIT $3\n                ",
+  "query": "\n                SELECT id,\n                       actor_type,\n                       actor_subject,\n                       actor_client_id,\n                       actor_agent_client_id,\n                       action,\n                       target_dataplane_id,\n                       target_subject,\n                       target_feature,\n                       target_announcement_id,\n                       target_location,\n                       target_offer_code,\n                       target_incident_id,\n                       target_oncall,\n                       change_before,\n                       change_after,\n                       recorded_at\n                FROM fleet_audit_log\n                ORDER BY recorded_at DESC, id DESC\n                LIMIT $1\n                ",
   "describe": {
     "columns": [
       {
@@ -70,24 +70,27 @@
       },
       {
         "ordinal": 13,
+        "name": "target_oncall",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
         "name": "change_before",
         "type_info": "Jsonb"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "change_after",
         "type_info": "Jsonb"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "recorded_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Timestamptz",
-        "Uuid",
         "Int8"
       ]
     },
@@ -107,8 +110,9 @@
       true,
       true,
       true,
+      true,
       false
     ]
   },
-  "hash": "c659fa3c59a0317412cab9b53ddc604c108ea70667669664fb3efbcad3455977"
+  "hash": "2246b0e340235e1c89460ec447753a8d058465e1e56bfa25f1631cf0db9e8787"
 }

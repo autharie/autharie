@@ -18,6 +18,7 @@ use autharie_domain::dataplane::{
     value_objects::{DataPlaneId, Region},
 };
 use autharie_domain::incidents::IncidentId;
+use autharie_domain::oncall::schedule::{OverrideId, SwapId};
 use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
@@ -36,6 +37,7 @@ struct FleetAuditRow {
     target_location: Option<String>,
     target_offer_code: Option<String>,
     target_incident_id: Option<Uuid>,
+    target_oncall: Option<String>,
     change_before: Option<serde_json::Value>,
     change_after: Option<serde_json::Value>,
     recorded_at: DateTime<Utc>,
@@ -50,15 +52,16 @@ impl FleetAuditRow {
             self.actor_agent_client_id,
         )?;
 
-        let target = parse_target(
-            self.target_dataplane_id,
-            self.target_subject,
-            self.target_feature,
-            self.target_announcement_id,
-            self.target_location,
-            self.target_offer_code,
-            self.target_incident_id,
-        )?;
+        let target = parse_target(TargetColumns {
+            dataplane_id: self.target_dataplane_id,
+            subject: self.target_subject,
+            feature: self.target_feature,
+            announcement_id: self.target_announcement_id,
+            location: self.target_location,
+            offer_code: self.target_offer_code,
+            incident_id: self.target_incident_id,
+            oncall: self.target_oncall,
+        })?;
 
         let change = match (self.change_before, self.change_after) {
             (Some(before), Some(after)) => Some(AuditChange::new(before, after)?),
@@ -112,6 +115,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
             location: target_location,
             offer_code: target_offer_code,
             incident_id: target_incident_id,
+            oncall: target_oncall,
         } = target_to_row(&entry.target);
         let (change_before, change_after) = match &entry.change {
             Some(change) => (Some(change.before().clone()), Some(change.after().clone())),
@@ -136,12 +140,13 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_location,
                 target_offer_code,
                 target_incident_id,
+                target_oncall,
                 change_before,
                 change_after,
                 recorded_at
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
             )
             "#,
                 entry.id.0,
@@ -157,6 +162,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_location,
                 target_offer_code,
                 target_incident_id,
+                target_oncall,
                 change_before,
                 change_after,
                 entry.recorded_at,
@@ -196,6 +202,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_location,
                        target_offer_code,
                        target_incident_id,
+                       target_oncall,
                        change_before,
                        change_after,
                        recorded_at
@@ -233,6 +240,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_location,
                        target_offer_code,
                        target_incident_id,
+                       target_oncall,
                        change_before,
                        change_after,
                        recorded_at
@@ -337,6 +345,33 @@ struct TargetColumns {
     location: Option<String>,
     offer_code: Option<String>,
     incident_id: Option<Uuid>,
+    oncall: Option<String>,
+}
+
+fn oncall_columns(reference: String) -> TargetColumns {
+    TargetColumns {
+        oncall: Some(reference),
+        ..Default::default()
+    }
+}
+
+fn parse_oncall(raw: &str) -> Result<FleetTarget, CoreError> {
+    let bad = || {
+        CoreError::InternalError(format!(
+            "fleet audit entry names a bad on-call target '{raw}'"
+        ))
+    };
+    let id = |text: &str| Uuid::parse_str(text).map_err(|_| bad());
+    match raw.split_once(':') {
+        None if raw == "rotation" => Ok(FleetTarget::OncallRotation),
+        Some(("override", text)) => Ok(FleetTarget::OncallOverride {
+            id: OverrideId(id(text)?),
+        }),
+        Some(("swap", text)) => Ok(FleetTarget::OncallSwap {
+            id: SwapId(id(text)?),
+        }),
+        _ => Err(bad()),
+    }
 }
 
 fn target_to_row(target: &FleetTarget) -> TargetColumns {
@@ -369,6 +404,9 @@ fn target_to_row(target: &FleetTarget) -> TargetColumns {
             incident_id: Some(id.0),
             ..Default::default()
         },
+        FleetTarget::OncallRotation => oncall_columns("rotation".to_string()),
+        FleetTarget::OncallOverride { id } => oncall_columns(format!("override:{}", id.0)),
+        FleetTarget::OncallSwap { id } => oncall_columns(format!("swap:{}", id.0)),
     }
 }
 
@@ -393,15 +431,17 @@ fn parse_offer(raw: &str) -> Result<FleetTarget, CoreError> {
         })
 }
 
-fn parse_target(
-    dataplane_id: Option<Uuid>,
-    subject: Option<String>,
-    feature: Option<String>,
-    announcement_id: Option<Uuid>,
-    location: Option<String>,
-    offer_code: Option<String>,
-    incident_id: Option<Uuid>,
-) -> Result<FleetTarget, CoreError> {
+fn parse_target(columns: TargetColumns) -> Result<FleetTarget, CoreError> {
+    let TargetColumns {
+        dataplane_id,
+        subject,
+        feature,
+        announcement_id,
+        location,
+        offer_code,
+        incident_id,
+        oncall,
+    } = columns;
     match (
         dataplane_id,
         subject,
@@ -410,23 +450,25 @@ fn parse_target(
         location,
         offer_code,
         incident_id,
+        oncall,
     ) {
-        (Some(id), None, None, None, None, None, None) => Ok(FleetTarget::DataPlane {
+        (Some(id), None, None, None, None, None, None, None) => Ok(FleetTarget::DataPlane {
             id: DataPlaneId(id),
         }),
-        (None, Some(subject), None, None, None, None, None) => {
+        (None, Some(subject), None, None, None, None, None, None) => {
             Ok(FleetTarget::Operator { subject })
         }
-        (None, None, Some(key), None, None, None, None) => Ok(FleetTarget::Feature { key }),
-        (None, None, None, Some(id), None, None, None) => Ok(FleetTarget::Announcement {
+        (None, None, Some(key), None, None, None, None, None) => Ok(FleetTarget::Feature { key }),
+        (None, None, None, Some(id), None, None, None, None) => Ok(FleetTarget::Announcement {
             id: AnnouncementId(id),
         }),
-        (None, None, None, None, Some(location), None, None) => parse_location(&location),
-        (None, None, None, None, None, Some(code), None) => parse_offer(&code),
-        (None, None, None, None, None, None, Some(id)) => {
+        (None, None, None, None, Some(location), None, None, None) => parse_location(&location),
+        (None, None, None, None, None, Some(code), None, None) => parse_offer(&code),
+        (None, None, None, None, None, None, Some(id), None) => {
             Ok(FleetTarget::Incident { id: IncidentId(id) })
         }
-        (None, None, None, None, None, None, None) => Err(CoreError::InternalError(
+        (None, None, None, None, None, None, None, Some(raw)) => parse_oncall(&raw),
+        (None, None, None, None, None, None, None, None) => Err(CoreError::InternalError(
             "fleet audit entry names no target".to_string(),
         )),
         _ => Err(CoreError::InternalError(
@@ -511,16 +553,7 @@ mod tests {
     fn through_the_row(target: &FleetTarget) -> FleetTarget {
         let columns = target_to_row(target);
 
-        parse_target(
-            columns.dataplane_id,
-            columns.subject,
-            columns.feature,
-            columns.announcement_id,
-            columns.location,
-            columns.offer_code,
-            columns.incident_id,
-        )
-        .expect("known")
+        parse_target(columns).expect("known")
     }
 
     #[test]
@@ -548,6 +581,13 @@ mod tests {
             FleetTarget::Incident {
                 id: IncidentId(Uuid::new_v4()),
             },
+            FleetTarget::OncallRotation,
+            FleetTarget::OncallOverride {
+                id: OverrideId(Uuid::new_v4()),
+            },
+            FleetTarget::OncallSwap {
+                id: SwapId(Uuid::new_v4()),
+            },
         ] {
             assert_eq!(through_the_row(&target), target);
         }
@@ -558,60 +598,93 @@ mod tests {
         let id = || Some(Uuid::new_v4());
         let text = || Some("x".to_string());
 
-        assert!(parse_target(None, None, None, None, None, None, None).is_err());
-        assert!(parse_target(id(), text(), None, None, None, None, None).is_err());
-        assert!(parse_target(None, text(), text(), None, None, None, None).is_err());
-        assert!(parse_target(None, None, text(), id(), None, None, None).is_err());
-        assert!(parse_target(None, None, None, None, text(), text(), None).is_err());
-        assert!(parse_target(None, None, None, id(), None, text(), None).is_err());
         assert!(
-            parse_target(
-                None,
-                None,
-                None,
-                None,
-                Some("scaleway/nl-ams".to_string()),
-                None,
-                None
-            )
-            .is_ok()
-        );
-        assert!(
-            parse_target(
-                None,
-                None,
-                None,
-                None,
-                Some("nowhere".to_string()),
-                None,
-                None
-            )
+            parse_target(TargetColumns {
+                ..Default::default()
+            })
             .is_err()
         );
         assert!(
-            parse_target(
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some("pro-2026".to_string()),
-                None
-            )
+            parse_target(TargetColumns {
+                dataplane_id: id(),
+                subject: text(),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                subject: text(),
+                feature: text(),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                feature: text(),
+                announcement_id: id(),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                location: text(),
+                offer_code: text(),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                announcement_id: id(),
+                offer_code: text(),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                location: Some("scaleway/nl-ams".to_string()),
+                ..Default::default()
+            })
             .is_ok()
         );
-        assert!(parse_target(None, None, None, None, None, None, id()).is_ok());
-        assert!(parse_target(None, None, None, None, None, text(), id()).is_err());
         assert!(
-            parse_target(
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some("Not A Code".to_string()),
-                None
-            )
+            parse_target(TargetColumns {
+                location: Some("nowhere".to_string()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                offer_code: Some("pro-2026".to_string()),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                incident_id: id(),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                offer_code: text(),
+                incident_id: id(),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            parse_target(TargetColumns {
+                offer_code: Some("Not A Code".to_string()),
+                ..Default::default()
+            })
             .is_err()
         );
     }

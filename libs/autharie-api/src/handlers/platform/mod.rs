@@ -86,6 +86,16 @@ use crate::{
             __path_unlink_oncall_discord_handler, confirm_oncall_link_handler,
             start_oncall_link_handler, unlink_oncall_discord_handler,
         },
+        oncall_schedule::{
+            __path_accept_oncall_swap_handler, __path_create_oncall_override_handler,
+            __path_delete_oncall_override_handler, __path_get_oncall_now_handler,
+            __path_get_oncall_rotation_handler, __path_get_oncall_schedule_handler,
+            __path_put_oncall_rotation_handler, __path_refuse_oncall_swap_handler,
+            __path_request_oncall_swap_handler, accept_oncall_swap_handler,
+            create_oncall_override_handler, delete_oncall_override_handler, get_oncall_now_handler,
+            get_oncall_rotation_handler, get_oncall_schedule_handler, put_oncall_rotation_handler,
+            refuse_oncall_swap_handler, request_oncall_swap_handler,
+        },
         organisation_quotas::{
             __path_list_tenant_organisation_quotas_handler,
             __path_set_tenant_organisation_quota_handler, list_tenant_organisation_quotas_handler,
@@ -128,6 +138,7 @@ pub mod offers;
 pub mod offers_catalogue;
 pub mod oncall_events;
 pub mod oncall_links;
+pub mod oncall_schedule;
 pub mod organisation_quotas;
 pub mod quotas;
 pub mod reshape_dataplane;
@@ -194,6 +205,15 @@ pub mod signals;
         start_oncall_link_handler,
         confirm_oncall_link_handler,
         unlink_oncall_discord_handler,
+        get_oncall_now_handler,
+        get_oncall_schedule_handler,
+        get_oncall_rotation_handler,
+        put_oncall_rotation_handler,
+        create_oncall_override_handler,
+        delete_oncall_override_handler,
+        request_oncall_swap_handler,
+        accept_oncall_swap_handler,
+        refuse_oncall_swap_handler,
         list_locations_handler,
         set_location_handler,
         remove_location_handler,
@@ -269,6 +289,15 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_post(start_oncall_link_handler)
         .typed_post(confirm_oncall_link_handler)
         .typed_delete(unlink_oncall_discord_handler)
+        .typed_get(get_oncall_now_handler)
+        .typed_get(get_oncall_schedule_handler)
+        .typed_get(get_oncall_rotation_handler)
+        .typed_put(put_oncall_rotation_handler)
+        .typed_post(create_oncall_override_handler)
+        .typed_delete(delete_oncall_override_handler)
+        .typed_post(request_oncall_swap_handler)
+        .typed_post(accept_oncall_swap_handler)
+        .typed_post(refuse_oncall_swap_handler)
         .typed_get(list_locations_handler)
         .typed_put(set_location_handler)
         .typed_delete(remove_location_handler)

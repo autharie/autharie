@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT members, shift_days, handover_weekday, handover_time, handover_zone, starts_on\n            FROM oncall_rotation\n            FOR UPDATE\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "members",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 1,
+        "name": "shift_days",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "handover_weekday",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "handover_time",
+        "type_info": "Time"
+      },
+      {
+        "ordinal": 4,
+        "name": "handover_zone",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "starts_on",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cd0e6ba7b3f131dc472cecd764fcdfe1c3caf332aeb799605e02637025c19e9c"
+}
