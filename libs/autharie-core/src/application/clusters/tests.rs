@@ -155,6 +155,8 @@ struct QueueState {
     removable_listing_refused: bool,
     complete_applies: bool,
     leases: Vec<Duration>,
+    renewals: Vec<(DataPlaneId, Duration)>,
+    reshape_renewals: Vec<(DataPlaneId, Duration)>,
     silent: Vec<DataPlaneId>,
     silent_refused: bool,
     deadlines: Vec<Duration>,
@@ -257,6 +259,14 @@ impl FakeQueue {
         self.state.lock().expect("lock").disabled.clone()
     }
 
+    fn renewals(&self) -> Vec<(DataPlaneId, Duration)> {
+        self.state.lock().expect("lock").renewals.clone()
+    }
+
+    fn reshape_renewals(&self) -> Vec<(DataPlaneId, Duration)> {
+        self.state.lock().expect("lock").reshape_renewals.clone()
+    }
+
     fn leases(&self) -> Vec<Duration> {
         self.state.lock().expect("lock").leases.clone()
     }
@@ -276,6 +286,24 @@ impl FakeQueue {
 }
 
 impl ClusterQueue for FakeQueue {
+    async fn renew_claim(&self, id: &DataPlaneId, lease: Duration) -> Result<bool, CoreError> {
+        self.state.lock().expect("lock").renewals.push((*id, lease));
+        Ok(true)
+    }
+
+    async fn renew_reshape_claim(
+        &self,
+        id: &DataPlaneId,
+        lease: Duration,
+    ) -> Result<bool, CoreError> {
+        self.state
+            .lock()
+            .expect("lock")
+            .reshape_renewals
+            .push((*id, lease));
+        Ok(true)
+    }
+
     async fn claim(&self, lease: Duration, _limit: u32) -> Result<Vec<ClaimedCluster>, CoreError> {
         let mut state = self.state.lock().expect("lock");
         state.leases.push(lease);
@@ -431,6 +459,7 @@ struct FakeProvisioner {
     targets: Mutex<Vec<ProvisionTarget>>,
     reshape: Mutex<Vec<Result<Capacity, CoreError>>>,
     reshapes: Mutex<Vec<(DataPlaneId, ClusterShape)>>,
+    takes: Mutex<Duration>,
 }
 
 impl FakeProvisioner {
@@ -443,7 +472,17 @@ impl FakeProvisioner {
             targets: Mutex::new(Vec::new()),
             reshape: Mutex::new(Vec::new()),
             reshapes: Mutex::new(Vec::new()),
+            takes: Mutex::new(Duration::ZERO),
         }
+    }
+
+    fn taking(self, duration: Duration) -> Self {
+        *self.takes.lock().expect("lock") = duration;
+        self
+    }
+
+    fn duration(&self) -> Duration {
+        *self.takes.lock().expect("lock")
     }
 
     fn reshaping(self, outcome: Result<Capacity, CoreError>) -> Self {
@@ -464,6 +503,7 @@ impl FakeProvisioner {
 
 impl ClusterProvisioner for &FakeProvisioner {
     async fn provision(&self, request: ProvisionRequest) -> Result<ProvisionedCluster, CoreError> {
+        tokio::time::sleep(self.duration()).await;
         self.journal.lock().expect("lock").push("provision".into());
         self.requests.lock().expect("lock").push((
             request.data_plane_id,
@@ -496,6 +536,7 @@ impl ClusterProvisioner for &FakeProvisioner {
     }
 
     async fn reshape(&self, id: &DataPlaneId, shape: &ClusterShape) -> Result<Capacity, CoreError> {
+        tokio::time::sleep(self.duration()).await;
         self.journal.lock().expect("lock").push("reshape".into());
         self.reshapes
             .lock()
@@ -1022,6 +1063,9 @@ async fn the_worker_logs_what_happened_and_never_a_secret() {
         .with_ansi(false)
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // Another test running on another thread may have registered a callsite
+    // before this subscriber existed: ask every callsite again.
+    tracing::callsite::rebuild_interest_cache();
 
     let journal = journal();
     let queue = FakeQueue::new()
@@ -1315,4 +1359,75 @@ async fn a_failing_removable_listing_does_not_fail_the_pass() {
 
     assert_eq!(report.retrying, 1);
     assert_eq!(report.removed, 0);
+}
+
+fn short_lease() -> WorkerSettings {
+    WorkerSettings {
+        claim_lease: Duration::from_millis(60),
+        ..settings()
+    }
+}
+
+#[tokio::test]
+async fn a_build_renews_its_claim_while_it_runs() {
+    let journal = journal();
+    let plane = customer_plane();
+    let id = plane.id;
+    let queue = FakeQueue::new().with_claim(claimed(plane));
+    let provisioner = FakeProvisioner::new(&journal).taking(Duration::from_millis(150));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, short_lease());
+
+    let report = worker.provision_pending().await.expect("a pass");
+
+    assert_eq!(report.provisioned, 1);
+    let renewals = queue.renewals();
+    assert!(renewals.len() >= 2, "renewed {} times", renewals.len());
+    assert!(
+        renewals
+            .iter()
+            .all(|renewal| *renewal == (id, Duration::from_millis(60)))
+    );
+}
+
+#[tokio::test]
+async fn a_quick_build_does_not_renew_its_claim() {
+    let journal = journal();
+    let queue = FakeQueue::new().with_claim(claimed(customer_plane()));
+    let provisioner = FakeProvisioner::new(&journal);
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, short_lease());
+
+    worker.provision_pending().await.expect("a pass");
+
+    assert!(queue.renewals().is_empty());
+}
+
+#[tokio::test]
+async fn a_reshape_renews_its_claim_while_it_runs() {
+    let journal = journal();
+    let plane = reshaped_plane(
+        ClusterBlueprint::Launch,
+        ClusterShape::new("DEV1-L", 1, 3, 100).expect("a shape"),
+    );
+    let id = plane.id;
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let provisioner = FakeProvisioner::new(&journal).taking(Duration::from_millis(150));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, short_lease());
+
+    worker.reshape_pending().await.expect("a pass");
+
+    let renewals = queue.reshape_renewals();
+    assert!(renewals.len() >= 2, "renewed {} times", renewals.len());
+    assert!(renewals.iter().all(|(renewed, _)| *renewed == id));
+    assert!(queue.renewals().is_empty());
+}
+
+#[test]
+fn a_claim_lasts_minutes_not_the_length_of_a_build() {
+    assert_eq!(
+        WorkerSettings::default().claim_lease,
+        Duration::from_secs(180)
+    );
 }

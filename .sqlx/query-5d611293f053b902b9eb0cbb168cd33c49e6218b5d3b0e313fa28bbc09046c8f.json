@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET provisioning_claimed_until = now() + make_interval(secs => $2)\n            WHERE id = $1\n              AND status = 'provisioning'\n              AND provisioning_claimed_until IS NOT NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5d611293f053b902b9eb0cbb168cd33c49e6218b5d3b0e313fa28bbc09046c8f"
+}

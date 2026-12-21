@@ -190,6 +190,56 @@ impl<'tx> PostgresClusterClaims<'tx> {
         Ok(affected > 0)
     }
 
+    pub async fn renew_provisioning(
+        &self,
+        id: &DataPlaneId,
+        lease_seconds: f64,
+    ) -> Result<bool, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let renewed = sqlx::query!(
+            r#"
+            UPDATE data_planes
+            SET provisioning_claimed_until = now() + make_interval(secs => $2)
+            WHERE id = $1
+              AND status = 'provisioning'
+              AND provisioning_claimed_until IS NOT NULL
+            "#,
+            id.0,
+            lease_seconds
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("renew a provisioning claim"))?
+        .rows_affected();
+
+        Ok(renewed > 0)
+    }
+
+    pub async fn renew_reshape(
+        &self,
+        id: &DataPlaneId,
+        lease_seconds: f64,
+    ) -> Result<bool, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let renewed = sqlx::query!(
+            r#"
+            UPDATE data_planes
+            SET reshape_claimed_until = now() + make_interval(secs => $2)
+            WHERE id = $1
+              AND pending_shape IS NOT NULL
+              AND reshape_claimed_until IS NOT NULL
+            "#,
+            id.0,
+            lease_seconds
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("renew a reshape claim"))?
+        .rows_affected();
+
+        Ok(renewed > 0)
+    }
+
     pub async fn release_claim(&self, id: &DataPlaneId) -> Result<(), CoreError> {
         let mut tx = self.tx.lock().await;
         sqlx::query!(

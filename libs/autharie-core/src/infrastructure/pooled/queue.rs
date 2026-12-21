@@ -176,6 +176,28 @@ impl ClusterQueue for PostgresClusterQueue {
         .await
     }
 
+    async fn renew_claim(&self, id: &DataPlaneId, lease: Duration) -> Result<bool, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .renew_provisioning(id, lease.as_secs_f64())
+                .await
+        })
+        .await
+    }
+
+    async fn renew_reshape_claim(
+        &self,
+        id: &DataPlaneId,
+        lease: Duration,
+    ) -> Result<bool, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .renew_reshape(id, lease.as_secs_f64())
+                .await
+        })
+        .await
+    }
+
     async fn complete(&self, data_plane: &DataPlane) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
             PostgresClusterClaims::new(&tx)
