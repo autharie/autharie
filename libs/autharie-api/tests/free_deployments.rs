@@ -20,12 +20,15 @@ use axum::{
 use axum_extra::routing::RouterExt;
 use futures::FutureExt;
 use serde_json::{Value, json};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 const ZONE: &str = "tenants.autharie.test";
 const GATEWAY: &str = "203.0.113.7";
+// The key billing_lifecycle holds: a free deployment is placed in any region,
+// so it lands on whichever shared plane another scenario has committed.
+const LOCK: i64 = 232_232;
 
 async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL")
@@ -304,12 +307,23 @@ where
     let Some(pool) = pool().await else {
         return;
     };
+    let mut lock: PoolConnection<Postgres> = pool.acquire().await.expect("a connection");
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(LOCK)
+        .execute(&mut *lock)
+        .await
+        .expect("the placement lock");
     let installation = Installation::seed(pool).await;
 
     let outcome = std::panic::AssertUnwindSafe(body(&installation))
         .catch_unwind()
         .await;
     installation.forget().await;
+    sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(LOCK)
+        .execute(&mut *lock)
+        .await
+        .expect("the placement lock is released");
 
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
