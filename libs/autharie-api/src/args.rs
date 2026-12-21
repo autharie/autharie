@@ -74,6 +74,9 @@ pub struct Args {
     pub discord_signals: DiscordSignalsArgs,
 
     #[command(flatten)]
+    pub oncall: OncallArgs,
+
+    #[command(flatten)]
     pub reachability: ReachabilityArgs,
 }
 
@@ -962,6 +965,17 @@ impl fmt::Debug for DiscordSignalsArgs {
             .field("username", &self.username)
             .finish()
     }
+}
+
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct OncallArgs {
+    #[arg(
+        long = "oncall-link-url",
+        env = "ONCALL_LINK_URL",
+        name = "ONCALL_LINK_URL",
+        long_help = "The console page an operator opens to link their Discord account, for example https://console.example/oncall/link. The one-time code is appended as the code query parameter. Empty means linking answers 503"
+    )]
+    pub link_url: Option<String>,
 }
 
 impl From<Args> for AutharieConfig {

@@ -1,5 +1,13 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use autharie_auth::OPERATOR_ROLE;
 use autharie_domain::{
     CoreError,
+    oncall::links::{OperatorDirectory, OperatorSubject},
     organisation::ports::{PlatformRealm, PlatformUserId},
 };
 use autharie_telemetry::{Peer, TracedSend};
@@ -170,6 +178,140 @@ impl PlatformRealm for FerrisKeyPlatformRealm {
         }
 
         Ok(())
+    }
+}
+
+const OPERATOR_CACHE_TTL: Duration = Duration::from_secs(60);
+const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What the realm last said about each subject, for a minute. A person who
+/// loses the operator role is refused within that minute.
+#[derive(Clone, Default)]
+pub struct OperatorRoleCache {
+    entries: Arc<Mutex<HashMap<String, (bool, Instant)>>>,
+}
+
+impl OperatorRoleCache {
+    fn get(&self, subject: &OperatorSubject, now: Instant) -> Option<bool> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let (answer, at) = entries.get(subject.as_str())?;
+        (now.saturating_duration_since(*at) < OPERATOR_CACHE_TTL).then_some(*answer)
+    }
+
+    fn put(&self, subject: &OperatorSubject, answer: bool, now: Instant) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|_, (_, at)| now.saturating_duration_since(*at) < OPERATOR_CACHE_TTL);
+        entries.insert(subject.as_str().to_string(), (answer, now));
+    }
+}
+
+pub enum OperatorDirectoryAdapter {
+    FerrisKey(FerrisKeyOperatorDirectory),
+    Disabled,
+}
+
+impl OperatorDirectoryAdapter {
+    pub fn from_admin(realm: Option<RealmAdmin>, cache: OperatorRoleCache) -> Self {
+        match realm {
+            Some(realm) => Self::FerrisKey(FerrisKeyOperatorDirectory::new(realm, cache)),
+            None => Self::Disabled,
+        }
+    }
+}
+
+impl OperatorDirectory for OperatorDirectoryAdapter {
+    async fn is_operator(&self, subject: &OperatorSubject) -> Result<bool, CoreError> {
+        match self {
+            Self::FerrisKey(directory) => directory.is_operator(subject).await,
+            Self::Disabled => Err(CoreError::IdentityProviderUnavailable {
+                reason: "no realm administrator is configured to check operators".to_string(),
+            }),
+        }
+    }
+}
+
+pub struct FerrisKeyOperatorDirectory {
+    http: Client,
+    realm: RealmAdmin,
+    cache: OperatorRoleCache,
+}
+
+#[derive(Deserialize)]
+struct UserRoles {
+    data: Vec<RealmRole>,
+}
+
+#[derive(Deserialize)]
+struct RealmRole {
+    name: String,
+}
+
+impl FerrisKeyOperatorDirectory {
+    pub fn new(realm: RealmAdmin, cache: OperatorRoleCache) -> Self {
+        Self {
+            http: Client::builder()
+                .timeout(DIRECTORY_TIMEOUT)
+                .build()
+                .unwrap_or_default(),
+            realm,
+            cache,
+        }
+    }
+
+    fn unavailable(detail: impl std::fmt::Display) -> CoreError {
+        CoreError::IdentityProviderUnavailable {
+            reason: format!("could not read the roles of an account: {detail}"),
+        }
+    }
+
+    async fn is_operator_at(
+        &self,
+        subject: &OperatorSubject,
+        now: Instant,
+    ) -> Result<bool, CoreError> {
+        if let Some(answer) = self.cache.get(subject, now) {
+            return Ok(answer);
+        }
+
+        let token = self
+            .realm
+            .token(&self.http)
+            .await
+            .map_err(|reason| CoreError::IdentityProviderUnavailable { reason })?;
+
+        let answer = self
+            .http
+            .get(format!(
+                "{}/realms/{}/users/{subject}/roles",
+                self.realm.base_url, self.realm.realm
+            ))
+            .bearer_auth(token)
+            .send_traced(Peer::Internal)
+            .await
+            .map_err(Self::unavailable)?;
+
+        let holds = if answer.status() == reqwest::StatusCode::NOT_FOUND {
+            false
+        } else if answer.status().is_success() {
+            answer
+                .json::<UserRoles>()
+                .await
+                .map_err(Self::unavailable)?
+                .data
+                .iter()
+                .any(|role| role.name == OPERATOR_ROLE)
+        } else {
+            return Err(Self::unavailable(answer.status()));
+        };
+
+        self.cache.put(subject, holds, now);
+        Ok(holds)
+    }
+}
+
+impl OperatorDirectory for FerrisKeyOperatorDirectory {
+    async fn is_operator(&self, subject: &OperatorSubject) -> Result<bool, CoreError> {
+        self.is_operator_at(subject, Instant::now()).await
     }
 }
 

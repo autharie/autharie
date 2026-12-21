@@ -49,6 +49,7 @@ where
         + autharie_core::api_tokens::ports::ApiTokenAuthenticator
         + autharie_core::user::ports::UserService
         + autharie_core::organisation::ports::OrganisationMcpSwitch
+        + autharie_core::oncall::links::ChatActingResolver
         + Clone
         + Send
         + Sync
@@ -312,6 +313,8 @@ mod tests {
             Box::pin(async move { Ok(true) })
         }
     }
+
+    impl autharie_core::oncall::links::ChatActingResolver for FakeAuthService {}
 
     impl AuthService for FakeAuthService {
         fn get_identity(

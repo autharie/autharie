@@ -1,4 +1,5 @@
-use autharie_auth::Identity;
+use autharie_auth::{Actor, Identity, OPERATOR_ROLE, User};
+use autharie_core::oncall::links::{ChatActor, OperatorSubject};
 use axum::http::{HeaderMap, Method};
 
 use crate::MiddlewareError;
@@ -11,9 +12,22 @@ const BOT_ROUTES: &[(&str, &str)] = &[
     ("GET", "oncall/events"),
     ("POST", "oncall/events/ack"),
     ("GET", "oncall/events/cursor"),
+    ("POST", "oncall/links"),
 ];
 
+/// Routes the bot reaches only while acting for an operator, through the
+/// acting header.
+const BOT_ACTING_ROUTES: &[(&str, &str)] = &[("DELETE", "oncall/links/discord/*")];
+
 pub fn admits(method: &Method, path: &str) -> bool {
+    admits_in(BOT_ROUTES, method, path)
+}
+
+pub fn admits_acting(method: &Method, path: &str) -> bool {
+    admits_in(BOT_ACTING_ROUTES, method, path)
+}
+
+fn admits_in(routes: &[(&str, &str)], method: &Method, path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/platform/") else {
         return false;
     };
@@ -29,7 +43,7 @@ pub fn admits(method: &Method, path: &str) -> bool {
         return false;
     }
 
-    BOT_ROUTES
+    routes
         .iter()
         .any(|(allowed, pattern)| *allowed == method.as_str() && matches_pattern(pattern, &parts))
 }
@@ -43,23 +57,59 @@ fn matches_pattern(pattern: &str, parts: &[&str]) -> bool {
             .all(|(segment, part)| *segment == "*" || segment == part)
 }
 
+/// Who the bot acts for, when it is the bot and says so. A bot alone reaches
+/// `BOT_ROUTES`; a bot acting for someone reaches `BOT_ACTING_ROUTES` and
+/// nothing else, so a route is never both.
 pub fn admit_oncall_bot(
     identity: &Identity,
     headers: &HeaderMap,
     method: &Method,
     path: &str,
-) -> Result<(), MiddlewareError> {
+) -> Result<Option<ChatActor>, MiddlewareError> {
     if !identity.is_oncall_bot() {
-        return Ok(());
+        return Ok(None);
     }
-    if identity.is_operator()
-        || identity.is_delegated()
-        || headers.contains_key(ACTING_FOR_HEADER)
-        || !admits(method, path)
-    {
+    if identity.is_operator() || identity.is_delegated() {
         return Err(MiddlewareError::OncallBotRouteForbidden);
     }
-    Ok(())
+
+    let Some(header) = headers.get(ACTING_FOR_HEADER) else {
+        return if admits(method, path) {
+            Ok(None)
+        } else {
+            Err(MiddlewareError::OncallBotRouteForbidden)
+        };
+    };
+
+    let actor = header
+        .to_str()
+        .ok()
+        .and_then(|value| ChatActor::try_from(value).ok())
+        .ok_or(MiddlewareError::MalformedActingHeader)?;
+
+    if admits_acting(method, path) {
+        Ok(Some(actor))
+    } else {
+        Err(MiddlewareError::OncallBotRouteForbidden)
+    }
+}
+
+/// The identity a request runs as once the bot acts for an operator: that
+/// operator, so policies and the fleet audit work unchanged, with the bot
+/// recorded as the agent.
+pub fn acting_identity(bot: &Identity, actor: &ChatActor, subject: &OperatorSubject) -> Identity {
+    Identity::User(User {
+        id: subject.as_str().to_string(),
+        username: actor.to_string(),
+        email: None,
+        name: None,
+        roles: vec![OPERATOR_ROLE.to_string()],
+        scopes: Vec::new(),
+        act: Some(Actor {
+            sub: None,
+            client_id: Some(bot.username().to_string()),
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -82,7 +132,11 @@ mod tests {
         client(&[ONCALL_BOT_ROLE], None)
     }
 
-    fn call(identity: &Identity, method: Method, path: &str) -> Result<(), MiddlewareError> {
+    fn call(
+        identity: &Identity,
+        method: Method,
+        path: &str,
+    ) -> Result<Option<ChatActor>, MiddlewareError> {
         admit_oncall_bot(identity, &HeaderMap::new(), &method, path)
     }
 
@@ -120,7 +174,10 @@ mod tests {
 
     #[test]
     fn the_bot_is_let_through_on_its_routes() {
-        assert!(call(&bot(), Method::GET, "/platform/oncall/events").is_ok());
+        assert!(matches!(
+            call(&bot(), Method::GET, "/platform/oncall/events"),
+            Ok(None)
+        ));
     }
 
     #[test]
@@ -157,15 +214,135 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn acting_for_someone_is_refused_for_now() {
+    fn acting(
+        identity: &Identity,
+        value: &str,
+        method: Method,
+        path: &str,
+    ) -> Result<Option<ChatActor>, MiddlewareError> {
         let mut headers = HeaderMap::new();
-        headers.insert(ACTING_FOR_HEADER, "someone".parse().unwrap());
+        headers.insert(ACTING_FOR_HEADER, value.parse().unwrap());
+        admit_oncall_bot(identity, &headers, &method, path)
+    }
 
+    #[test]
+    fn starting_a_link_is_for_the_bot_alone() {
         assert!(matches!(
-            admit_oncall_bot(&bot(), &headers, &Method::GET, "/platform/oncall/events"),
+            call(&bot(), Method::POST, "/platform/oncall/links"),
+            Ok(None)
+        ));
+        assert!(matches!(
+            acting(&bot(), "discord:42", Method::POST, "/platform/oncall/links"),
             Err(MiddlewareError::OncallBotRouteForbidden)
         ));
+    }
+
+    #[test]
+    fn unlinking_needs_the_acting_header() {
+        let path = "/platform/oncall/links/discord/42";
+
+        assert!(matches!(
+            call(&bot(), Method::DELETE, path),
+            Err(MiddlewareError::OncallBotRouteForbidden)
+        ));
+        let actor = acting(&bot(), "discord:42", Method::DELETE, path)
+            .unwrap()
+            .expect("acting");
+        assert_eq!(actor.to_string(), "discord:42");
+    }
+
+    #[test]
+    fn acting_routes_are_not_reachable_with_the_wrong_method_or_path() {
+        assert!(!admits_acting(
+            &Method::GET,
+            "/platform/oncall/links/discord/42"
+        ));
+        assert!(!admits_acting(
+            &Method::DELETE,
+            "/platform/oncall/links/slack/42"
+        ));
+        assert!(!admits_acting(
+            &Method::DELETE,
+            "/platform/oncall/links/discord/42/x"
+        ));
+        assert!(!admits_acting(
+            &Method::DELETE,
+            "/platform/oncall/links/discord/%34"
+        ));
+        assert!(!admits(
+            &Method::DELETE,
+            "/platform/oncall/links/discord/42"
+        ));
+    }
+
+    #[test]
+    fn a_malformed_acting_header_is_a_bad_request() {
+        let path = "/platform/oncall/links/discord/42";
+
+        for value in [
+            "",
+            "42",
+            "discord:",
+            "discord:4x",
+            "slack:42",
+            "discord:42 ",
+        ] {
+            assert!(
+                matches!(
+                    acting(&bot(), value, Method::DELETE, path),
+                    Err(MiddlewareError::MalformedActingHeader)
+                ),
+                "{value:?}"
+            );
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            ACTING_FOR_HEADER,
+            axum::http::HeaderValue::from_bytes(b"discord:\xff").unwrap(),
+        );
+        assert!(matches!(
+            admit_oncall_bot(&bot(), &headers, &Method::DELETE, path),
+            Err(MiddlewareError::MalformedActingHeader)
+        ));
+    }
+
+    #[test]
+    fn a_header_from_someone_who_is_not_the_bot_changes_nothing() {
+        let user = Identity::User(User {
+            scopes: Vec::new(),
+            act: None,
+            id: "u".to_string(),
+            username: "u".to_string(),
+            email: None,
+            name: None,
+            roles: Vec::new(),
+        });
+
+        assert!(matches!(
+            acting(&user, "discord:42", Method::GET, "/platform/signals"),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn the_acting_identity_is_the_operator_with_the_bot_as_agent() {
+        let actor = ChatActor::try_from("discord:42").unwrap();
+        let subject = OperatorSubject::try_from("op-1").unwrap();
+
+        let identity = acting_identity(&bot(), &actor, &subject);
+
+        assert!(identity.is_user());
+        assert_eq!(identity.id(), "op-1");
+        assert_eq!(identity.username(), "discord:42");
+        assert!(identity.is_operator());
+        assert!(identity.scopes().is_empty());
+        assert_eq!(
+            identity.actor().and_then(|act| act.client_id.as_deref()),
+            Some("autharie-oncall-bot")
+        );
+        assert_eq!(identity.actor().and_then(|act| act.sub.as_deref()), None);
+        assert!(!identity.is_oncall_bot());
     }
 
     #[test]
@@ -180,6 +357,9 @@ mod tests {
             roles: vec![ONCALL_BOT_ROLE.to_string()],
         });
 
-        assert!(call(&user, Method::GET, "/platform/signals").is_ok());
+        assert!(matches!(
+            call(&user, Method::GET, "/platform/signals"),
+            Ok(None)
+        ));
     }
 }

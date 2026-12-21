@@ -5,6 +5,7 @@ use autharie_core::{
     CoreError,
     api_tokens::{ApiTokenId, ports::ApiTokenAuthenticator},
     auth::ports::AuthService,
+    oncall::links::ChatActingResolver,
     organisation::{OrganisationId, ports::OrganisationMcpSwitch},
     user::{commands::CreateUserCommand, ports::UserService},
 };
@@ -136,6 +137,8 @@ pub enum MiddlewareError {
     AuthenticationFailed(CoreError),
     DelegatedRouteForbidden,
     OncallBotRouteForbidden,
+    MalformedActingHeader,
+    ActingRefused(CoreError),
     ApiTokenRouteForbidden,
     OrganisationMcpDisabled,
     DelegationCheckFailed(CoreError),
@@ -144,6 +147,8 @@ pub enum MiddlewareError {
 impl From<MiddlewareError> for StatusCode {
     fn from(value: MiddlewareError) -> Self {
         match value {
+            MiddlewareError::MalformedActingHeader => StatusCode::BAD_REQUEST,
+            MiddlewareError::ActingRefused(err) => acting_refusal(&err).0,
             MiddlewareError::MissingAuthHeader => StatusCode::UNAUTHORIZED,
             MiddlewareError::InvalidAuthHeader => StatusCode::UNAUTHORIZED,
             MiddlewareError::AuthenticationFailed(_) => StatusCode::UNAUTHORIZED,
@@ -184,6 +189,15 @@ impl IntoResponse for MiddlewareError {
                 "E_ONCALL_BOT_ROUTE_FORBIDDEN",
                 "This route is not available to the on-call bot",
             ),
+            MiddlewareError::MalformedActingHeader => (
+                StatusCode::BAD_REQUEST,
+                "E_MALFORMED_ACTING_HEADER",
+                "X-Autharie-Acting-For must read discord:<id>",
+            ),
+            MiddlewareError::ActingRefused(err) => {
+                let (status, code, message) = acting_refusal(&err);
+                (status, code, message)
+            }
             MiddlewareError::ApiTokenRouteForbidden => (
                 StatusCode::FORBIDDEN,
                 "E_API_TOKEN_ROUTE_FORBIDDEN",
@@ -202,6 +216,26 @@ impl IntoResponse for MiddlewareError {
         };
 
         (status, Json(ApiErrorResponse::new(code, status, message))).into_response()
+    }
+}
+
+fn acting_refusal(err: &CoreError) -> (StatusCode, &'static str, &'static str) {
+    match err {
+        CoreError::ChatAccountNotLinked => (
+            StatusCode::FORBIDDEN,
+            "E_CHAT_ACCOUNT_NOT_LINKED",
+            "compte non lié / account not linked",
+        ),
+        CoreError::IdentityProviderUnavailable { .. } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "E_IDENTITY_PROVIDER_UNAVAILABLE",
+            "Could not check that this account is still an operator",
+        ),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "E_INTERNAL_SERVER_ERROR",
+            "Could not resolve the account the bot acts for",
+        ),
     }
 }
 
@@ -229,6 +263,7 @@ where
         + ApiTokenAuthenticator
         + UserService
         + OrganisationMcpSwitch
+        + ChatActingResolver
         + Clone
         + Send
         + Sync
@@ -247,6 +282,7 @@ where
         + ApiTokenAuthenticator
         + UserService
         + OrganisationMcpSwitch
+        + ChatActingResolver
         + Clone
         + Send
         + Sync
@@ -283,13 +319,30 @@ where
         })?
     };
 
-    oncall_bot::admit_oncall_bot(&identity, req.headers(), req.method(), req.uri().path())?;
+    let acting =
+        oncall_bot::admit_oncall_bot(&identity, req.headers(), req.method(), req.uri().path())?;
 
-    if identity.is_delegated() {
+    let acting_for_operator = acting.is_some();
+    let identity = match acting {
+        Some(actor) => {
+            let subject = state
+                .resolve_acting(actor.system, &actor.user)
+                .await
+                .map_err(|e| {
+                    warn!("Auth middleware: refused to act for {actor}: {e:?}");
+                    MiddlewareError::ActingRefused(e)
+                })?;
+            oncall_bot::acting_identity(&identity, &actor, &subject)
+        }
+        None => identity,
+    };
+
+    if !acting_for_operator && identity.is_delegated() {
         admit_delegated(&state, &identity, req.method(), req.uri().path()).await?;
     }
 
     match &identity {
+        Identity::User(_) if acting_for_operator => {}
         Identity::User(user) => {
             let name = user.name.clone().unwrap_or_else(|| user.username.clone());
             let email = user
@@ -530,6 +583,8 @@ mod tests {
             Box::pin(async move { Ok(enabled) })
         }
     }
+
+    impl autharie_core::oncall::links::ChatActingResolver for FakeAuthService {}
 
     impl AuthService for FakeAuthService {
         fn get_identity(

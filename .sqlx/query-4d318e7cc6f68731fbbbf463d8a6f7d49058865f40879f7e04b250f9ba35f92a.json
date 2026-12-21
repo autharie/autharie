@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE oncall_link_codes\n            SET used_at = $2\n            WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2\n            RETURNING system, chat_user_id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "system",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "chat_user_id",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "4d318e7cc6f68731fbbbf463d8a6f7d49058865f40879f7e04b250f9ba35f92a"
+}

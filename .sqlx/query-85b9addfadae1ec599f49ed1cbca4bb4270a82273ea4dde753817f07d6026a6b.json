@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM oncall_chat_links WHERE system = $1 AND chat_user_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "85b9addfadae1ec599f49ed1cbca4bb4270a82273ea4dde753817f07d6026a6b"
+}
