@@ -10,7 +10,7 @@ use crate::domain::entities::outcome::{
 };
 use crate::domain::entities::usage::{CounterSample, UsagePoint, UsageTarget};
 use crate::domain::error::HeraldError;
-use crate::domain::instance_health::InstanceHealthCheck;
+use crate::domain::instance_health::{InstanceHealthCheck, WalArchiving};
 use crate::domain::log_index::LogIndexDocument;
 use crate::domain::outcome_reconciliation::ObservedInstances;
 use crate::domain::trace_index::SpanDocument;
@@ -345,6 +345,17 @@ pub trait ArchiveSource: Send + Sync {
 #[cfg_attr(test, mockall::automock)]
 pub trait InstanceHealthSource: Send + Sync {
     fn is_ready(&self, target: &UsageTarget) -> impl Future<Output = bool> + Send;
+}
+
+/// Whether one deployment's database archives its WAL, as its instance says.
+///
+/// `None` when the instance could not be read, which says nothing either way.
+#[cfg_attr(test, mockall::automock)]
+pub trait WalArchivingSource: Send + Sync {
+    fn wal_archiving(
+        &self,
+        target: &UsageTarget,
+    ) -> impl Future<Output = Option<WalArchiving>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

@@ -15,7 +15,7 @@ use herald_core::domain::ports::LogIndexSink;
 use herald_core::domain::ports::TraceIndexSink;
 use herald_core::domain::ports::WebhookDeliverySource;
 use herald_core::domain::ports::{
-    ArchiveSource, ControlPlaneRepository, HeraldService, InstanceHealthSource,
+    ArchiveSource, ControlPlaneRepository, HeraldService, InstanceHealthSource, WalArchivingSource,
 };
 use herald_core::domain::services::HeraldServiceImpl;
 use herald_core::infrastructure::agent_decisions::kubernetes::{
@@ -194,6 +194,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let archives = Arc::new(KubeArchiveSource::from_env().await?);
 
     let instances = Arc::new(KubeInstanceStateSource::from_env().await?);
+    let archiving_source = Arc::clone(&instances);
 
     // Best-effort, like every other optional integration here: no secret
     // name configured, or a cluster this Herald cannot reach, both mean this
@@ -250,7 +251,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         outcomes,
         usage_source,
         pod_logs,
-        instances,
+        Arc::clone(&instances),
         dataplane_id,
         shard_config,
     )
@@ -321,6 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let health_reporter = InstanceHealthReporter::new(
         reporting_control_plane.clone(),
         Arc::new(InClusterInstanceHealth::new(DEFAULT_READY_URL)),
+        archiving_source,
         service.deployment_registry(),
         reporting_dataplane_id.clone(),
     );
@@ -344,10 +346,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Drives the sync loop on a fixed interval until SIGINT or SIGTERM is
 /// received, at which point it returns cleanly.
 #[allow(clippy::too_many_arguments)]
-async fn run<S, CP, AS, IH, C>(
+async fn run<S, CP, AS, IH, WA, C>(
     service: S,
     archives: ArchiveReporter<CP, AS>,
-    instance_health: InstanceHealthReporter<CP, IH>,
+    instance_health: InstanceHealthReporter<CP, IH, WA>,
     otlp_http_receiver: Option<JoinHandle<std::io::Result<()>>>,
     otlp_grpc_receiver: Option<JoinHandle<Result<(), tonic::transport::Error>>>,
     mut health_task: JoinHandle<std::io::Result<()>>,
@@ -361,6 +363,7 @@ where
     CP: ControlPlaneRepository,
     AS: ArchiveSource,
     IH: InstanceHealthSource,
+    WA: WalArchivingSource,
     C: Clock,
 {
     let mut ticker = interval(poll_interval);

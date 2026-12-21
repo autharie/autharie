@@ -1,12 +1,14 @@
 use autharie_crds::v1alpha::identity_instance::{IdentityInstance, Settled};
 use kube::{Api, Client, ResourceExt, api::ListParams};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::domain::{
-    entities::deployment::DeploymentId,
+    entities::{deployment::DeploymentId, usage::UsageTarget},
     error::HeraldError,
+    instance_health::WalArchiving,
     outcome_reconciliation::{InstanceState, ObservedInstances},
-    ports::InstanceStateSource,
+    ports::{InstanceStateSource, WalArchivingSource},
 };
 
 const DEPLOYMENT_INSTANCE_PREFIX: &str = "deployment-";
@@ -65,6 +67,40 @@ impl InstanceStateSource for KubeInstanceStateSource {
     }
 }
 
+impl WalArchivingSource for KubeInstanceStateSource {
+    async fn wal_archiving(&self, target: &UsageTarget) -> Option<WalArchiving> {
+        let instances: Api<IdentityInstance> =
+            Api::namespaced(self.client.clone(), &target.namespace);
+
+        match instances
+            .get_opt(&instance_name(&target.deployment_id))
+            .await
+        {
+            Ok(Some(instance)) => Some(wal_archiving_of(&instance)),
+            Ok(None) => None,
+            Err(error) => {
+                warn!(deployment_id = %target.deployment_id, %error, "the instance could not be read for its WAL archiving");
+                None
+            }
+        }
+    }
+}
+
+fn wal_archiving_of(instance: &IdentityInstance) -> WalArchiving {
+    let failure = instance
+        .status
+        .as_ref()
+        .and_then(|status| status.wal_archiving_failure());
+
+    match failure {
+        Some(condition) => WalArchiving::Failing {
+            reason: condition.reason.clone().unwrap_or_default(),
+            message: condition.message.clone().unwrap_or_default(),
+        },
+        None => WalArchiving::Healthy,
+    }
+}
+
 fn instance_name(deployment_id: &DeploymentId) -> String {
     format!("{DEPLOYMENT_INSTANCE_PREFIX}{deployment_id}")
 }
@@ -90,7 +126,7 @@ pub(crate) fn deployment_id_of(name: &str) -> Option<DeploymentId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use autharie_crds::common::types::Phase;
+    use autharie_crds::common::types::{Condition, ConditionStatus, Phase};
     use autharie_crds::v1alpha::identity_instance::{IdentityInstanceSpec, IdentityInstanceStatus};
 
     fn instance(name: &str, status: Option<IdentityInstanceStatus>) -> IdentityInstance {
@@ -169,6 +205,55 @@ mod tests {
             observation.map(|(_, state)| state),
             Some(InstanceState::Failed)
         );
+    }
+
+    fn with_conditions(conditions: Vec<Condition>) -> Option<IdentityInstanceStatus> {
+        Some(IdentityInstanceStatus {
+            conditions,
+            ..status(Phase::Running, true).unwrap()
+        })
+    }
+
+    fn condition(condition_type: &str, status: ConditionStatus) -> Condition {
+        Condition {
+            condition_type: condition_type.to_string(),
+            status,
+            last_transition_time: "2026-12-21T09:00:00Z".to_string(),
+            reason: Some("ContinuousArchivingFailing".to_string()),
+            message: Some("exit status 4".to_string()),
+        }
+    }
+
+    #[test]
+    fn an_instance_reporting_a_failing_archive_is_failing_with_its_reason_and_message() {
+        let instance = instance(
+            "deployment-x",
+            with_conditions(vec![condition("ArchivingHealthy", ConditionStatus::False)]),
+        );
+
+        assert_eq!(
+            wal_archiving_of(&instance),
+            WalArchiving::Failing {
+                reason: "ContinuousArchivingFailing".to_string(),
+                message: "exit status 4".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_instance_without_a_failing_archive_is_healthy() {
+        for status in [
+            None,
+            status(Phase::Running, true),
+            with_conditions(vec![condition("Ready", ConditionStatus::False)]),
+            with_conditions(vec![condition("ArchivingHealthy", ConditionStatus::True)]),
+        ] {
+            assert_eq!(
+                wal_archiving_of(&instance("deployment-x", status.clone())),
+                WalArchiving::Healthy,
+                "{status:?}"
+            );
+        }
     }
 
     #[test]
