@@ -3148,6 +3148,68 @@ fn cnpg_base_spec(managed_cluster: &ManagedClusterConfig) -> serde_json::Map<Str
     spec
 }
 
+/// The number of bytes a Kubernetes quantity names, for the suffixes a storage
+/// size is written with. `None` for anything else, fractions included.
+fn parse_storage_bytes(quantity: &str) -> Option<u128> {
+    const SUFFIXES: [(&str, u128); 9] = [
+        ("Ki", 1 << 10),
+        ("Mi", 1 << 20),
+        ("Gi", 1 << 30),
+        ("Ti", 1 << 40),
+        ("K", 1_000),
+        ("k", 1_000),
+        ("M", 1_000_000),
+        ("G", 1_000_000_000),
+        ("T", 1_000_000_000_000),
+    ];
+
+    let quantity = quantity.trim();
+    let (digits, multiplier) = SUFFIXES
+        .iter()
+        .find_map(|(suffix, multiplier)| {
+            quantity
+                .strip_suffix(suffix)
+                .map(|digits| (digits, *multiplier))
+        })
+        .unwrap_or((quantity, 1));
+
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+
+    digits.parse::<u128>().ok()?.checked_mul(multiplier)
+}
+
+/// The storage size to apply: the one the cluster already declares when it is
+/// strictly larger than the requested one, the requested one otherwise. A size
+/// that does not read never makes the volume smaller.
+fn storage_size_to_apply(requested: &str, current: Option<&str>) -> String {
+    let Some(current) = current else {
+        return requested.to_string();
+    };
+
+    match (parse_storage_bytes(requested), parse_storage_bytes(current)) {
+        (Some(requested_bytes), Some(current_bytes)) if current_bytes > requested_bytes => {
+            current.to_string()
+        }
+        (Some(_), Some(_)) => requested.to_string(),
+        (_, None) => {
+            warn!(
+                requested,
+                current, "the cluster's storage size does not read, applying the requested one"
+            );
+            requested.to_string()
+        }
+        (None, Some(_)) => {
+            warn!(
+                requested,
+                current, "the requested storage size does not read, applying it as is"
+            );
+            requested.to_string()
+        }
+    }
+}
+
 const CNPG_HIBERNATION_ANNOTATION: &str = "cnpg.io/hibernation";
 
 fn cnpg_cluster_spec(
@@ -3230,7 +3292,7 @@ async fn apply_managed_db_cluster(
     // somebody notices, which is a worse failure than not coming up.
     ensure_archive_credentials(client, instance, namespace).await?;
 
-    let manifest = cnpg_cluster_manifest(instance, namespace, owner_reference, hibernate)?;
+    let mut manifest = cnpg_cluster_manifest(instance, namespace, owner_reference, hibernate)?;
 
     if let Some(restore) = instance.spec.restore.as_ref() {
         info!(
@@ -3249,9 +3311,42 @@ async fn apply_managed_db_cluster(
             "Cluster",
         )),
     );
+    let name = cnpg_cluster_name(instance);
+
+    // A volume grown by hand is larger than what the offer asks for, and
+    // CloudNativePG refuses to shrink one: asking for the smaller size fails
+    // the apply and stops the reconcile. The size already declared is kept
+    // when it is the larger one.
+    let current = clusters
+        .get_opt(&name)
+        .await
+        .map_err(|error| OperatorError::Kube {
+            message: error.to_string(),
+        })?;
+    let current_size = current.as_ref().and_then(|cluster| {
+        cluster
+            .data
+            .pointer("/spec/storage/size")
+            .and_then(Value::as_str)
+    });
+    let requested_size = &instance.spec.database.managed_cluster.storage.size;
+    let size = storage_size_to_apply(requested_size, current_size);
+    if &size != requested_size {
+        info!(
+            cluster = %name,
+            requested = %requested_size,
+            kept = %size,
+            "keeping the larger storage size the cluster already declares"
+        );
+    }
+
+    if let Some(slot) = manifest.pointer_mut("/spec/storage/size") {
+        *slot = json!(size);
+    }
+
     clusters
         .patch(
-            &cnpg_cluster_name(instance),
+            &name,
             &kube::api::PatchParams::apply("autharie-operator").force(),
             &kube::api::Patch::Apply(&manifest),
         )
@@ -4376,6 +4471,46 @@ mod migration_job_naming {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_volume_grown_by_hand_keeps_its_size() {
+        assert_eq!(super::storage_size_to_apply("5Gi", Some("10Gi")), "10Gi");
+    }
+
+    #[test]
+    fn a_larger_offer_grows_the_volume() {
+        assert_eq!(super::storage_size_to_apply("20Gi", Some("10Gi")), "20Gi");
+    }
+
+    #[test]
+    fn a_new_cluster_gets_the_requested_size() {
+        assert_eq!(super::storage_size_to_apply("5Gi", None), "5Gi");
+    }
+
+    #[test]
+    fn storage_sizes_compare_across_units() {
+        assert_eq!(
+            super::storage_size_to_apply("5Gi", Some("10240Mi")),
+            "10240Mi"
+        );
+        assert_eq!(super::storage_size_to_apply("5Gi", Some("5000M")), "5Gi");
+    }
+
+    #[test]
+    fn an_unreadable_current_size_never_shrinks_to_it() {
+        assert_eq!(super::storage_size_to_apply("5Gi", Some("abc")), "5Gi");
+    }
+
+    #[test]
+    fn storage_quantities_parse() {
+        assert_eq!(super::parse_storage_bytes("10Gi"), Some(10 << 30));
+        assert_eq!(super::parse_storage_bytes("1k"), Some(1_000));
+        assert_eq!(super::parse_storage_bytes("2T"), Some(2_000_000_000_000));
+        assert_eq!(super::parse_storage_bytes("512"), Some(512));
+        assert_eq!(super::parse_storage_bytes("1.5Gi"), None);
+        assert_eq!(super::parse_storage_bytes("Gi"), None);
+        assert_eq!(super::parse_storage_bytes(""), None);
+    }
 
     #[test]
     fn an_emptied_iam_field_is_named_as_null_so_the_old_value_is_cleared() {
