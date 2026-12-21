@@ -465,6 +465,29 @@ async fn the_secret_is_in_no_response_log_or_table_in_clear_spec_ccp_3() {
 }
 
 #[tokio::test]
+async fn without_a_key_manager_a_credential_is_refused_with_the_reason() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let server = MockServer::start_async().await;
+    let tenant = tenant(&pool).await;
+    let mut state = state(pool.clone(), FixedVerdict::Accept, transit(&server));
+    state.service = state.service.with_credential_keys(None);
+    let app = app(state, tenant.owner);
+    let base = format!("/organisations/{}/cloud-credentials", tenant.organisation);
+    let one = format!("{base}/{}", Uuid::new_v4());
+
+    let registered = call(&app, Method::POST, &base, Some(register_body())).await;
+    let deleted = call(&app, Method::DELETE, &one, None).await;
+    forget(&pool, &tenant).await;
+
+    for (status, body) in [registered, deleted] {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.to_string().contains("no key manager"), "{body}");
+    }
+}
+
+#[tokio::test]
 async fn a_credential_used_by_a_cluster_cannot_be_deleted_spec_ccp_4() {
     let Some(pool) = pool().await else { return };
     let _ = captured_logs();

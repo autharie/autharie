@@ -238,6 +238,17 @@ impl Env {
     }
 
     fn app(&self, identity: Identity) -> Router {
+        Self::routes(identity, self.state())
+    }
+
+    fn app_without_a_key_manager(&self) -> Router {
+        let mut state = self.state();
+        state.service = state.service.with_credential_keys(None);
+
+        Self::routes(user(self.owner), state)
+    }
+
+    fn routes(identity: Identity, state: AppState) -> Router {
         Router::new()
             .typed_get(get_smtp_handler)
             .typed_put(put_smtp_handler)
@@ -250,7 +261,7 @@ impl Env {
             .typed_post(claim_actions_handler)
             .typed_post(ack_actions_handler)
             .layer(Extension(identity))
-            .with_state(self.state())
+            .with_state(state)
     }
 
     fn owner_app(&self) -> Router {
@@ -455,6 +466,31 @@ async fn the_first_save_without_a_password_is_a_400_spec_br_3() {
     assert_eq!(shown, json!({ "data": null }));
 
     env.forget().await;
+}
+
+#[tokio::test]
+async fn a_password_is_refused_with_the_reason_when_there_is_no_key_manager() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let env = Env::new(pool, "starter", "ferriskey").await;
+
+    let (status, body) = call(
+        &env.app_without_a_key_manager(),
+        Method::PUT,
+        &env.smtp("master"),
+        Some(smtp_body(Some(PASSWORD))),
+    )
+    .await;
+    let (_, shown) = call(&env.owner_app(), Method::GET, &env.smtp("master"), None).await;
+    let sent = env.actions_of_type("deployment.smtp").await;
+    env.forget().await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.to_string().contains("no key manager"), "{body}");
+    assert!(!body.to_string().contains(PASSWORD));
+    assert_eq!(shown, json!({ "data": null }));
+    assert!(sent.is_empty());
 }
 
 #[tokio::test]
