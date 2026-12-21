@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT shift_starts_at, primary_subject, secondary_subject, shift_ends_at\n            FROM oncall_handover\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "shift_starts_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 1,
+        "name": "primary_subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "secondary_subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "shift_ends_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "440fb76b95485d2cb4fa9451458ef9df7f7aba50dd37ce10accb4891a63d1dd5"
+}

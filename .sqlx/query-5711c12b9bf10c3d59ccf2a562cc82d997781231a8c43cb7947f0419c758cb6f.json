@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT i.id AS \"id!\"\n            FROM incidents i\n            WHERE i.state = 'open'\n              AND i.opened_at >= $1\n              AND NOT EXISTS (SELECT 1 FROM oncall_pages p WHERE p.incident_id = i.id)\n            ORDER BY i.opened_at, i.id\n            LIMIT $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5711c12b9bf10c3d59ccf2a562cc82d997781231a8c43cb7947f0419c758cb6f"
+}

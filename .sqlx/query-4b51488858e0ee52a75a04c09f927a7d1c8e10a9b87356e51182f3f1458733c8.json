@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT id AS \"id!\"\n            FROM oncall_pages\n            WHERE acknowledged_at IS NULL AND escalate_at <= $1\n            ORDER BY escalate_at, id\n            LIMIT $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4b51488858e0ee52a75a04c09f927a7d1c8e10a9b87356e51182f3f1458733c8"
+}

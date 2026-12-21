@@ -86,6 +86,7 @@ use crate::{
             __path_unlink_oncall_discord_handler, confirm_oncall_link_handler,
             start_oncall_link_handler, unlink_oncall_discord_handler,
         },
+        oncall_pages::{__path_ack_oncall_page_handler, ack_oncall_page_handler},
         oncall_schedule::{
             __path_accept_oncall_swap_handler, __path_create_oncall_override_handler,
             __path_delete_oncall_override_handler, __path_get_oncall_now_handler,
@@ -138,6 +139,7 @@ pub mod offers;
 pub mod offers_catalogue;
 pub mod oncall_events;
 pub mod oncall_links;
+pub mod oncall_pages;
 pub mod oncall_schedule;
 pub mod organisation_quotas;
 pub mod quotas;
@@ -205,6 +207,7 @@ pub mod signals;
         start_oncall_link_handler,
         confirm_oncall_link_handler,
         unlink_oncall_discord_handler,
+        ack_oncall_page_handler,
         get_oncall_now_handler,
         get_oncall_schedule_handler,
         get_oncall_rotation_handler,
@@ -298,6 +301,7 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_post(request_oncall_swap_handler)
         .typed_post(accept_oncall_swap_handler)
         .typed_post(refuse_oncall_swap_handler)
+        .typed_post(ack_oncall_page_handler)
         .typed_get(list_locations_handler)
         .typed_put(set_location_handler)
         .typed_delete(remove_location_handler)

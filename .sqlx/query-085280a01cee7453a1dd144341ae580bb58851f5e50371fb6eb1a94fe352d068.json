@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE oncall_pages\n            SET level = $2, targets = $3, escalate_at = $4, acknowledged_at = $5,\n                acknowledged_by = $6\n            WHERE id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2",
+        "TextArray",
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "085280a01cee7453a1dd144341ae580bb58851f5e50371fb6eb1a94fe352d068"
+}

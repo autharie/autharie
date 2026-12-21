@@ -40,6 +40,7 @@ pub mod heartbeat_signal;
 pub mod keys;
 pub mod objectstore;
 pub mod oncall_bot;
+pub mod oncall_paging;
 pub mod oncall_purge;
 pub mod openapi;
 pub mod purge;

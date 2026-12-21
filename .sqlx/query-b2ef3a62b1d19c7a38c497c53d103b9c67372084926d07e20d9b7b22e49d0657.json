@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO oncall_handover (\n                id, shift_starts_at, primary_subject, secondary_subject, shift_ends_at,\n                announced_at\n            )\n            VALUES (TRUE, $1, $2, $3, $4, $5)\n            ON CONFLICT (id) DO UPDATE SET\n                shift_starts_at = EXCLUDED.shift_starts_at,\n                primary_subject = EXCLUDED.primary_subject,\n                secondary_subject = EXCLUDED.secondary_subject,\n                shift_ends_at = EXCLUDED.shift_ends_at,\n                announced_at = EXCLUDED.announced_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b2ef3a62b1d19c7a38c497c53d103b9c67372084926d07e20d9b7b22e49d0657"
+}

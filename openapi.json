@@ -18730,6 +18730,84 @@
         ]
       }
     },
+    "/platform/oncall/pages/{page_id}/ack": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "acknowledge a page",
+        "description": "The acting operator has seen the page: it stops escalating. Acknowledging a page twice changes nothing. Requires operate_fleet.",
+        "operationId": "ack_oncall_page_handler",
+        "parameters": [
+          {
+            "name": "page_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page, acknowledged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an operator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/oncall/rotation": {
       "get": {
         "tags": [
@@ -32326,6 +32404,36 @@
           }
         }
       },
+      "PageId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "PageReasonView": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "incident"
+            ],
+            "properties": {
+              "incident": {
+                "$ref": "#/components/schemas/IncidentView"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "signal"
+            ],
+            "properties": {
+              "signal": {
+                "$ref": "#/components/schemas/SignalView"
+              }
+            }
+          }
+        ]
+      },
       "PageType": {
         "type": "string",
         "enum": [
@@ -32348,6 +32456,45 @@
       "PageVersion": {
         "type": "integer",
         "format": "int64"
+      },
+      "PageView": {
+        "type": "object",
+        "required": [
+          "id",
+          "level",
+          "reason",
+          "targets",
+          "escalate",
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferedAction"
+            }
+          },
+          "escalate": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/PageId"
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/PageReasonView"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OncallPerson"
+            }
+          }
+        }
       },
       "PaymentMethodSessionResponse": {
         "type": "object",

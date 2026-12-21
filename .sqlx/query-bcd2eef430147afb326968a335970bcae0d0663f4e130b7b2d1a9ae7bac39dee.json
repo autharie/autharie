@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT s.id AS \"id!\"\n            FROM signals s\n            WHERE s.closed_at IS NULL\n              AND s.opened_at >= $1\n              AND NOT EXISTS (SELECT 1 FROM oncall_pages p WHERE p.signal_id = s.id)\n              AND NOT EXISTS (SELECT 1 FROM incident_signals x WHERE x.signal_id = s.id)\n            ORDER BY s.opened_at, s.id\n            LIMIT $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "bcd2eef430147afb326968a335970bcae0d0663f4e130b7b2d1a9ae7bac39dee"
+}

@@ -1,4 +1,5 @@
 mod links;
+pub(crate) mod paging;
 mod schedule;
 
 use autharie_auth::Identity;

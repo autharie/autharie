@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT p.id AS \"id!\"\n            FROM oncall_pages p\n            WHERE p.acknowledged_at IS NULL\n              AND (\n                EXISTS (\n                    SELECT 1 FROM incidents i\n                    WHERE i.id = p.incident_id AND i.state = 'resolved'\n                )\n                OR EXISTS (\n                    SELECT 1 FROM signals s\n                    WHERE s.id = p.signal_id\n                      AND (\n                        s.closed_at IS NOT NULL\n                        OR EXISTS (SELECT 1 FROM incident_signals x WHERE x.signal_id = s.id)\n                      )\n                )\n              )\n            ORDER BY p.created_at, p.id\n            LIMIT $1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "36f7e64ded6258b1c1d85d8f43d1ee86f9d8a0f1ee7834b65f42f6dd2a90b735"
+}

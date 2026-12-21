@@ -354,6 +354,7 @@ fn served_paths() -> Vec<&'static str> {
         <platform::oncall_links::OncallLinksRoute as TypedPath>::PATH,
         <platform::oncall_links::OncallLinkConfirmRoute as TypedPath>::PATH,
         <platform::oncall_links::OncallDiscordLinkRoute as TypedPath>::PATH,
+        <platform::oncall_pages::OncallPageAckRoute as TypedPath>::PATH,
         <platform::oncall_schedule::OncallNowRoute as TypedPath>::PATH,
         <platform::oncall_schedule::OncallScheduleRoute as TypedPath>::PATH,
         <platform::oncall_schedule::OncallRotationRoute as TypedPath>::PATH,

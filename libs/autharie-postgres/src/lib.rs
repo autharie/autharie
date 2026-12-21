@@ -161,6 +161,7 @@ pub mod registry {
         pub struct Metrics;
         pub struct OfferOverride;
         pub struct OncallEvent;
+        pub struct OncallPage;
         pub struct OncallSchedule;
         pub struct PlatformLocation;
         pub struct PortalImage;
@@ -252,6 +253,7 @@ mod registry_completeness {
         assert_registered::<domain::Organisation>();
         assert_registered::<domain::Release>();
         assert_registered::<domain::OncallEvent>();
+        assert_registered::<domain::OncallPage>();
         assert_registered::<domain::OncallSchedule>();
         assert_registered::<domain::ChatLink>();
         assert_registered::<domain::Signal>();

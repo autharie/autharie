@@ -12,7 +12,11 @@ use autharie_domain::{
 use autharie_macros::transactional;
 use chrono::{DateTime, Utc};
 
-use crate::{AutharieService, CoreError, policy::PlatformRightsPolicy};
+use crate::{
+    AutharieService, CoreError,
+    application::oncall::paging::{acknowledge_incident_pages, acknowledge_signal_page},
+    policy::PlatformRightsPolicy,
+};
 
 impl AutharieService {
     #[transactional(incident, signal, oncall_event, fleet_audit)]
@@ -60,15 +64,17 @@ impl AutharieService {
         id: IncidentId,
         now: DateTime<Utc>,
     ) -> Result<IncidentView, CoreError> {
-        IncidentServiceImpl::new(
+        let view = IncidentServiceImpl::new(
             incident_repository,
             signal_repository,
             oncall_event_repository,
             fleet_audit_repository,
             PlatformRightsPolicy::new(),
         )
-        .take(identity, id, now)
-        .await
+        .take(identity.clone(), id, now)
+        .await?;
+        acknowledge_incident_pages(&tx, &identity, &view, now).await?;
+        Ok(view)
     }
 
     #[transactional(incident, signal, oncall_event, fleet_audit)]
@@ -79,15 +85,17 @@ impl AutharieService {
         severity: Severity,
         now: DateTime<Utc>,
     ) -> Result<IncidentView, CoreError> {
-        IncidentServiceImpl::new(
+        let view = IncidentServiceImpl::new(
             incident_repository,
             signal_repository,
             oncall_event_repository,
             fleet_audit_repository,
             PlatformRightsPolicy::new(),
         )
-        .change_severity(identity, id, severity, now)
-        .await
+        .change_severity(identity.clone(), id, severity, now)
+        .await?;
+        acknowledge_incident_pages(&tx, &identity, &view, now).await?;
+        Ok(view)
     }
 
     #[transactional(incident, signal, oncall_event, fleet_audit)]
@@ -99,15 +107,17 @@ impl AutharieService {
         source: Option<NoteSource>,
         now: DateTime<Utc>,
     ) -> Result<IncidentView, CoreError> {
-        IncidentServiceImpl::new(
+        let view = IncidentServiceImpl::new(
             incident_repository,
             signal_repository,
             oncall_event_repository,
             fleet_audit_repository,
             PlatformRightsPolicy::new(),
         )
-        .add_note(identity, id, text, source, now)
-        .await
+        .add_note(identity.clone(), id, text, source, now)
+        .await?;
+        acknowledge_incident_pages(&tx, &identity, &view, now).await?;
+        Ok(view)
     }
 
     #[transactional(incident, signal, oncall_event, fleet_audit)]
@@ -118,15 +128,18 @@ impl AutharieService {
         signal: SignalId,
         now: DateTime<Utc>,
     ) -> Result<IncidentView, CoreError> {
-        IncidentServiceImpl::new(
+        let view = IncidentServiceImpl::new(
             incident_repository,
             signal_repository,
             oncall_event_repository,
             fleet_audit_repository,
             PlatformRightsPolicy::new(),
         )
-        .attach_signal(identity, id, signal, now)
-        .await
+        .attach_signal(identity.clone(), id, signal, now)
+        .await?;
+        acknowledge_incident_pages(&tx, &identity, &view, now).await?;
+        acknowledge_signal_page(&tx, &identity, signal, now).await?;
+        Ok(view)
     }
 
     #[transactional(incident, signal, oncall_event, fleet_audit)]
@@ -137,15 +150,17 @@ impl AutharieService {
         summary: IncidentText,
         now: DateTime<Utc>,
     ) -> Result<IncidentView, CoreError> {
-        IncidentServiceImpl::new(
+        let view = IncidentServiceImpl::new(
             incident_repository,
             signal_repository,
             oncall_event_repository,
             fleet_audit_repository,
             PlatformRightsPolicy::new(),
         )
-        .resolve(identity, id, summary, now)
-        .await
+        .resolve(identity.clone(), id, summary, now)
+        .await?;
+        acknowledge_incident_pages(&tx, &identity, &view, now).await?;
+        Ok(view)
     }
 
     #[transactional(incident, signal, oncall_event, fleet_audit)]
