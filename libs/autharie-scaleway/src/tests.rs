@@ -556,7 +556,9 @@ async fn failure_creating_the_second_resource_leaves_a_consistent_inventory() {
         .await
         .expect_err("cluster creation fails");
 
-    assert!(matches!(error, CoreError::InternalError(_)));
+    assert!(
+        matches!(error, CoreError::Provision(ProvisionError::Provider(ref reason)) if reason.contains("500"))
+    );
     create_cluster.assert_hits_async(1).await;
     create_pool.assert_hits_async(0).await;
     delete_cluster.assert_hits_async(0).await;
@@ -1917,7 +1919,9 @@ async fn a_build_failing_at_the_node_pool_releases_every_recorded_resource_in_or
         .await
         .expect_err("pool creation fails");
 
-    assert!(matches!(error, CoreError::InternalError(_)));
+    assert!(
+        matches!(error, CoreError::Provision(ProvisionError::Provider(ref reason)) if reason.contains("500"))
+    );
     assert_eq!(
         harness.inventory.released_in_order(),
         teardown_order().into_iter().skip(1).collect::<Vec<_>>()

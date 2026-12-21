@@ -95,4 +95,9 @@ pub enum ProvisionError {
 
     #[error("the provider rejected the credential")]
     CredentialRejected,
+
+    /// What the provider refused, or which step it never finished, in words
+    /// that carry no credential.
+    #[error("{0}")]
+    Provider(String),
 }
