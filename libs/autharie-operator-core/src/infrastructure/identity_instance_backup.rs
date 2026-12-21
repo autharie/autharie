@@ -22,7 +22,7 @@ use futures::StreamExt;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{OwnerReference, Time};
 use kube::{
     Api, Client, Resource, ResourceExt,
-    api::{DynamicObject, Patch, PatchParams},
+    api::{DeleteParams, DynamicObject, Patch, PatchParams},
     runtime::{Controller, controller::Action, watcher},
 };
 use serde_json::{Value, json};
@@ -410,6 +410,10 @@ async fn reconcile_backup(
     backup: Arc<IdentityInstanceBackup>,
     context: Arc<BackupContext>,
 ) -> Result<Action, OperatorError> {
+    if is_settled(backup.status.as_ref()) {
+        return Ok(Action::await_change());
+    }
+
     let name = backup.name_any();
     let namespace = backup.namespace().ok_or(OperatorError::MissingName)?;
     let instance_name = backup.spec.identity_instance_ref.name.clone();
@@ -490,12 +494,14 @@ async fn reconcile_backup(
         &namespace,
         &cnpg_cluster_api_resource(),
     );
-    let postgres_major = clusters
+    let cluster = clusters
         .get_opt(&cluster_name(&instance_name))
         .await
         .ok()
-        .flatten()
-        .and_then(|cluster| postgres_major_of(&Value::Object(cluster.data.as_object()?.clone())));
+        .flatten();
+    let postgres_major = cluster
+        .as_ref()
+        .and_then(|cluster| postgres_major_of(&cluster.data));
 
     // Measured from the store, because the `Backup` does not say. Only once
     // the archive is complete: a prefix still being written weighs whatever
@@ -516,7 +522,7 @@ async fn reconcile_backup(
         _ => None,
     };
 
-    let status = status_from_cnpg(
+    let mut status = status_from_cnpg(
         observed.as_ref(),
         &name,
         instance.as_ref(),
@@ -524,10 +530,73 @@ async fn reconcile_backup(
         adopted_from,
         size_bytes,
     );
+
+    let abandoned = observed.as_ref().is_some_and(|observed| {
+        abandoned_by_cloudnativepg(
+            &observed.data,
+            cluster.as_ref().map(|cluster| &cluster.data),
+        )
+    });
+    if abandoned {
+        warn!(
+            backup = %name,
+            instance = %instance_name,
+            "this backup started while WAL archiving was failing and CloudNativePG will not retry it: deleting it so the next backup can run"
+        );
+        match cnpg.delete(&name, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(kube::Error::Api(response)) if response.code == 404 => {}
+            Err(error) => {
+                return Err(OperatorError::Kube {
+                    message: error.to_string(),
+                });
+            }
+        }
+        status.error = Some(ABANDONED_WHILE_ARCHIVING_FAILED.to_string());
+    }
+
     let backups: Api<IdentityInstanceBackup> = Api::namespaced(context.client.clone(), &namespace);
     patch_status(&backups, &name, json!({ "status": status })).await?;
 
-    Ok(Action::requeue(REQUEUE))
+    Ok(if abandoned {
+        Action::await_change()
+    } else {
+        Action::requeue(REQUEUE)
+    })
+}
+
+const ABANDONED_WHILE_ARCHIVING_FAILED: &str =
+    "the backup started while WAL archiving was failing and CloudNativePG never retried it";
+
+/// An archive that reported an error is over. Its CloudNativePG `Backup` may
+/// already be gone, and rebuilding the status from it would erase the failure.
+fn is_settled(status: Option<&IdentityInstanceBackupStatus>) -> bool {
+    status.is_some_and(|status| status.error.is_some())
+}
+
+/// A `Backup` CloudNativePG will never finish, and that blocks every later one.
+///
+/// CloudNativePG counts a `walArchivingFailing` Backup as pending, since it is
+/// neither done nor executing, and only lets the oldest pending Backup of a
+/// cluster start. Nothing moves it out of that phase once archiving works
+/// again. Recognised only once the cluster says archiving works: before that,
+/// no backup could run in its place anyway.
+fn abandoned_by_cloudnativepg(backup: &Value, cluster: Option<&Value>) -> bool {
+    let phase = backup.pointer("/status/phase").and_then(Value::as_str);
+
+    phase == Some("walArchivingFailing") && cluster.is_some_and(archiving_works)
+}
+
+fn archiving_works(cluster: &Value) -> bool {
+    cluster
+        .pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .is_some_and(|conditions| {
+            conditions.iter().any(|condition| {
+                condition.get("type").and_then(Value::as_str) == Some("ContinuousArchiving")
+                    && condition.get("status").and_then(Value::as_str) == Some("True")
+            })
+        })
 }
 
 /// Where barman put this archive, relative to the destination.
@@ -839,6 +908,80 @@ mod tests {
             None,
             "absent stays absent rather than becoming a zero nobody measured"
         );
+    }
+
+    fn cnpg_backup_in(phase: &str) -> Value {
+        json!({ "status": { "phase": phase } })
+    }
+
+    fn cluster_archiving(status: &str) -> Value {
+        json!({
+            "status": {
+                "conditions": [
+                    { "type": "Ready", "status": "True" },
+                    { "type": "ContinuousArchiving", "status": status },
+                ]
+            }
+        })
+    }
+
+    /// Seen on matos, 2026-12-21 (#155): the Backup of 2026-12-20 stayed in
+    /// this phase for 35 hours after archiving recovered, and held back the
+    /// next scheduled backup and an on-demand one.
+    #[test]
+    fn a_backup_left_behind_by_a_recovered_archiving_is_abandoned() {
+        assert!(abandoned_by_cloudnativepg(
+            &cnpg_backup_in("walArchivingFailing"),
+            Some(&cluster_archiving("True")),
+        ));
+    }
+
+    #[test]
+    fn a_backup_is_not_abandoned_while_archiving_is_still_failing() {
+        assert!(!abandoned_by_cloudnativepg(
+            &cnpg_backup_in("walArchivingFailing"),
+            Some(&cluster_archiving("False")),
+        ));
+        assert!(
+            !abandoned_by_cloudnativepg(&cnpg_backup_in("walArchivingFailing"), None),
+            "a cluster nobody can read says nothing about archiving"
+        );
+        assert!(!abandoned_by_cloudnativepg(
+            &cnpg_backup_in("walArchivingFailing"),
+            Some(&json!({ "status": {} })),
+        ));
+    }
+
+    #[test]
+    fn a_backup_in_any_other_phase_is_not_abandoned() {
+        for phase in ["", "pending", "started", "running", "completed", "failed"] {
+            assert!(
+                !abandoned_by_cloudnativepg(
+                    &cnpg_backup_in(phase),
+                    Some(&cluster_archiving("True"))
+                ),
+                "{phase}"
+            );
+        }
+        assert!(!abandoned_by_cloudnativepg(
+            &json!({}),
+            Some(&cluster_archiving("True"))
+        ));
+    }
+
+    /// Once the failure is recorded the CloudNativePG `Backup` is gone. Looking
+    /// again would rebuild the status from nothing and erase the failure, or
+    /// apply a fresh `Backup` under the same name.
+    #[test]
+    fn an_archive_that_reported_an_error_is_settled() {
+        let failed = IdentityInstanceBackupStatus {
+            error: Some("refused".to_string()),
+            ..Default::default()
+        };
+
+        assert!(is_settled(Some(&failed)));
+        assert!(!is_settled(Some(&IdentityInstanceBackupStatus::default())));
+        assert!(!is_settled(None));
     }
 
     #[test]
