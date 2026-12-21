@@ -395,9 +395,11 @@ pub struct CustomerCloudArgs {
     #[arg(
         long = "customer-cloud-claim-lease-seconds",
         env = "CUSTOMER_CLOUD_CLAIM_LEASE_SECONDS",
-        default_value_t = 2700,
-        long_help = "How long a claimed cluster belongs to one worker before another may take it over. \
-                     Must exceed the time a cluster takes to build"
+        default_value_t = 180,
+        long_help = "How long a claim on a cluster lasts without renewal. The worker renews it every \
+                     third of it while it builds or reshapes the cluster, so a worker that stops \
+                     (a restart in the middle of a build) holds the plane for one lease at most. \
+                     Values under 30 are raised to 30"
     )]
     pub claim_lease_seconds: u64,
 
@@ -476,7 +478,7 @@ impl Default for CustomerCloudArgs {
             enabled: false,
             scaleway_url: "https://api.scaleway.com".to_string(),
             worker_interval_seconds: 15,
-            claim_lease_seconds: 2700,
+            claim_lease_seconds: 180,
             control_plane_url: String::new(),
             herald_issuer: None,
             chart: "oci://ghcr.io/autharie/charts/autharie-dataplane".to_string(),
@@ -527,7 +529,7 @@ impl CustomerCloudArgs {
 
     pub fn worker_settings(&self) -> WorkerSettings {
         WorkerSettings {
-            claim_lease: Duration::from_secs(self.claim_lease_seconds),
+            claim_lease: Duration::from_secs(self.claim_lease_seconds.max(30)),
             ..WorkerSettings::default()
         }
     }

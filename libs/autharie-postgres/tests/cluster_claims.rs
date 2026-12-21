@@ -430,6 +430,72 @@ async fn a_stale_claim_is_taken_over_by_the_next_worker() {
     wipe(&pool).await;
 }
 
+async fn renew(pool: &PgPool, plane: DataPlaneId, lease_seconds: f64) -> bool {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .renew_provisioning(&plane, lease_seconds)
+            .await
+    })
+    .await
+    .expect("the renewal ran")
+}
+
+#[tokio::test]
+async fn a_renewed_claim_holds_the_plane_and_a_lapsed_one_frees_it_for_teardown() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_customer_plane(&pool, &account).await;
+
+    assert_eq!(claim(&pool, 0.0, 10).await, vec![plane]);
+    assert!(
+        renew(&pool, plane, 3600.0).await,
+        "a claimed plane is renewed"
+    );
+    assert!(
+        claim(&pool, 3600.0, 10).await.is_empty(),
+        "a renewed claim is not taken over"
+    );
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .delete(deployment)
+            .await
+    })
+    .await
+    .expect("the deployment was deleted");
+    assert!(
+        candidates(&pool).await.is_empty(),
+        "a renewed claim is respected"
+    );
+
+    assert!(renew(&pool, plane, 0.0).await);
+    assert_eq!(
+        candidates(&pool).await,
+        vec![plane],
+        "once no worker renews it, the claim lapses and the plane is torn down"
+    );
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_released_or_completed_plane_is_not_renewed() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _) = seed_customer_plane(&pool, &account).await;
+
+    assert!(!renew(&pool, plane, 3600.0).await, "an unclaimed plane");
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx).release_claim(&plane).await
+    })
+    .await
+    .expect("the claim was released");
+    assert!(!renew(&pool, plane, 3600.0).await, "a released claim");
+    wipe(&pool).await;
+}
+
 #[tokio::test]
 async fn only_a_live_provisioning_customer_plane_is_claimed() {
     let _serial = COMMITTED.lock().await;

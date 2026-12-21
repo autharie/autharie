@@ -24,6 +24,14 @@ pub trait ClusterQueue: Send + Sync {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<ClaimedCluster>, CoreError>> + Send;
 
+    /// Extends a provisioning claim this worker still holds by `lease` from
+    /// now. Answers false when the plane is no longer claimed for a build.
+    fn renew_claim(
+        &self,
+        id: &DataPlaneId,
+        lease: Duration,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
     fn complete(
         &self,
         data_plane: &DataPlane,
@@ -72,6 +80,14 @@ pub trait ClusterQueue: Send + Sync {
         lease: Duration,
         limit: u32,
     ) -> impl Future<Output = Result<Vec<DataPlane>, CoreError>> + Send;
+
+    /// Extends a reshape claim this worker still holds by `lease` from now.
+    /// Answers false when the plane is no longer claimed for a reshape.
+    fn renew_reshape_claim(
+        &self,
+        id: &DataPlaneId,
+        lease: Duration,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
     fn complete_reshape(
         &self,

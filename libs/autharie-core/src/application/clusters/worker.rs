@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{pin::pin, time::Duration};
 
 use autharie_domain::{
     CoreError,
@@ -9,7 +9,7 @@ use autharie_domain::{
         value_objects::{DataPlaneId, DataPlaneStatus},
     },
 };
-use futures::future::join_all;
+use futures::future::{Either, join_all, select};
 use tracing::{error, info, warn};
 
 use super::ports::{ClaimedCluster, ClusterQueue};
@@ -20,6 +20,9 @@ const GENERIC_RESHAPE_FAILURE: &str =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerSettings {
+    /// How long a claim lasts without renewal. The worker renews it every
+    /// third of it while it builds or reshapes the cluster, so a worker that
+    /// stops holds nothing after one lease.
     pub claim_lease: Duration,
     pub batch: u32,
     pub heartbeat_deadline: Duration,
@@ -28,7 +31,7 @@ pub struct WorkerSettings {
 impl Default for WorkerSettings {
     fn default() -> Self {
         Self {
-            claim_lease: Duration::from_secs(45 * 60),
+            claim_lease: Duration::from_secs(3 * 60),
             batch: 4,
             heartbeat_deadline: Duration::from_secs(30 * 60),
         }
@@ -56,6 +59,12 @@ pub struct ReshapeReport {
     pub reshaped: u32,
     pub failed: u32,
     pub deferred: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Claim {
+    Build,
+    Reshape,
 }
 
 enum Outcome {
@@ -112,11 +121,10 @@ where
             .claim(self.settings.claim_lease, self.settings.batch)
             .await?;
 
-        let outcomes = join_all(
-            claimed
-                .into_iter()
-                .map(|cluster| self.provision_one(cluster)),
-        )
+        let outcomes = join_all(claimed.into_iter().map(|cluster| {
+            let id = cluster.data_plane.id;
+            self.holding(id, Claim::Build, self.provision_one(cluster))
+        }))
         .await;
 
         for outcome in outcomes {
@@ -191,11 +199,10 @@ where
             .claim_reshapes(self.settings.claim_lease, self.settings.batch)
             .await?;
 
-        let outcomes = join_all(
-            claimed
-                .into_iter()
-                .map(|data_plane| self.reshape_one(data_plane)),
-        )
+        let outcomes = join_all(claimed.into_iter().map(|data_plane| {
+            let id = data_plane.id;
+            self.holding(id, Claim::Reshape, self.reshape_one(data_plane))
+        }))
         .await;
 
         let mut report = ReshapeReport::default();
@@ -207,6 +214,34 @@ where
             }
         }
         Ok(report)
+    }
+
+    async fn holding<T>(&self, id: DataPlaneId, claim: Claim, work: impl Future<Output = T>) -> T {
+        let lease = self.settings.claim_lease;
+        let every = (lease / 3).max(Duration::from_millis(10));
+        let renewals = async {
+            loop {
+                tokio::time::sleep(every).await;
+                let renewed = match claim {
+                    Claim::Build => self.queue.renew_claim(&id, lease).await,
+                    Claim::Reshape => self.queue.renew_reshape_claim(&id, lease).await,
+                };
+                match renewed {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        warn!(data_plane_id = %id, "the claim was taken back while the cluster work runs, it is no longer renewed");
+                        return;
+                    }
+                    Err(error) => {
+                        warn!(data_plane_id = %id, %error, "renewing a claim failed, it is retried");
+                    }
+                }
+            }
+        };
+        match select(pin!(work), pin!(renewals)).await {
+            Either::Left((done, _)) => done,
+            Either::Right(((), work)) => work.await,
+        }
     }
 
     async fn reshape_one(&self, data_plane: DataPlane) -> Outcome {

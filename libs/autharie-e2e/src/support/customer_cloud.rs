@@ -587,6 +587,14 @@ impl SealedSecretRepository for Platform {
 }
 
 impl ClusterQueue for Platform {
+    async fn renew_claim(&self, _: &DataPlaneId, _: Duration) -> Result<bool, CoreError> {
+        Ok(true)
+    }
+
+    async fn renew_reshape_claim(&self, _: &DataPlaneId, _: Duration) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
     async fn claim_reshapes(&self, _: Duration, _: u32) -> Result<Vec<DataPlane>, CoreError> {
         Ok(Vec::new())
     }
