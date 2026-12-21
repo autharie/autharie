@@ -48,7 +48,7 @@ use uuid::Uuid;
 
 use crate::{
     dataplane::value_objects::{DataPlaneMode, DeploymentResources},
-    offers::DatabasePlacement,
+    offers::{DatabasePlacement, Offer},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -171,6 +171,9 @@ pub enum BillingError {
         from: DataPlaneMode,
         to: DataPlaneMode,
     },
+
+    #[error("moving a deployment to the cluster of the {to} offer is not available yet")]
+    ClusterChange { to: Offer },
 
     #[error("resizing a {hosting} deployment is not available yet")]
     ResizeNotAvailable { hosting: Hosting },

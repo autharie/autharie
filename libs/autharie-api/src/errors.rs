@@ -647,6 +647,7 @@ impl From<CoreError> for ApiError {
                 | BillingError::InvalidStatementTransition { .. }
                 | BillingError::DatabasePlacementChange { .. }
                 | BillingError::DataPlaneModeChange { .. }
+                | BillingError::ClusterChange { .. }
                 | BillingError::ResizeNotAvailable { .. }
                 | BillingError::NoRoomToResize { .. },
             ) => ApiError::Conflict {
@@ -940,7 +941,7 @@ mod tests {
     use autharie_core::{
         billing::Hosting,
         dataplane::value_objects::{DataPlaneMode, DeploymentResources},
-        offers::DatabasePlacement,
+        offers::{DatabasePlacement, Offer},
     };
     use axum::response::IntoResponse;
 
@@ -1876,6 +1877,10 @@ mod tests {
                 StatusCode::CONFLICT,
             ),
             (
+                BillingError::ClusterChange { to: Offer::Dev },
+                StatusCode::CONFLICT,
+            ),
+            (
                 BillingError::ResizeNotAvailable {
                     hosting: Hosting::CustomerCloud,
                 },
@@ -1963,6 +1968,10 @@ mod tests {
                     to: DataPlaneMode::Shared,
                 },
                 "moving a deployment from a dedicated data plane to a shared one is not available yet",
+            ),
+            (
+                BillingError::ClusterChange { to: Offer::Dev },
+                "moving a deployment to the cluster of the dev offer is not available yet",
             ),
             (
                 BillingError::ResizeNotAvailable {
