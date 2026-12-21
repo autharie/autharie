@@ -70,6 +70,9 @@ pub mod offers;
 pub mod organisation;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
+pub mod oncall;
+
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub mod platform;
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -152,6 +155,7 @@ pub mod registry {
         pub struct Iam;
         pub struct Metrics;
         pub struct OfferOverride;
+        pub struct OncallEvent;
         pub struct PlatformLocation;
         pub struct PortalImage;
         pub struct Release;
@@ -240,6 +244,7 @@ mod registry_completeness {
         assert_registered::<domain::Quota>();
         assert_registered::<domain::Organisation>();
         assert_registered::<domain::Release>();
+        assert_registered::<domain::OncallEvent>();
         assert_registered::<domain::Signal>();
         assert_registered::<domain::SignalNotification>();
         assert_registered::<domain::Smtp>();

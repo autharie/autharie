@@ -11,13 +11,13 @@ use super::{
 
 #[cfg_attr(test, mockall::automock)]
 pub trait SignalRepository: Send + Sync {
-    fn write(&self, signal: Signal) -> impl Future<Output = Result<(), CoreError>> + Send;
+    fn write(&self, signal: Signal) -> impl Future<Output = Result<SignalWrite, CoreError>> + Send;
 
     fn close(
         &self,
         dedup_key: &str,
         at: DateTime<Utc>,
-    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+    ) -> impl Future<Output = Result<Option<Signal>, CoreError>> + Send;
 
     fn list_open(
         &self,
@@ -26,6 +26,14 @@ pub trait SignalRepository: Send + Sync {
         limit: usize,
         cursor: Option<String>,
     ) -> impl Future<Output = Result<SignalListPage, CoreError>> + Send;
+}
+
+/// What a write did. Only `Opened` is a transition: a signal that was already
+/// open is refreshed and nobody has anything new to learn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignalWrite {
+    Opened(Signal),
+    Refreshed,
 }
 
 #[derive(Debug, Clone, PartialEq)]

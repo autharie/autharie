@@ -51,6 +51,7 @@ mod member;
 mod metrics;
 mod network_access;
 mod offers;
+mod oncall;
 mod organisation;
 mod platform;
 mod platform_locations;

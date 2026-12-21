@@ -30,11 +30,11 @@ where
     }
 
     pub async fn write_signal(&self, signal: Signal) -> Result<(), CoreError> {
-        self.signals.write(signal).await
+        self.signals.write(signal).await.map(drop)
     }
 
     pub async fn close_signal(&self, dedup_key: &str, at: DateTime<Utc>) -> Result<(), CoreError> {
-        self.signals.close(dedup_key, at).await
+        self.signals.close(dedup_key, at).await.map(drop)
     }
 
     pub async fn list_open_signals(
@@ -57,6 +57,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::super::ports::SignalWrite;
     use super::*;
     use chrono::Utc;
     use uuid::Uuid;
@@ -92,7 +93,7 @@ mod tests {
         signals
             .expect_write()
             .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(SignalWrite::Refreshed) }));
 
         let service = SignalServiceImpl::new(signals, AllowingPolicy);
         let signal = Signal::open(
@@ -116,7 +117,7 @@ mod tests {
             .expect_close()
             .times(1)
             .withf(|key, _| key == "key-1")
-            .returning(|_, _| Box::pin(async { Ok(()) }));
+            .returning(|_, _| Box::pin(async { Ok(None) }));
 
         let service = SignalServiceImpl::new(signals, AllowingPolicy);
 

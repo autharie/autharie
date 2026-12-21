@@ -64,6 +64,11 @@ use crate::{
             __path_list_platform_offers_handler, __path_update_offer_handler, create_offer_handler,
             delete_offer_handler, list_platform_offers_handler, update_offer_handler,
         },
+        oncall_events::{
+            __path_confirm_oncall_events_handler, __path_list_oncall_events_handler,
+            __path_oncall_cursor_handler, confirm_oncall_events_handler,
+            list_oncall_events_handler, oncall_cursor_handler,
+        },
         organisation_quotas::{
             __path_list_tenant_organisation_quotas_handler,
             __path_set_tenant_organisation_quota_handler, list_tenant_organisation_quotas_handler,
@@ -103,6 +108,7 @@ pub mod move_tenant_plan;
 pub mod my_rights;
 pub mod offers;
 pub mod offers_catalogue;
+pub mod oncall_events;
 pub mod organisation_quotas;
 pub mod quotas;
 pub mod reshape_dataplane;
@@ -152,6 +158,9 @@ pub mod signals;
         update_offer_handler,
         delete_offer_handler,
         list_signals_handler,
+        list_oncall_events_handler,
+        confirm_oncall_events_handler,
+        oncall_cursor_handler,
         list_locations_handler,
         set_location_handler,
         remove_location_handler,
@@ -210,6 +219,9 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_put(update_offer_handler)
         .typed_delete(delete_offer_handler)
         .typed_get(list_signals_handler)
+        .typed_get(list_oncall_events_handler)
+        .typed_post(confirm_oncall_events_handler)
+        .typed_get(oncall_cursor_handler)
         .typed_get(list_locations_handler)
         .typed_put(set_location_handler)
         .typed_delete(remove_location_handler)

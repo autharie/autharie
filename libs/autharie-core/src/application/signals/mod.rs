@@ -1,4 +1,5 @@
 use autharie_auth::Identity;
+use autharie_domain::oncall::feed::{announce_signal_close, announce_signal_write};
 use autharie_domain::signals::{
     Signal, SignalKind, SignalSubject,
     notification::{
@@ -13,14 +14,16 @@ use chrono::{DateTime, Utc};
 use crate::{AutharieService, CoreError, policy::PlatformRightsPolicy};
 
 impl AutharieService {
-    #[transactional(signal)]
+    #[transactional(signal, oncall_event)]
     pub async fn write_signal(&self, signal: Signal) -> Result<(), CoreError> {
-        signal_repository.write(signal).await
+        let written = signal_repository.write(signal).await?;
+        announce_signal_write(&oncall_event_repository, written).await
     }
 
-    #[transactional(signal)]
+    #[transactional(signal, oncall_event)]
     pub async fn close_signal(&self, dedup_key: &str, at: DateTime<Utc>) -> Result<(), CoreError> {
-        signal_repository.close(dedup_key, at).await
+        let closed = signal_repository.close(dedup_key, at).await?;
+        announce_signal_close(&oncall_event_repository, closed, at).await
     }
 
     #[transactional(signal)]

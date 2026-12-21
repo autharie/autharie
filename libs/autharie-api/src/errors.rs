@@ -507,7 +507,9 @@ impl From<CoreError> for ApiError {
             // The cap is the server's answer to a request that was
             // understood, so it says so plainly rather than falling through
             // to a catch-all.
-            CoreError::InvalidLogWindow { .. } | CoreError::InvalidLogSearchWindow { .. } => {
+            CoreError::InvalidLogWindow { .. }
+            | CoreError::InvalidLogSearchWindow { .. }
+            | CoreError::InvalidOncallFeed { .. } => {
                 ApiError::BadRequest {
                     reason: value.to_string(),
                 }

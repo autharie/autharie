@@ -4,7 +4,7 @@ use autharie_domain::CoreError;
 use autharie_domain::dataplane::entities::DataPlane;
 use autharie_domain::dataplane::value_objects::DataPlaneLiveness;
 use autharie_domain::platform::ports::PlatformPolicy;
-use autharie_domain::signals::ports::{SignalListPage, SignalRepository};
+use autharie_domain::signals::ports::{SignalListPage, SignalRepository, SignalWrite};
 use autharie_domain::signals::service::SignalServiceImpl;
 use autharie_domain::signals::{Signal, SignalId, SignalKind, SignalSubject};
 use chrono::{DateTime, Duration, Utc};
@@ -34,7 +34,7 @@ impl InMemorySignals {
 }
 
 impl SignalRepository for InMemorySignals {
-    async fn write(&self, signal: Signal) -> Result<(), CoreError> {
+    async fn write(&self, signal: Signal) -> Result<SignalWrite, CoreError> {
         let mut rows = self.0.lock().expect("not poisoned");
         let open = rows
             .iter_mut()
@@ -43,21 +43,24 @@ impl SignalRepository for InMemorySignals {
             Some(row) => {
                 row.last_seen_at = signal.last_seen_at;
                 row.message = signal.message;
+                Ok(SignalWrite::Refreshed)
             }
-            None => rows.push(signal),
+            None => {
+                rows.push(signal.clone());
+                Ok(SignalWrite::Opened(signal))
+            }
         }
-        Ok(())
     }
 
-    async fn close(&self, dedup_key: &str, at: DateTime<Utc>) -> Result<(), CoreError> {
+    async fn close(&self, dedup_key: &str, at: DateTime<Utc>) -> Result<Option<Signal>, CoreError> {
         let mut rows = self.0.lock().expect("not poisoned");
-        if let Some(row) = rows
+        Ok(rows
             .iter_mut()
             .find(|row| row.closed_at.is_none() && row.dedup_key == dedup_key)
-        {
-            row.closed_at = Some(at);
-        }
-        Ok(())
+            .map(|row| {
+                row.closed_at = Some(at);
+                row.clone()
+            }))
     }
 
     async fn list_open(

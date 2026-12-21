@@ -235,6 +235,9 @@ pub enum CoreError {
     #[error("invalid log search window: {reason}")]
     InvalidLogSearchWindow { reason: String },
 
+    #[error("invalid on-call feed request: {reason}")]
+    InvalidOncallFeed { reason: String },
+
     /// The catalogue holds it, and says it must not be installed. Withdrawn
     /// means exactly that, and an upgrade is an install.
     /// Installable, and not offered here. A release reaches an estate by

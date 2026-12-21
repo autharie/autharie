@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO oncall_event_cursors (consumer, sequence, updated_at)\n            VALUES ($1, $2, $3)\n            ON CONFLICT (consumer) DO UPDATE SET\n                sequence = GREATEST(oncall_event_cursors.sequence, EXCLUDED.sequence),\n                updated_at = EXCLUDED.updated_at\n            RETURNING sequence AS \"sequence!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sequence!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "14d8129333f4816fdfcf907c4f2748b5e965889ed860454e51d00aee23890889"
+}

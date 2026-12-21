@@ -6,7 +6,7 @@ use autharie_domain::{
     CoreError,
     signals::{
         Signal, SignalId, SignalKind, SignalSubject,
-        ports::{SignalListPage, SignalRepository},
+        ports::{SignalListPage, SignalRepository, SignalWrite},
     },
 };
 use autharie_macros::{repository, traced_queries};
@@ -91,13 +91,14 @@ impl<'tx> PostgresSignalRepository<'tx> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[traced_queries]
 impl SignalRepository for PostgresSignalRepository<'_> {
-    async fn write(&self, signal: Signal) -> Result<(), CoreError> {
+    async fn write(&self, signal: Signal) -> Result<SignalWrite, CoreError> {
         let (subject_kind, subject_dataplane_id, subject_deployment_id, subject_action_id) =
             subject_to_row(&signal.subject);
 
-        {
+        let opened = {
             let mut tx = self.tx.lock().await;
-            sqlx::query!(
+            sqlx::query_as!(
+                SignalRow,
                 r#"
             WITH written AS (
             INSERT INTO signals (
@@ -118,10 +119,24 @@ impl SignalRepository for PostgresSignalRepository<'_> {
             DO UPDATE SET
                 message = $8,
                 last_seen_at = $10
-            RETURNING id, closed_at, (xmax = 0) AS inserted
+            RETURNING
+                id, kind, subject_kind, subject_dataplane_id, subject_deployment_id,
+                subject_action_id, dedup_key, message, opened_at, last_seen_at, closed_at,
+                (xmax = 0) AS inserted
+            ),
+            notified AS (
+                INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)
+                SELECT id, 'opened', $9, $9
+                FROM written
+                WHERE inserted AND closed_at IS NULL
             )
-            INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)
-            SELECT id, 'opened', $9, $9
+            SELECT
+                id AS "id!", kind AS "kind!", subject_kind AS "subject_kind!",
+                subject_dataplane_id AS "subject_dataplane_id?",
+                subject_deployment_id AS "subject_deployment_id?",
+                subject_action_id AS "subject_action_id?", dedup_key AS "dedup_key!",
+                message AS "message!", opened_at AS "opened_at!", last_seen_at AS "last_seen_at!",
+                closed_at AS "closed_at?"
             FROM written
             WHERE inserted AND closed_at IS NULL
             "#,
@@ -137,42 +152,58 @@ impl SignalRepository for PostgresSignalRepository<'_> {
                 signal.last_seen_at,
                 signal.closed_at,
             )
-            .execute(&mut ***tx)
+            .fetch_optional(&mut ***tx)
             .await
         }
         .map_err(|e| CoreError::DatabaseError {
             message: format!("Failed to write signal: {e}"),
         })?;
 
-        Ok(())
+        match opened {
+            Some(row) => Ok(SignalWrite::Opened(row.into_signal()?)),
+            None => Ok(SignalWrite::Refreshed),
+        }
     }
 
-    async fn close(&self, dedup_key: &str, at: DateTime<Utc>) -> Result<(), CoreError> {
-        {
+    async fn close(&self, dedup_key: &str, at: DateTime<Utc>) -> Result<Option<Signal>, CoreError> {
+        let closed = {
             let mut tx = self.tx.lock().await;
-            sqlx::query!(
+            sqlx::query_as!(
+                SignalRow,
                 r#"
             WITH closed AS (
                 UPDATE signals
                 SET closed_at = $1
                 WHERE dedup_key = $2 AND closed_at IS NULL
-                RETURNING id
+                RETURNING
+                    id, kind, subject_kind, subject_dataplane_id, subject_deployment_id,
+                    subject_action_id, dedup_key, message, opened_at, last_seen_at, closed_at
+            ),
+            notified AS (
+                INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)
+                SELECT id, 'closed', $1, $1
+                FROM closed
             )
-            INSERT INTO signal_notifications (signal_id, transition, next_attempt_at, created_at)
-            SELECT id, 'closed', $1, $1
+            SELECT
+                id AS "id!", kind AS "kind!", subject_kind AS "subject_kind!",
+                subject_dataplane_id AS "subject_dataplane_id?",
+                subject_deployment_id AS "subject_deployment_id?",
+                subject_action_id AS "subject_action_id?", dedup_key AS "dedup_key!",
+                message AS "message!", opened_at AS "opened_at!", last_seen_at AS "last_seen_at!",
+                closed_at AS "closed_at?"
             FROM closed
             "#,
                 at,
                 dedup_key,
             )
-            .execute(&mut ***tx)
+            .fetch_optional(&mut ***tx)
             .await
         }
         .map_err(|e| CoreError::DatabaseError {
             message: format!("Failed to close signal: {e}"),
         })?;
 
-        Ok(())
+        closed.map(SignalRow::into_signal).transpose()
     }
 
     async fn list_open(

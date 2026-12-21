@@ -17245,6 +17245,240 @@
         ]
       }
     },
+    "/platform/oncall/events": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read the on-call event feed",
+        "description": "Events after a sequence, oldest first. With `wait`, the call holds until an event appears or the delay passes, and answers with an empty list in the latter case. Requires view_estate.",
+        "operationId": "list_oncall_events_handler",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Return the events whose sequence is greater than this one.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Between 1 and 100 events.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "description": "Seconds to wait for an event when there is none yet, up to 25.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The events, possibly none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OncallEventsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid after, limit or wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/events/ack": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "confirm how far the feed has been processed",
+        "description": "Stores the highest sequence the caller has processed, so that it resumes from there after a restart. The stored sequence never goes back. Requires view_estate.",
+        "operationId": "confirm_oncall_events_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmOncallEventsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored sequence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OncallCursorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Negative sequence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/platform/oncall/events/cursor": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "read the last confirmed sequence",
+        "description": "The sequence the caller last confirmed, zero if it never did. Requires view_estate.",
+        "operationId": "oncall_cursor_handler",
+        "responses": {
+          "200": {
+            "description": "The stored sequence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OncallCursorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller does not hold view_estate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/platform/organisations": {
       "get": {
         "tags": [
@@ -23007,6 +23241,19 @@
             }
           }
         ]
+      },
+      "ConfirmOncallEventsRequest": {
+        "type": "object",
+        "required": [
+          "sequence"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The highest sequence the client has processed."
+          }
+        }
       },
       "ControlPlaneKind": {
         "type": "string",
@@ -28918,6 +29165,18 @@
           }
         }
       },
+      "OncallCursorResponse": {
+        "type": "object",
+        "required": [
+          "sequence"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "OncallEvent": {
         "type": "object",
         "description": "One entry of the feed, as a client reads it.",
@@ -28972,6 +29231,20 @@
           "oncall.shift_started",
           "oncall.swap_requested"
         ]
+      },
+      "OncallEventsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OncallEvent"
+            }
+          }
+        }
       },
       "Organisation": {
         "type": "object",

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM oncall_events\n            WHERE at < $1\n              AND sequence <= (SELECT COALESCE(MIN(sequence), 0) FROM oncall_event_cursors)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "86daec7e154da711796cc4ec78e569d885360a5b77ae614aede0bfd98e0e1fe0"
+}
