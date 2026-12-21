@@ -476,3 +476,74 @@ async fn removing_a_plane_or_an_organisation_removes_its_rows() {
         "the plane's rows and the deleted organisation's rows are gone, the other one stays"
     );
 }
+
+/// @spec-access-15
+#[tokio::test]
+async fn a_soft_deleted_organisation_leaves_the_lists_and_an_emptied_plane_opens_again() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let result: Result<(i64, i64, bool, bool), CoreError> =
+        in_scratch_tx(&pool, failed, async |tx| {
+            let dataplanes = PostgresDataPlaneRepository::new(&tx);
+            let access = PostgresDataPlaneAccessRepository::new(&tx);
+            let (_, a) = organisation(&tx).await?;
+            let (_, b) = organisation(&tx).await?;
+            let (_, c) = organisation(&tx).await?;
+            let only_a = plane(&dataplanes).await?;
+            let a_and_b = plane(&dataplanes).await?;
+            access.replace(&only_a.id, &allowed(&[a])).await?;
+            access.replace(&a_and_b.id, &allowed(&[a, b])).await?;
+
+            {
+                let mut guard = tx.lock().await;
+                sqlx::query(
+                    "UPDATE organisations SET status = 'deleted', deleted_at = now() WHERE id = $1",
+                )
+                .bind(a.0)
+                .execute(&mut ***guard)
+                .await
+                .map_err(failed)?;
+            }
+
+            let rows = |plane: DataPlaneId| {
+                let tx = tx.clone();
+                async move {
+                    let mut guard = tx.lock().await;
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT count(*) FROM data_plane_organisations WHERE data_plane_id = $1",
+                    )
+                    .bind(plane.0)
+                    .fetch_one(&mut ***guard)
+                    .await
+                    .map_err(failed)
+                }
+            };
+            let left_on_only_a = rows(only_a.id).await?;
+            let left_on_a_and_b = rows(a_and_b.id).await?;
+
+            only(&tx, &[only_a.id]).await?;
+            let c_placed_on_emptied = dataplanes
+                .find_available(request(c))
+                .await?
+                .is_some_and(|plane| plane.id == only_a.id);
+
+            only(&tx, &[a_and_b.id]).await?;
+            let c_refused_on_b = dataplanes.find_available(request(c)).await?.is_none();
+
+            Ok((
+                left_on_only_a,
+                left_on_a_and_b,
+                c_placed_on_emptied,
+                c_refused_on_b,
+            ))
+        })
+        .await;
+
+    assert_eq!(
+        result.expect("the transaction"),
+        (0, 1, true, true),
+        "the deleted organisation leaves both lists, the emptied plane is open, B's plane stays restricted"
+    );
+}
