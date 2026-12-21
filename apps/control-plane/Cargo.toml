@@ -12,6 +12,7 @@ autharie-api = { path = "../../libs/autharie-api" }
 autharie-core = { path = "../../libs/autharie-core" }
 autharie-ovh = { path = "../../libs/autharie-ovh" }
 autharie-transit = { path = "../../libs/autharie-transit" }
+chrono = "0.4.42"
 clap = { version = "4.5.54", features = ["derive", "env"] }
 dotenvy = "0.15.7"
 tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "time"] }

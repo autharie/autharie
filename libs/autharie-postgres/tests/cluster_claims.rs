@@ -683,6 +683,81 @@ async fn teardown_lists_deleted_deployments_and_failed_planes_with_something_lef
     wipe(&pool).await;
 }
 
+async fn overdue(pool: &PgPool, grace_seconds: f64) -> Vec<(DataPlaneId, Uuid, String, String)> {
+    let listed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .overdue_teardowns(grace_seconds)
+            .await
+    })
+    .await
+    .expect("the overdue listing ran");
+    let planes = mine(pool, listed.iter().map(|row| DataPlaneId(row.0)).collect()).await;
+    listed
+        .into_iter()
+        .filter(|row| planes.contains(&DataPlaneId(row.0)))
+        .map(|(plane, deployment, provider, region, _)| {
+            (DataPlaneId(plane), deployment, provider, region)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_deleted_deployment_whose_cluster_outlives_the_grace_is_overdue_until_released() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (live, _) = seed_customer_plane(&pool, &account).await;
+    let (stuck, stuck_deployment) = seed_customer_plane(&pool, &account).await;
+    let (_, emptied_deployment) = seed_customer_plane(&pool, &account).await;
+    record(&pool, live, "live-cluster").await;
+    let resource = record(&pool, stuck, "stuck-cluster").await;
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        let deployments = PostgresDeploymentRepository::new(&tx);
+        deployments.delete(stuck_deployment).await?;
+        deployments.delete(emptied_deployment).await?;
+        let mut guard = tx.lock().await;
+        sqlx::query(
+            "UPDATE deployments SET deleted_at = now() - interval '20 minutes' WHERE id = ANY($1)",
+        )
+        .bind(vec![stuck_deployment.0, emptied_deployment.0])
+        .execute(&mut ***guard)
+        .await
+        .map_err(db_error)?;
+        Ok(())
+    })
+    .await
+    .expect("the setup ran");
+
+    assert_eq!(
+        overdue(&pool, 600.0).await,
+        vec![(
+            stuck,
+            stuck_deployment.0,
+            "scaleway".to_string(),
+            REGION.to_string()
+        )],
+        "only the deleted deployment whose plane still holds a resource is overdue"
+    );
+    assert!(
+        overdue(&pool, 3600.0).await.is_empty(),
+        "within the grace nothing is overdue"
+    );
+
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterInventory::new(&tx)
+            .mark_released(&stuck, &resource)
+            .await
+    })
+    .await
+    .expect("the resource was released");
+    assert!(
+        overdue(&pool, 600.0).await.is_empty(),
+        "a released plane is not overdue"
+    );
+    wipe(&pool).await;
+}
+
 #[tokio::test]
 async fn a_plane_being_provisioned_is_not_torn_down_and_a_disabled_one_is_left_alone() {
     let _serial = COMMITTED.lock().await;

@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT dp.id AS \"data_plane_id!\",\n                   d.id AS \"deployment_id!\",\n                   dp.provider AS \"provider!\",\n                   dp.region AS \"region!\",\n                   d.deleted_at AS \"deleted_at!\"\n            FROM data_planes dp\n            JOIN deployments d ON d.id = dp.deployment_id\n            WHERE dp.mode IN ('customer', 'exclusive')\n              AND d.deleted_at IS NOT NULL\n              AND d.deleted_at < now() - make_interval(secs => $1)\n              AND EXISTS (\n                  SELECT 1\n                  FROM cluster_inventory ci\n                  WHERE ci.data_plane_id = dp.id\n                    AND ci.released_at IS NULL\n              )\n            ORDER BY d.deleted_at\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "data_plane_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "deployment_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "provider!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "region!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "deleted_at!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "dc787c085e497873c56c0d004dfbd47c0f27c6db9b688c3e41a52a49a19eb59a"
+}

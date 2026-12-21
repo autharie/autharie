@@ -34,6 +34,25 @@ impl AutharieService {
         announce_signal_close(&oncall_event_repository, closed, at).await
     }
 
+    /// The dedup keys of the open signals of one kind, for a probe that closes
+    /// what it no longer sees. Takes no `Identity`: only background probes call
+    /// it.
+    #[transactional(signal)]
+    pub async fn open_signal_keys(&self, kind: SignalKind) -> Result<Vec<String>, CoreError> {
+        let mut keys = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = signal_repository
+                .list_open(Some(kind), None, 200, cursor)
+                .await?;
+            keys.extend(page.signals.into_iter().map(|signal| signal.dedup_key));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return Ok(keys),
+            }
+        }
+    }
+
     #[transactional(signal)]
     pub async fn list_open_signals(
         &self,
