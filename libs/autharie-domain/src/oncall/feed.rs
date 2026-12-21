@@ -144,6 +144,19 @@ pub async fn announce_signal_close<E: OncallEventRepository>(
     Ok(())
 }
 
+/// Who may follow the feed: an operator, or the on-call bot's own identity.
+/// The bot holds no platform right, so it is admitted here rather than
+/// through the policy.
+async fn require_feed_reader<P: PlatformPolicy>(
+    policy: &P,
+    identity: Identity,
+) -> Result<(), CoreError> {
+    if identity.is_oncall_bot() {
+        return Ok(());
+    }
+    policy.require(identity, PlatformRight::ViewEstate).await
+}
+
 pub struct OncallFeedServiceImpl<R, P>
 where
     R: OncallEventRepository,
@@ -178,17 +191,13 @@ where
                 reason: format!("limit is 1 to {MAX_LIMIT}"),
             });
         }
-        self.policy
-            .require(identity, PlatformRight::ViewEstate)
-            .await?;
+        require_feed_reader(&self.policy, identity).await?;
         self.events.list_after(after, limit).await
     }
 
     pub async fn cursor(&self, identity: Identity) -> Result<i64, CoreError> {
         let consumer = ConsumerName::new(identity.id())?;
-        self.policy
-            .require(identity, PlatformRight::ViewEstate)
-            .await?;
+        require_feed_reader(&self.policy, identity).await?;
         self.events.cursor(&consumer).await
     }
 
@@ -204,9 +213,7 @@ where
             });
         }
         let consumer = ConsumerName::new(identity.id())?;
-        self.policy
-            .require(identity, PlatformRight::ViewEstate)
-            .await?;
+        require_feed_reader(&self.policy, identity).await?;
         self.events.confirm(&consumer, sequence, at).await
     }
 }
@@ -293,6 +300,16 @@ mod tests {
         async fn purge(&self, _: DateTime<Utc>) -> Result<u64, CoreError> {
             Ok(0)
         }
+    }
+
+    fn bot(id: &str) -> Identity {
+        Identity::Client(autharie_auth::Client {
+            id: id.to_string(),
+            client_id: "autharie-oncall-bot".to_string(),
+            roles: vec![autharie_auth::ONCALL_BOT_ROLE.to_string()],
+            scopes: Vec::new(),
+            act: None,
+        })
     }
 
     fn identity(id: &str) -> Identity {
@@ -423,6 +440,53 @@ mod tests {
         ));
         assert!(matches!(
             service.cursor(identity("a")).await,
+            Err(CoreError::PermissionDenied { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_bot_follows_the_feed_without_a_platform_right() {
+        let service = OncallFeedServiceImpl::new(Recorded::default(), Denying);
+
+        assert!(service.list_events(bot("b"), 0, 10).await.is_ok());
+        assert!(service.cursor(bot("b")).await.is_ok());
+        assert!(service.confirm(bot("b"), 1, Utc::now()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_operator_follows_the_feed_through_the_policy() {
+        let service = OncallFeedServiceImpl::new(Recorded::default(), Allowing);
+
+        assert!(service.list_events(identity("o"), 0, 10).await.is_ok());
+        assert!(service.cursor(identity("o")).await.is_ok());
+        assert!(service.confirm(identity("o"), 1, Utc::now()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_user_who_only_carries_the_bot_role_is_refused() {
+        let service = OncallFeedServiceImpl::new(Recorded::default(), Denying);
+        let user = Identity::User(User {
+            scopes: Vec::new(),
+            act: None,
+            id: "u".to_string(),
+            username: "u".to_string(),
+            email: None,
+            name: None,
+            roles: vec![autharie_auth::ONCALL_BOT_ROLE.to_string()],
+        });
+
+        assert!(matches!(
+            service.list_events(user, 0, 10).await,
+            Err(CoreError::PermissionDenied { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_plain_user_is_refused() {
+        let service = OncallFeedServiceImpl::new(Recorded::default(), Denying);
+
+        assert!(matches!(
+            service.confirm(identity("a"), 1, Utc::now()).await,
             Err(CoreError::PermissionDenied { .. })
         ));
     }
