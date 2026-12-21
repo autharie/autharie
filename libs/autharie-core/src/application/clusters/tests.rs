@@ -1060,6 +1060,9 @@ async fn the_worker_logs_what_happened_and_never_a_secret() {
         .with_ansi(false)
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // Another test running on another thread may have registered a callsite
+    // before this subscriber existed: ask every callsite again.
+    tracing::callsite::rebuild_interest_cache();
 
     let journal = journal();
     let queue = FakeQueue::new()
