@@ -9,12 +9,13 @@ use utoipa::ToSchema;
 
 use crate::{
     CoreError,
+    incidents::{actions::signal_actions, ports::IncidentRepository},
     platform::{PlatformRight, ports::PlatformPolicy},
     signals::{Signal, ports::SignalWrite},
 };
 
 use super::{
-    actions::OfferedAction,
+    actions::{OPTION_LIMIT, OfferedAction},
     events::{OncallEvent, OncallEventKind},
 };
 
@@ -107,18 +108,21 @@ impl SignalView {
 }
 
 /// Writes `signal.opened` when a write actually opened a signal.
-pub async fn announce_signal_write<E: OncallEventRepository>(
+pub async fn announce_signal_write<E: OncallEventRepository, I: IncidentRepository>(
     events: &E,
+    incidents: &I,
     write: SignalWrite,
 ) -> Result<(), CoreError> {
     let SignalWrite::Opened(signal) = write else {
         return Ok(());
     };
     let at = signal.opened_at;
+    let open = incidents.recent_open(OPTION_LIMIT).await?;
+    let actions = signal_actions(&signal, &open)?;
     events
         .append(
             OncallEventKind::SignalOpened,
-            SignalView::of(signal).data()?,
+            SignalView { signal, actions }.data()?,
             at,
         )
         .await?;
@@ -147,7 +151,7 @@ pub async fn announce_signal_close<E: OncallEventRepository>(
 /// Who may follow the feed: an operator, or the on-call bot's own identity.
 /// The bot holds no platform right, so it is admitted here rather than
 /// through the policy.
-async fn require_feed_reader<P: PlatformPolicy>(
+pub(crate) async fn require_feed_reader<P: PlatformPolicy>(
     policy: &P,
     identity: Identity,
 ) -> Result<(), CoreError> {
@@ -227,6 +231,7 @@ mod tests {
 
     use crate::{
         dataplane::value_objects::DataPlaneId,
+        incidents::ports::MockIncidentRepository,
         platform::{PlatformRights, ports::PlatformPolicy},
         signals::{SignalId, SignalKind, SignalSubject},
     };
@@ -345,11 +350,19 @@ mod tests {
         assert_eq!(ConsumerName::new("bot").unwrap().as_str(), "bot");
     }
 
+    fn no_open_incident() -> MockIncidentRepository {
+        let mut incidents = MockIncidentRepository::new();
+        incidents
+            .expect_recent_open()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        incidents
+    }
+
     #[tokio::test]
-    async fn an_opened_signal_writes_one_event_with_no_actions() {
+    async fn an_opened_signal_writes_one_event() {
         let events = Recorded::default();
 
-        announce_signal_write(&events, SignalWrite::Opened(signal()))
+        announce_signal_write(&events, &no_open_incident(), SignalWrite::Opened(signal()))
             .await
             .unwrap();
 
@@ -357,10 +370,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_opened_signal_offers_to_open_an_incident() {
+        let mut events = MockOncallEventRepository::new();
+        events
+            .expect_append()
+            .times(1)
+            .withf(|kind, data, _| {
+                let ids: Vec<&str> = data["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|action| action["id"].as_str().unwrap())
+                    .collect();
+                *kind == OncallEventKind::SignalOpened && ids == ["incident.open_from_signal"]
+            })
+            .returning(|kind, data, at| {
+                Box::pin(async move {
+                    Ok(OncallEvent {
+                        id: OncallEventId(Uuid::new_v4()),
+                        sequence: 1,
+                        kind,
+                        at,
+                        data,
+                    })
+                })
+            });
+
+        announce_signal_write(&events, &no_open_incident(), SignalWrite::Opened(signal()))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn a_refreshed_signal_writes_nothing() {
         let events = Recorded::default();
+        let mut incidents = MockIncidentRepository::new();
+        incidents.expect_recent_open().never();
 
-        announce_signal_write(&events, SignalWrite::Refreshed)
+        announce_signal_write(&events, &incidents, SignalWrite::Refreshed)
             .await
             .unwrap();
 

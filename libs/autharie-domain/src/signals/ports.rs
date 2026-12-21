@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use crate::CoreError;
 
 use super::{
-    Signal, SignalKind, SignalSubject,
+    Signal, SignalId, SignalKind, SignalSubject,
     notification::{SignalNotification, SignalNotificationId},
 };
 
@@ -18,6 +18,8 @@ pub trait SignalRepository: Send + Sync {
         dedup_key: &str,
         at: DateTime<Utc>,
     ) -> impl Future<Output = Result<Option<Signal>, CoreError>> + Send;
+
+    fn get(&self, id: SignalId) -> impl Future<Output = Result<Option<Signal>, CoreError>> + Send;
 
     fn list_open(
         &self,

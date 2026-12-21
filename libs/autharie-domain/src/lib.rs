@@ -24,6 +24,7 @@ pub mod features;
 pub mod iam;
 pub mod iam_settings;
 pub mod images;
+pub mod incidents;
 pub mod logs;
 pub mod metrics;
 pub mod offers;
@@ -246,6 +247,18 @@ pub enum CoreError {
 
     #[error("no chat link for this account")]
     ChatLinkNotFound,
+
+    #[error("invalid incident: {reason}")]
+    InvalidIncident { reason: String },
+
+    #[error("incident refused: {reason}")]
+    IncidentRefused { reason: String },
+
+    #[error("no such incident")]
+    IncidentNotFound,
+
+    #[error("no such signal")]
+    SignalNotFound,
 
     /// The catalogue holds it, and says it must not be installed. Withdrawn
     /// means exactly that, and an upgrade is an install.

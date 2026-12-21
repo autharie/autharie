@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT refs AS \"refs!\"\n            FROM incident_links\n            WHERE incident_id = $1 AND system = 'discord'\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refs!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aba218b7e8acd8798108bab2edec467d1077c662bf760e1220401f15952d9af8"
+}

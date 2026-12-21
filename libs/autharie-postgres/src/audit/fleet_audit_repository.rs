@@ -17,6 +17,7 @@ use autharie_domain::dataplane::{
     location::location_name,
     value_objects::{DataPlaneId, Region},
 };
+use autharie_domain::incidents::IncidentId;
 use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 
@@ -34,6 +35,7 @@ struct FleetAuditRow {
     target_announcement_id: Option<Uuid>,
     target_location: Option<String>,
     target_offer_code: Option<String>,
+    target_incident_id: Option<Uuid>,
     change_before: Option<serde_json::Value>,
     change_after: Option<serde_json::Value>,
     recorded_at: DateTime<Utc>,
@@ -55,6 +57,7 @@ impl FleetAuditRow {
             self.target_announcement_id,
             self.target_location,
             self.target_offer_code,
+            self.target_incident_id,
         )?;
 
         let change = match (self.change_before, self.change_after) {
@@ -108,6 +111,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
             announcement_id: target_announcement_id,
             location: target_location,
             offer_code: target_offer_code,
+            incident_id: target_incident_id,
         } = target_to_row(&entry.target);
         let (change_before, change_after) = match &entry.change {
             Some(change) => (Some(change.before().clone()), Some(change.after().clone())),
@@ -131,12 +135,13 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_announcement_id,
                 target_location,
                 target_offer_code,
+                target_incident_id,
                 change_before,
                 change_after,
                 recorded_at
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
             )
             "#,
                 entry.id.0,
@@ -151,6 +156,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                 target_announcement_id,
                 target_location,
                 target_offer_code,
+                target_incident_id,
                 change_before,
                 change_after,
                 entry.recorded_at,
@@ -189,6 +195,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_announcement_id,
                        target_location,
                        target_offer_code,
+                       target_incident_id,
                        change_before,
                        change_after,
                        recorded_at
@@ -225,6 +232,7 @@ impl FleetAuditRepository for PostgresFleetAuditRepository<'_> {
                        target_announcement_id,
                        target_location,
                        target_offer_code,
+                       target_incident_id,
                        change_before,
                        change_after,
                        recorded_at
@@ -328,6 +336,7 @@ struct TargetColumns {
     announcement_id: Option<Uuid>,
     location: Option<String>,
     offer_code: Option<String>,
+    incident_id: Option<Uuid>,
 }
 
 fn target_to_row(target: &FleetTarget) -> TargetColumns {
@@ -354,6 +363,10 @@ fn target_to_row(target: &FleetTarget) -> TargetColumns {
         },
         FleetTarget::Offer { code } => TargetColumns {
             offer_code: Some(code.to_string()),
+            ..Default::default()
+        },
+        FleetTarget::Incident { id } => TargetColumns {
+            incident_id: Some(id.0),
             ..Default::default()
         },
     }
@@ -387,6 +400,7 @@ fn parse_target(
     announcement_id: Option<Uuid>,
     location: Option<String>,
     offer_code: Option<String>,
+    incident_id: Option<Uuid>,
 ) -> Result<FleetTarget, CoreError> {
     match (
         dataplane_id,
@@ -395,18 +409,24 @@ fn parse_target(
         announcement_id,
         location,
         offer_code,
+        incident_id,
     ) {
-        (Some(id), None, None, None, None, None) => Ok(FleetTarget::DataPlane {
+        (Some(id), None, None, None, None, None, None) => Ok(FleetTarget::DataPlane {
             id: DataPlaneId(id),
         }),
-        (None, Some(subject), None, None, None, None) => Ok(FleetTarget::Operator { subject }),
-        (None, None, Some(key), None, None, None) => Ok(FleetTarget::Feature { key }),
-        (None, None, None, Some(id), None, None) => Ok(FleetTarget::Announcement {
+        (None, Some(subject), None, None, None, None, None) => {
+            Ok(FleetTarget::Operator { subject })
+        }
+        (None, None, Some(key), None, None, None, None) => Ok(FleetTarget::Feature { key }),
+        (None, None, None, Some(id), None, None, None) => Ok(FleetTarget::Announcement {
             id: AnnouncementId(id),
         }),
-        (None, None, None, None, Some(location), None) => parse_location(&location),
-        (None, None, None, None, None, Some(code)) => parse_offer(&code),
-        (None, None, None, None, None, None) => Err(CoreError::InternalError(
+        (None, None, None, None, Some(location), None, None) => parse_location(&location),
+        (None, None, None, None, None, Some(code), None) => parse_offer(&code),
+        (None, None, None, None, None, None, Some(id)) => {
+            Ok(FleetTarget::Incident { id: IncidentId(id) })
+        }
+        (None, None, None, None, None, None, None) => Err(CoreError::InternalError(
             "fleet audit entry names no target".to_string(),
         )),
         _ => Err(CoreError::InternalError(
@@ -498,6 +518,7 @@ mod tests {
             columns.announcement_id,
             columns.location,
             columns.offer_code,
+            columns.incident_id,
         )
         .expect("known")
     }
@@ -524,6 +545,9 @@ mod tests {
             FleetTarget::Offer {
                 code: TierCode::parse("pro-2026").expect("a valid code"),
             },
+            FleetTarget::Incident {
+                id: IncidentId(Uuid::new_v4()),
+            },
         ] {
             assert_eq!(through_the_row(&target), target);
         }
@@ -534,12 +558,12 @@ mod tests {
         let id = || Some(Uuid::new_v4());
         let text = || Some("x".to_string());
 
-        assert!(parse_target(None, None, None, None, None, None).is_err());
-        assert!(parse_target(id(), text(), None, None, None, None).is_err());
-        assert!(parse_target(None, text(), text(), None, None, None).is_err());
-        assert!(parse_target(None, None, text(), id(), None, None).is_err());
-        assert!(parse_target(None, None, None, None, text(), text()).is_err());
-        assert!(parse_target(None, None, None, id(), None, text()).is_err());
+        assert!(parse_target(None, None, None, None, None, None, None).is_err());
+        assert!(parse_target(id(), text(), None, None, None, None, None).is_err());
+        assert!(parse_target(None, text(), text(), None, None, None, None).is_err());
+        assert!(parse_target(None, None, text(), id(), None, None, None).is_err());
+        assert!(parse_target(None, None, None, None, text(), text(), None).is_err());
+        assert!(parse_target(None, None, None, id(), None, text(), None).is_err());
         assert!(
             parse_target(
                 None,
@@ -547,14 +571,48 @@ mod tests {
                 None,
                 None,
                 Some("scaleway/nl-ams".to_string()),
+                None,
                 None
             )
             .is_ok()
         );
-        assert!(parse_target(None, None, None, None, Some("nowhere".to_string()), None).is_err());
-        assert!(parse_target(None, None, None, None, None, Some("pro-2026".to_string())).is_ok());
         assert!(
-            parse_target(None, None, None, None, None, Some("Not A Code".to_string())).is_err()
+            parse_target(
+                None,
+                None,
+                None,
+                None,
+                Some("nowhere".to_string()),
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_target(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("pro-2026".to_string()),
+                None
+            )
+            .is_ok()
+        );
+        assert!(parse_target(None, None, None, None, None, None, id()).is_ok());
+        assert!(parse_target(None, None, None, None, None, text(), id()).is_err());
+        assert!(
+            parse_target(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("Not A Code".to_string()),
+                None
+            )
+            .is_err()
         );
     }
 

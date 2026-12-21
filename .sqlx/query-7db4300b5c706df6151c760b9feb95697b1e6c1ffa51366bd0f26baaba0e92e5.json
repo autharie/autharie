@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT i.id AS \"id!\", i.number AS \"number!\", i.title AS \"title!\",\n                   i.description AS \"description?\", i.severity AS \"severity!\",\n                   i.state AS \"state!\", i.responsible AS \"responsible?\",\n                   i.subject_kind AS \"subject_kind?\",\n                   i.subject_dataplane_id AS \"subject_dataplane_id?\",\n                   i.subject_deployment_id AS \"subject_deployment_id?\",\n                   i.subject_action_id AS \"subject_action_id?\",\n                   i.opened_at AS \"opened_at!\", i.acknowledged_at AS \"acknowledged_at?\",\n                   i.resolved_at AS \"resolved_at?\", i.resolution AS \"resolution?\",\n                   i.follows AS \"follows?\"\n            FROM incidents i\n            JOIN incident_signals attached\n              ON attached.incident_id = i.id AND attached.signal_id = $1\n            WHERE i.state <> 'resolved'\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM incident_signals other\n                  JOIN signals s ON s.id = other.signal_id\n                  WHERE other.incident_id = i.id AND s.closed_at IS NULL\n              )\n            ORDER BY i.opened_at, i.id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "number!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "description?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "severity!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "state!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "responsible?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "subject_kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "subject_dataplane_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "subject_deployment_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "subject_action_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 11,
+        "name": "opened_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "acknowledged_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 13,
+        "name": "resolved_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "resolution?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "follows?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "7db4300b5c706df6151c760b9feb95697b1e6c1ffa51366bd0f26baaba0e92e5"
+}

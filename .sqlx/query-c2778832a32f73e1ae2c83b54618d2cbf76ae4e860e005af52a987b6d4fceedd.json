@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO incident_signals (incident_id, signal_id, attached_at)\n            SELECT $1::uuid, UNNEST($2::uuid[]), $3::timestamptz\n            ON CONFLICT DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c2778832a32f73e1ae2c83b54618d2cbf76ae4e860e005af52a987b6d4fceedd"
+}

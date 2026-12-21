@@ -41,6 +41,18 @@ use crate::{
             set_feature_default_handler, set_tenant_feature_handler,
         },
         fleet_audit_log::{__path_list_fleet_audit_log_handler, list_fleet_audit_log_handler},
+        incidents::{
+            __path_add_incident_note_handler, __path_attach_signal_handler,
+            __path_change_incident_severity_handler, __path_get_incident_handler,
+            __path_get_signal_handler, __path_link_incident_to_discord_handler,
+            __path_list_incidents_handler, __path_open_incident_from_signal_handler,
+            __path_open_incident_handler, __path_resolve_incident_handler,
+            __path_take_incident_handler, add_incident_note_handler, attach_signal_handler,
+            change_incident_severity_handler, get_incident_handler, get_signal_handler,
+            link_incident_to_discord_handler, list_incidents_handler,
+            open_incident_from_signal_handler, open_incident_handler, resolve_incident_handler,
+            take_incident_handler,
+        },
         list_estate_deployments::{
             __path_list_estate_deployments_handler, list_estate_deployments_handler,
         },
@@ -106,6 +118,7 @@ pub mod deployment_uptime;
 pub mod exit_surveys;
 pub mod features;
 pub mod fleet_audit_log;
+pub mod incidents;
 pub mod list_estate_deployments;
 pub mod list_tenants;
 pub mod locations;
@@ -164,6 +177,17 @@ pub mod signals;
         update_offer_handler,
         delete_offer_handler,
         list_signals_handler,
+        open_incident_handler,
+        list_incidents_handler,
+        get_incident_handler,
+        take_incident_handler,
+        change_incident_severity_handler,
+        add_incident_note_handler,
+        resolve_incident_handler,
+        link_incident_to_discord_handler,
+        get_signal_handler,
+        open_incident_from_signal_handler,
+        attach_signal_handler,
         list_oncall_events_handler,
         confirm_oncall_events_handler,
         oncall_cursor_handler,
@@ -228,6 +252,17 @@ pub fn platform_routes(app_state: AppState) -> Router<AppState> {
         .typed_put(update_offer_handler)
         .typed_delete(delete_offer_handler)
         .typed_get(list_signals_handler)
+        .typed_post(open_incident_handler)
+        .typed_get(list_incidents_handler)
+        .typed_get(get_incident_handler)
+        .typed_post(take_incident_handler)
+        .typed_post(change_incident_severity_handler)
+        .typed_post(add_incident_note_handler)
+        .typed_post(resolve_incident_handler)
+        .typed_put(link_incident_to_discord_handler)
+        .typed_get(get_signal_handler)
+        .typed_post(open_incident_from_signal_handler)
+        .typed_post(attach_signal_handler)
         .typed_get(list_oncall_events_handler)
         .typed_post(confirm_oncall_events_handler)
         .typed_get(oncall_cursor_handler)

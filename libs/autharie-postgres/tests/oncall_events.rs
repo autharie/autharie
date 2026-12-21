@@ -10,7 +10,10 @@ use autharie_domain::{
     },
 };
 use autharie_persistence::with_tx;
-use autharie_postgres::{oncall::PostgresOncallEventRepository, signals::PostgresSignalRepository};
+use autharie_postgres::{
+    incidents::PostgresIncidentRepository, oncall::PostgresOncallEventRepository,
+    signals::PostgresSignalRepository,
+};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use serde_json::json;
 use sqlx::PgPool;
@@ -249,9 +252,11 @@ async fn the_application_writes_one_event_per_transition() {
     with_tx(&pool, map_err, async |tx| {
         let signals = PostgresSignalRepository::new(&tx);
         let events = PostgresOncallEventRepository::new(&tx);
+        let incidents = PostgresIncidentRepository::new(&tx);
         for signal in [first.clone(), signal(&key)] {
             let written = signals.write(signal).await?;
-            autharie_domain::oncall::feed::announce_signal_write(&events, written).await?;
+            autharie_domain::oncall::feed::announce_signal_write(&events, &incidents, written)
+                .await?;
         }
         let closed = signals.close(&key, now()).await?;
         autharie_domain::oncall::feed::announce_signal_close(&events, closed, now()).await?;

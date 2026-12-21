@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO incidents (\n                id, title, description, severity, state,\n                subject_kind, subject_dataplane_id, subject_deployment_id, subject_action_id,\n                opened_at, follows\n            )\n            VALUES ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $10)\n            RETURNING number AS \"number!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "number!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5fe653c032020dce9e3ff8fcc1dbf30baa0588ec5f4f14b76d5352a3c0fcde99"
+}

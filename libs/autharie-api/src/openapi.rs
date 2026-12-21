@@ -338,6 +338,16 @@ fn served_paths() -> Vec<&'static str> {
         // above -- this one hid a documented path that did not match where
         // the route actually answers, not just an undocumented route.
         <platform::signals::SignalsRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentsRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentTakeRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentSeverityRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentNotesRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentResolveRoute as TypedPath>::PATH,
+        <platform::incidents::IncidentDiscordLinkRoute as TypedPath>::PATH,
+        <platform::incidents::SignalRoute as TypedPath>::PATH,
+        <platform::incidents::SignalIncidentRoute as TypedPath>::PATH,
+        <platform::incidents::SignalAttachRoute as TypedPath>::PATH,
         <platform::oncall_events::OncallEventsRoute as TypedPath>::PATH,
         <platform::oncall_events::OncallEventsAckRoute as TypedPath>::PATH,
         <platform::oncall_events::OncallEventsCursorRoute as TypedPath>::PATH,
