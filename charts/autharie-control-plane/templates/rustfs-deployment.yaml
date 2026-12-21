@@ -40,7 +40,7 @@ spec:
               value: /data
             - name: RUSTFS_CONSOLE_ENABLE
               value: "false"
-            {{- $secretName := .Values.objectStore.existingSecret | default (printf "%s-rustfs" (include "autharie-control-plane.fullname" .)) }}
+            {{- $secretName := .Values.rustfs.existingSecret | default .Values.objectStore.existingSecret | default (printf "%s-rustfs" (include "autharie-control-plane.fullname" .)) }}
             - name: RUSTFS_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
