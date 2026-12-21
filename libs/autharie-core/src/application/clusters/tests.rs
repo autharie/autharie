@@ -702,6 +702,9 @@ async fn each_provision_error_ends_as_a_failed_plane_with_its_readable_reason_sp
         ProvisionError::RegionUnavailable,
         ProvisionError::NodePoolNeverConverged,
         ProvisionError::CredentialRejected,
+        ProvisionError::Provider(
+            "scaleway could not create the node pool: it answered 400: no such node type".into(),
+        ),
     ];
 
     for error in cases {
@@ -1156,6 +1159,26 @@ async fn a_reshape_that_fails_clears_the_pending_shape_with_a_readable_reason() 
         queue.reshape_failed(),
         vec![(id, "the node pool never became ready".to_string())]
     );
+}
+
+#[tokio::test]
+async fn a_reshape_the_provider_refuses_is_stored_with_what_it_refused() {
+    let journal = journal();
+    let plane = reshaped_plane(
+        ClusterBlueprint::Launch,
+        ClusterShape::new("GPU-3070-S", 1, 3, 100).expect("a shape"),
+    );
+    let id = plane.id;
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let refusal = "scaleway could not create the node pool: it answered 400: node type GPU-3070-S is not available";
+    let provisioner = FakeProvisioner::new(&journal)
+        .reshaping(Err(ProvisionError::Provider(refusal.to_string()).into()));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    worker.reshape_pending().await.expect("a pass");
+
+    assert_eq!(queue.reshape_failed(), vec![(id, refusal.to_string())]);
 }
 
 #[tokio::test]

@@ -627,9 +627,7 @@ where
             .map(|cluster_type| cluster_type.name)
             .min()
             .ok_or_else(|| {
-                CoreError::InternalError(
-                    "scaleway offers no mutualized control plane in this region".to_string(),
-                )
+                provider("scaleway offers no mutualized control plane in this region".to_string())
             })
     }
 
@@ -650,9 +648,7 @@ where
             .into_iter()
             .min_by_key(|gateway_type| gateway_type.bandwidth)
             .map(|gateway_type| Cow::Owned(gateway_type.name))
-            .ok_or_else(|| {
-                CoreError::InternalError("scaleway offers no public gateway type".to_string())
-            })
+            .ok_or_else(|| provider("scaleway offers no public gateway type".to_string()))
     }
 
     async fn kubernetes_version(
@@ -671,9 +667,7 @@ where
             .into_iter()
             .max_by_key(|version| numeric_key(&version.name))
             .map(|version| version.name)
-            .ok_or_else(|| {
-                CoreError::InternalError("scaleway offers no kubernetes version".to_string())
-            })
+            .ok_or_else(|| provider("scaleway offers no kubernetes version".to_string()))
     }
 
     async fn wait_ready(
@@ -722,7 +716,7 @@ where
             match session.get::<Status>(path, &[]).await {
                 Ok(current) if current.status == ready => return Ok(()),
                 Ok(current) if failed == Some(current.status.as_str()) => {
-                    return Err(CoreError::InternalError(format!(
+                    return Err(provider(format!(
                         "scaleway reported the {what} as {}",
                         current.status
                     )));
@@ -732,9 +726,7 @@ where
                 Err(error) => return Err(failure(&format!("read the {what}"), error)),
             }
         }
-        Err(CoreError::InternalError(format!(
-            "the {what} never became {ready}"
-        )))
+        Err(provider(format!("the {what} never became {ready}")))
     }
 
     async fn patch_platform_pool(
@@ -944,7 +936,7 @@ where
                 Err(error) => return Err(failure("wait for a deletion", error)),
             }
         }
-        Err(CoreError::InternalError(format!(
+        Err(provider(format!(
             "scaleway did not finish deleting {path} in time"
         )))
     }
@@ -1135,7 +1127,7 @@ where
                 .iter()
                 .any(|available| available.name == target_type)
             {
-                return Err(CoreError::InternalError(format!(
+                return Err(provider(format!(
                     "scaleway cannot move this cluster from control plane {} to {target_type}",
                     cluster.kind
                 )));
@@ -1230,8 +1222,20 @@ fn failure(step: &str, error: ApiError) -> CoreError {
     } else if error.is_denied() {
         ProvisionError::CredentialRejected.into()
     } else {
-        CoreError::InternalError(format!("scaleway could not {step}: {error}"))
+        match error {
+            ApiError::Status {
+                status, message, ..
+            } => ProvisionError::Provider(format!(
+                "scaleway could not {step}: it answered {status}: {message}"
+            ))
+            .into(),
+            other => CoreError::InternalError(format!("scaleway could not {step}: {other}")),
+        }
     }
+}
+
+fn provider(reason: String) -> CoreError {
+    ProvisionError::Provider(reason).into()
 }
 
 fn numeric_key(name: &str) -> Vec<u64> {
