@@ -1737,7 +1737,7 @@ mod tests {
         );
         assert_eq!(parsed.customer_cloud.scaleway_url, defaults.scaleway_url);
         assert_eq!(parsed.customer_cloud.worker_interval_seconds, 15);
-        assert_eq!(parsed.customer_cloud.claim_lease_seconds, 2700);
+        assert_eq!(parsed.customer_cloud.claim_lease_seconds, 180);
         assert_eq!(parsed.customer_cloud.chart, defaults.chart);
         assert_eq!(parsed.customer_cloud.chart_version, None);
         assert_eq!(parsed.customer_cloud.helm_binary, PathBuf::from("helm"));
