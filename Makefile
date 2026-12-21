@@ -125,3 +125,4 @@ test-integration: ## Lancer les tests qui ont besoin d'un vrai Postgres
 		exit 1; \
 	}
 	cargo test -p autharie-postgres --tests
+	cargo test -p autharie-api --tests

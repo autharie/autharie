@@ -120,6 +120,14 @@ jobs:
           SQLX_OFFLINE: "true"
           REQUIRE_DATABASE_URL: "1"
 
+      # The tests here that need the object store or the key manager instead of
+      # Postgres skip themselves; integration-services runs those.
+      - name: API tests
+        run: cargo test -p autharie-api --tests
+        env:
+          SQLX_OFFLINE: "true"
+          REQUIRE_DATABASE_URL: "1"
+
       - name: Shared database provisioning
         run: cargo test -p autharie-operator-core --test shared_database
         env:
@@ -217,6 +225,7 @@ jobs:
           cargo test -p autharie-s3 --test object_store
           cargo test -p autharie-s3 --test announcement_images
           cargo test -p autharie-api --test archive_bucket
+          cargo test -p autharie-api --test archive_retention
         env:
           SQLX_OFFLINE: "true"
           REQUIRE_OBJECT_STORE_ENDPOINT: "1"
