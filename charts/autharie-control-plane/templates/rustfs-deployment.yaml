@@ -58,6 +58,11 @@ spec:
                   name: {{ $secretName }}
                   key: {{ .Values.objectStore.existingSecretSseMasterKeyKey }}
             {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: s3
+            timeoutSeconds: 3
           volumeMounts:
             - name: data
               mountPath: /data
