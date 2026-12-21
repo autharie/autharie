@@ -1,3 +1,9 @@
+use autharie_core::oncall::{
+    actions::{
+        ActionForm, ActionMethod, ActionStyle, FieldKind, FieldOption, FormField, OfferedAction,
+    },
+    events::{OncallEvent, OncallEventId, OncallEventKind},
+};
 use utoipa::OpenApi;
 
 use crate::handlers::{
@@ -65,7 +71,21 @@ use crate::handlers::{
         (path = "/billing", api = BillingApiDoc),
         (path = "/offers", api = SelectableOffersApiDoc),
         (path = "/providers", api = ProvidersApiDoc),
-    )
+    ),
+    // The chat client's contract, frozen before the routes that serve it
+    // exist (docs/specs/discord-oncall-bot.md).
+    components(schemas(
+        OncallEvent,
+        OncallEventId,
+        OncallEventKind,
+        OfferedAction,
+        ActionForm,
+        FormField,
+        FieldKind,
+        FieldOption,
+        ActionStyle,
+        ActionMethod,
+    ))
 )]
 pub struct ApiDoc;
 
