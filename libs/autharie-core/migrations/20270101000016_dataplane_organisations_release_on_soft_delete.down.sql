@@ -1,0 +1,2 @@
+DROP TRIGGER data_plane_organisations_release_on_soft_delete ON organisations;
+DROP FUNCTION data_plane_organisations_release_organisation();
