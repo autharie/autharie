@@ -1,0 +1,37 @@
+name: migrations
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/migrations.yaml
+      - libs/autharie-core/migrations/**
+      - scripts/check-migration-drops.py
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  expand-then-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Against main even for a stacked pull request: the code removed lower in
+      # the stack is not released yet either.
+      - name: Drops ship after the code that used them
+        run: scripts/check-migration-drops.py origin/main HEAD
+
+      # a0910dca dropped billing_tier_data_planes along with the query reading it.
+      - name: The check still refuses a drop it should refuse
+        run: |
+          if output=$(scripts/check-migration-drops.py a0910dca^ a0910dca); then
+            echo "a0910dca was accepted"
+            exit 1
+          fi
+          grep -q 'billing_tier_data_planes is dropped' <<<"$output"
