@@ -96,6 +96,11 @@ pub enum ProvisionError {
     #[error("the provider rejected the credential")]
     CredentialRejected,
 
+    /// Refused before the build: a cluster that cannot archive keeps every WAL
+    /// file until its database runs out of disk.
+    #[error("the cluster could not reach the backup archives: {0}")]
+    ArchivesUnreachable(&'static str),
+
     /// What the provider refused, or which step it never finished, in words
     /// that carry no credential.
     #[error("{0}")]

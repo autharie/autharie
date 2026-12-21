@@ -6,7 +6,7 @@ use std::{
 use autharie_domain::{
     CoreError,
     dataplane::{
-        bootstrap::{BootstrapRequest, ClusterBootstrapper},
+        bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         cluster_profile::ClusterProfile,
         herald_identity::HeraldBinding,
         provisioner::{ClusterProvisioner, ProvisionRequest, ProvisionedCluster},
@@ -20,13 +20,21 @@ use crate::infrastructure::pooled::{PooledCredentialStore, PooledDataPlanes, Poo
 
 const ONLY_RESIZES: &str = "this process can resize a customer cluster but not build one";
 
+fn only_resizes() -> CoreError {
+    CoreError::ProvisioningUnavailable {
+        reason: ONLY_RESIZES.to_string(),
+    }
+}
+
 pub struct ResizeOnly;
 
 impl ClusterBootstrapper for ResizeOnly {
+    fn check(&self, _target: BootstrapTarget) -> Result<(), CoreError> {
+        Err(only_resizes())
+    }
+
     async fn bootstrap(&self, _request: BootstrapRequest) -> Result<HeraldBinding, CoreError> {
-        Err(CoreError::ProvisioningUnavailable {
-            reason: ONLY_RESIZES.to_string(),
-        })
+        Err(only_resizes())
     }
 }
 

@@ -1744,6 +1744,35 @@ async fn a_launch_build_scales_between_three_and_ten_nodes_and_has_no_owner() {
     );
 }
 
+/// @spec-dparch-7
+#[tokio::test]
+async fn a_build_the_bootstrapper_refuses_never_reaches_the_provider() {
+    let server = mock_server().await;
+    let anything = server.mock(|when, then| {
+        when.any_request();
+        then.status(200);
+    });
+    let harness = platform_harness(&server, None, None);
+    let provisioner = ScalewayProvisioner::new(
+        platform_config(&server, None),
+        FakeStore {
+            secret: secret_json(),
+        },
+        harness.inventory.clone(),
+        FakeRepository { data_plane: None },
+        FakeBootstrapper::refusing(harness.inventory.clone()),
+    )
+    .expect("provisioner");
+
+    let error = provisioner
+        .provision(harness.platform_request(ClusterBlueprint::Dev))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("refused"), "{error}");
+    anything.assert_hits(0);
+}
+
 #[tokio::test]
 async fn a_platform_build_follows_the_shape_the_plane_carries() {
     let server = mock_server().await;

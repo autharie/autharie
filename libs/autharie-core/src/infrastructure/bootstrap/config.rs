@@ -1,8 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{fmt, net::IpAddr, path::PathBuf, time::Duration};
 
-use std::fmt;
-
-use autharie_domain::dataplane::credential::SecretString;
+use autharie_domain::dataplane::{credential::SecretString, provisioner::ProvisionError};
+use reqwest::Url;
 use serde_json::{Value, json};
 
 pub const DEFAULT_CHART: &str = "oci://ghcr.io/autharie/charts/autharie-dataplane";
@@ -72,6 +71,43 @@ pub struct ArchiveStore {
     pub region: String,
     pub access_key_id: String,
     pub secret_access_key: SecretString,
+}
+
+impl ArchiveStore {
+    /// Refuses an endpoint only the control plane's own cluster can resolve.
+    /// The built cluster archives to it from another network, and a database
+    /// that cannot archive keeps its WAL until the disk is full.
+    ///
+    /// No endpoint means AWS elsewhere. It is refused here because a forgotten
+    /// setting looks the same, and AWS has endpoints that can be written down.
+    pub(super) fn reachable_from_a_built_cluster(&self) -> Result<(), ProvisionError> {
+        let refuse = |reason| Err(ProvisionError::ArchivesUnreachable(reason));
+
+        let endpoint = self.endpoint.as_deref().unwrap_or_default().trim();
+        if endpoint.is_empty() {
+            return refuse("this installation has no object store endpoint");
+        }
+        let Some(host) = Url::parse(endpoint)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        else {
+            return refuse("the object store endpoint is not a URL");
+        };
+
+        let internal = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+            Ok(address) => address.is_loopback() || address.is_unspecified(),
+            Err(_) => {
+                let name = host.trim_end_matches('.');
+                !name.contains('.') || name.ends_with(".svc") || name.ends_with(".cluster.local")
+            }
+        };
+        if internal {
+            return refuse(
+                "the object store endpoint only answers inside the control plane's own cluster",
+            );
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for ArchiveStore {
