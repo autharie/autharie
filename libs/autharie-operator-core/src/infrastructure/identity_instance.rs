@@ -3218,6 +3218,43 @@ fn cnpg_cluster_manifest(
     }))
 }
 
+/// A Kubernetes quantity in bytes: a bare number, or one with a binary
+/// (`Ki`..`Ti`) or decimal (`k`..`T`) suffix. `None` for anything else.
+fn quantity_bytes(quantity: &str) -> Option<u128> {
+    let quantity = quantity.trim();
+    let split = quantity
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(quantity.len());
+    let (number, suffix) = quantity.split_at(split);
+    let number: u128 = number.parse().ok()?;
+    let multiplier: u128 = match suffix {
+        "" => 1,
+        "Ki" => 1 << 10,
+        "Mi" => 1 << 20,
+        "Gi" => 1 << 30,
+        "Ti" => 1 << 40,
+        "k" => 1_000,
+        "M" => 1_000_000,
+        "G" => 1_000_000_000,
+        "T" => 1_000_000_000_000,
+        _ => return None,
+    };
+    number.checked_mul(multiplier)
+}
+
+/// The volume size to apply: the larger of the requested one and the one the
+/// live cluster already has. A request that does not parse is returned as is,
+/// so a broken spec still fails where it can be seen.
+fn storage_size_kept(requested: &str, current: Option<&str>) -> String {
+    let Some(requested_bytes) = quantity_bytes(requested) else {
+        return requested.to_string();
+    };
+    match current.and_then(|current| Some((current, quantity_bytes(current)?))) {
+        Some((current, current_bytes)) if current_bytes > requested_bytes => current.to_string(),
+        _ => requested.to_string(),
+    }
+}
+
 async fn apply_managed_db_cluster(
     client: &Client,
     instance: &IdentityInstance,
@@ -3230,16 +3267,6 @@ async fn apply_managed_db_cluster(
     // somebody notices, which is a worse failure than not coming up.
     ensure_archive_credentials(client, instance, namespace).await?;
 
-    let manifest = cnpg_cluster_manifest(instance, namespace, owner_reference, hibernate)?;
-
-    if let Some(restore) = instance.spec.restore.as_ref() {
-        info!(
-            source = %restore.server_name,
-            from = %restore.destination_path,
-            "bootstrapping from an archive"
-        );
-    }
-
     let clusters: Api<DynamicObject> = Api::namespaced_with(
         client.clone(),
         namespace,
@@ -3249,6 +3276,44 @@ async fn apply_managed_db_cluster(
             "Cluster",
         )),
     );
+
+    // CloudNativePG refuses to shrink a volume, and a forced apply carrying
+    // a smaller size than the live one fails, which stops the
+    // reconciliation for good. A cluster grown by hand keeps its size.
+    let existing = clusters
+        .get_opt(&cnpg_cluster_name(instance))
+        .await
+        .map_err(|error| OperatorError::Kube {
+            message: error.to_string(),
+        })?;
+    let current = existing.as_ref().and_then(|cluster| {
+        cluster
+            .data
+            .pointer("/spec/storage/size")
+            .and_then(Value::as_str)
+    });
+    let requested = &instance.spec.database.managed_cluster.storage.size;
+    let kept = storage_size_kept(requested, current);
+    if &kept != requested {
+        info!(
+            instance = %cnpg_cluster_name(instance),
+            requested = %requested,
+            kept = %kept,
+            "keeping the larger volume of the live cluster"
+        );
+    }
+
+    let mut manifest = cnpg_cluster_manifest(instance, namespace, owner_reference, hibernate)?;
+    manifest["spec"]["storage"]["size"] = json!(kept);
+
+    if let Some(restore) = instance.spec.restore.as_ref() {
+        info!(
+            source = %restore.server_name,
+            from = %restore.destination_path,
+            "bootstrapping from an archive"
+        );
+    }
+
     clusters
         .patch(
             &cnpg_cluster_name(instance),
@@ -5420,6 +5485,34 @@ mod tests {
         instance.spec.backup = None;
 
         assert!(cnpg_cluster_manifest(&instance, "default", None, false).is_err());
+    }
+
+    #[test]
+    fn a_volume_grown_by_hand_is_not_shrunk_back_to_the_offer() {
+        assert_eq!(storage_size_kept("5Gi", Some("10Gi")), "10Gi");
+    }
+
+    #[test]
+    fn a_larger_request_always_grows_the_volume() {
+        assert_eq!(storage_size_kept("20Gi", Some("10Gi")), "20Gi");
+    }
+
+    #[test]
+    fn a_new_cluster_gets_the_requested_size() {
+        assert_eq!(storage_size_kept("5Gi", None), "5Gi");
+    }
+
+    #[test]
+    fn sizes_in_different_units_are_compared_in_bytes() {
+        let kept = storage_size_kept("10240Mi", Some("10Gi"));
+        assert_eq!(quantity_bytes(&kept), quantity_bytes("10Gi"));
+        assert_eq!(storage_size_kept("5G", Some("5Gi")), "5Gi");
+    }
+
+    #[test]
+    fn an_unreadable_live_size_keeps_the_request() {
+        assert_eq!(storage_size_kept("5Gi", Some("lots")), "5Gi");
+        assert_eq!(storage_size_kept("oops", Some("10Gi")), "oops");
     }
 
     fn with_pods(mut deployment: Deployment, pods: i32) -> Deployment {
