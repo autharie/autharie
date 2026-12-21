@@ -40,6 +40,10 @@ impl Deployment {
             .into());
         }
 
+        if offer.blueprint() != self.offer.and_then(Offer::blueprint) {
+            return Err(BillingError::ClusterChange { to: offer }.into());
+        }
+
         let wanted = offer.resources();
         let target = DeploymentResources {
             storage_gib: wanted.storage_gib.max(self.resources.storage_gib),
@@ -370,6 +374,54 @@ mod tests {
                 to: DataPlaneMode::Dedicated,
             }
         );
+    }
+
+    #[test]
+    fn a_deployment_cannot_take_the_price_of_an_offer_built_on_another_cluster() {
+        assert_eq!(
+            refusal(on(Offer::Starter).resize_to(Offer::Dev, DataPlaneMode::Dedicated)),
+            BillingError::ClusterChange { to: Offer::Dev }
+        );
+        assert_eq!(
+            refusal(on(Offer::Dev).resize_to(Offer::Starter, DataPlaneMode::Dedicated)),
+            BillingError::ClusterChange { to: Offer::Starter }
+        );
+    }
+
+    #[test]
+    fn a_deployment_cannot_move_between_a_built_cluster_and_a_registered_one() {
+        assert_eq!(
+            refusal(on(Offer::Starter).resize_to(Offer::Private, DataPlaneMode::Dedicated)),
+            BillingError::ClusterChange { to: Offer::Private }
+        );
+        assert_eq!(
+            refusal(on(Offer::Private).resize_to(Offer::Dev, DataPlaneMode::Dedicated)),
+            BillingError::ClusterChange { to: Offer::Dev }
+        );
+        assert_eq!(
+            refusal(before_the_catalogue().resize_to(Offer::Starter, DataPlaneMode::Dedicated)),
+            BillingError::ClusterChange { to: Offer::Starter }
+        );
+    }
+
+    #[test]
+    fn the_data_plane_is_refused_before_the_cluster() {
+        assert!(matches!(
+            refusal(on(Offer::Standard).resize_to(Offer::Dev, DataPlaneMode::Shared)),
+            BillingError::DataPlaneModeChange { .. }
+        ));
+    }
+
+    #[test]
+    fn an_offer_built_on_its_own_cluster_keeps_that_offer() {
+        for offer in [Offer::Dev, Offer::Starter] {
+            assert_eq!(
+                on(offer)
+                    .resize_to(offer, DataPlaneMode::Dedicated)
+                    .unwrap(),
+                Resize::Unchanged
+            );
+        }
     }
 
     #[test]

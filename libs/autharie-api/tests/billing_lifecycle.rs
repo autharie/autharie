@@ -2708,6 +2708,36 @@ async fn a_launch_deployment_cannot_move_to_the_starter_tier() {
     .await;
 }
 
+#[tokio::test]
+async fn a_starter_deployment_cannot_move_to_the_dev_tier() {
+    scenario(async |installation| {
+        let organisation = installation.paid_organisation;
+        let starter = installation.starter_ready(organisation).await;
+        installation.flag(organisation, "offer_dev", true).await;
+        let dev = installation.flag_tier("dev", 2_999).await;
+        let deployment = installation
+            .starter_deployment(organisation, &starter)
+            .await;
+        let before = installation.subscriptions_of(deployment).await;
+
+        let (status, refused) = installation.change(organisation, deployment, &dev).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("the cluster of the dev offer is not available yet"),
+            "{refused}"
+        );
+        assert_eq!(installation.subscriptions_of(deployment).await, before);
+        assert_eq!(
+            installation.size_of(deployment).await.3.as_deref(),
+            Some("starter")
+        );
+    })
+    .await;
+}
+
 /// @spec-offers-26
 #[tokio::test]
 async fn a_failed_build_ends_the_subscription_at_the_failure_and_bills_the_time_before_it() {
