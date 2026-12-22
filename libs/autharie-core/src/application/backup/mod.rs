@@ -412,6 +412,12 @@ impl BackupService for AutharieService {
         .restorable(identity.clone(), command.organisation_id, command.backup)
         .await?;
 
+        if source.past_retention(self.deleted_retention(), chrono::Utc::now()) {
+            return Err(CoreError::BackupNotFound {
+                id: command.backup.0,
+            });
+        }
+
         // Only to answer what a source that predates the catalogue is placed
         // as. The tenancy it already runs under is the one thing a recovery
         // must not change.

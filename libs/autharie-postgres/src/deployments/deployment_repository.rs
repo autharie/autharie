@@ -313,11 +313,18 @@ impl DeploymentRepository for PostgresDeploymentRepository<'_> {
             let mut tx = self.tx.lock().await;
             sqlx::query!(
                 r#"
-            SELECT id, organisation_id
-            FROM deployments
-            WHERE status = 'deleted'
-              AND updated_at < $1
-            ORDER BY updated_at
+            SELECT d.id, d.organisation_id
+            FROM deployments d
+            WHERE d.status = 'deleted'
+              AND d.updated_at < $1
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM backups b
+                  JOIN deployments restored ON restored.restored_from = b.id
+                  WHERE b.deployment_id = d.id
+                    AND restored.status IN ('pending', 'scheduling', 'in_progress')
+              )
+            ORDER BY d.updated_at
             "#,
                 before
             )
@@ -341,10 +348,17 @@ impl DeploymentRepository for PostgresDeploymentRepository<'_> {
             let mut tx = self.tx.lock().await;
             sqlx::query!(
                 r#"
-            DELETE FROM deployments
-            WHERE id = $1
-              AND status = 'deleted'
-              AND updated_at < $2
+            DELETE FROM deployments d
+            WHERE d.id = $1
+              AND d.status = 'deleted'
+              AND d.updated_at < $2
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM backups b
+                  JOIN deployments restored ON restored.restored_from = b.id
+                  WHERE b.deployment_id = d.id
+                    AND restored.status IN ('pending', 'scheduling', 'in_progress')
+              )
             "#,
                 id.0,
                 before

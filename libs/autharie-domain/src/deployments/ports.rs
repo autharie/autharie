@@ -172,6 +172,9 @@ pub trait DeploymentService: Send + Sync {
 pub trait DeploymentRepository: Send + Sync {
     /// Removes deployments whose tear-down was confirmed before `before`.
     ///
+    /// One whose archive is being restored is left out until the restore has
+    /// settled, because its archive goes with it.
+    ///
     /// Only `deleted`, never `deleting`: a deployment still waiting for its
     /// tear-down to be confirmed is one that needs attention, and dropping it
     /// would erase the evidence that something is stuck.

@@ -311,3 +311,68 @@ async fn only_a_confirmed_deletion_past_the_bound_is_listed_and_purged() {
     assert!(purged_old);
     assert!(!purged_again);
 }
+
+#[tokio::test]
+async fn a_deployment_being_restored_is_purged_only_once_the_restore_has_settled() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipped: DATABASE_URL is not set");
+        return;
+    };
+
+    let result: Result<_, CoreError> = in_scratch_tx(&pool, database_error, async |tx| {
+        let deployments = PostgresDeploymentRepository::new(&tx);
+        let saved = seed(
+            &tx,
+            &[DeploymentStatus::Deleted, DeploymentStatus::InProgress],
+        )
+        .await?;
+        let (source, restored) = (saved[0].id, saved[1].id);
+        let backup = Uuid::new_v4();
+        {
+            let mut guard = tx.lock().await;
+            sqlx::query(
+                "INSERT INTO backups (id, deployment_id, organisation_id, kind, version, \
+                 postgres_major, method, protection, object_key, size_bytes, started_at, \
+                 finished_at) \
+                 VALUES ($1, $2, $3, 'ferriskey', '26.0.1', 17, 'physical', 'store_managed', \
+                 'base/source.tar', 4096, now(), now())",
+            )
+            .bind(backup)
+            .bind(source.0)
+            .bind(saved[0].organisation_id.0)
+            .execute(&mut ***guard)
+            .await
+            .map_err(database_error)?;
+            sqlx::query("UPDATE deployments SET restored_from = $1 WHERE id = $2")
+                .bind(backup)
+                .bind(restored.0)
+                .execute(&mut ***guard)
+                .await
+                .map_err(database_error)?;
+        }
+
+        let before = Utc::now() - Duration::days(30);
+        let listed = async || {
+            deployments
+                .list_purgeable(before)
+                .await
+                .map(|listed| listed.iter().any(|prefix| prefix.deployment() == &source))
+        };
+        let during = (listed().await?, deployments.purge(&source, before).await?);
+
+        let mut settled = deployments.get_by_id(restored).await?.expect("the restore");
+        settled.status = DeploymentStatus::Successful;
+        deployments.update(settled).await?;
+        let after = (listed().await?, deployments.purge(&source, before).await?);
+
+        Ok((during, after))
+    })
+    .await;
+
+    cleanup(&pool).await;
+
+    assert_eq!(
+        result.expect("the transaction ran"),
+        ((false, false), (true, true))
+    );
+}

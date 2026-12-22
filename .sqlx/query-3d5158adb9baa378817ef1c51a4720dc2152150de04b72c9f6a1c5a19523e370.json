@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT d.id, d.organisation_id\n            FROM deployments d\n            WHERE d.status = 'deleted'\n              AND d.updated_at < $1\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM backups b\n                  JOIN deployments restored ON restored.restored_from = b.id\n                  WHERE b.deployment_id = d.id\n                    AND restored.status IN ('pending', 'scheduling', 'in_progress')\n              )\n            ORDER BY d.updated_at\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "organisation_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "3d5158adb9baa378817ef1c51a4720dc2152150de04b72c9f6a1c5a19523e370"
+}

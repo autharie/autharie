@@ -319,17 +319,28 @@ where
 
         dataplane.ensure_removable()?;
 
-        let still_hosted = self
+        let (retained, live): (Vec<_>, Vec<_>) = self
             .deployment_repository
             .list_by_dataplane(&dataplane_id)
             .await?
-            .iter()
-            .filter(|deployment| deployment.status != DeploymentStatus::Deleted)
-            .count();
+            .into_iter()
+            .partition(|deployment| deployment.status == DeploymentStatus::Deleted);
+        let still_hosted = live.len();
         if still_hosted > 0 {
             return Err(CoreError::DataPlaneCannotBeRemoved {
                 id: dataplane_id,
                 reason: format!("{still_hosted} deployment(s) still live on it"),
+            });
+        }
+        // Their rows would go with the plane, and with them the way back to
+        // their archives, for the customer and for the purge.
+        if !retained.is_empty() {
+            return Err(CoreError::DataPlaneCannotBeRemoved {
+                id: dataplane_id,
+                reason: format!(
+                    "{} deleted deployment(s) can still be restored, try again once they are purged",
+                    retained.len()
+                ),
             });
         }
 
@@ -1797,9 +1808,7 @@ mod tests {
     async fn a_disabled_plane_hosting_nothing_is_removed_and_the_trail_says_so() {
         let existing = plane(DataPlaneStatus::Disabled, None);
         let id = existing.id;
-        let mut gone = deployment_with_id(Uuid::new_v4(), Utc::now());
-        gone.status = DeploymentStatus::Deleted;
-        let (service, recorded) = removal_service(removing(existing, Removal::Removed), vec![gone]);
+        let (service, recorded) = removal_service(removing(existing, Removal::Removed), vec![]);
 
         service
             .delete_dataplane(identity("somebody"), id)
@@ -1866,6 +1875,27 @@ mod tests {
 
         assert!(
             refused.to_string().contains("1 deployment(s) still live"),
+            "{refused}"
+        );
+        assert!(recorded.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_plane_with_a_deployment_in_retention_is_refused() {
+        let existing = plane(DataPlaneStatus::Disabled, None);
+        let id = existing.id;
+        let (dataplanes, _) = holding(existing);
+        let mut gone = deployment_with_id(Uuid::new_v4(), Utc::now());
+        gone.status = DeploymentStatus::Deleted;
+        let (service, recorded) = removal_service(dataplanes, vec![gone]);
+
+        let refused = service
+            .delete_dataplane(identity("somebody"), id)
+            .await
+            .expect_err("a plane holding a restorable deployment was removed");
+
+        assert!(
+            refused.to_string().contains("can still be restored"),
             "{refused}"
         );
         assert!(recorded.entries().is_empty());
