@@ -8,6 +8,9 @@ metadata:
     app.kubernetes.io/component: operator
 spec:
   replicas: {{ .Values.operator.replicaCount }}
+  # Not `Recreate`: an upgrade in place is carried out by the operator, and the
+  # one already running is what puts the previous image back when the new one
+  # cannot start. It stops on SIGTERM, so the two only overlap for a moment.
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "autharie-dataplane.name" . }}

@@ -102,10 +102,12 @@ pub async fn run(manifests: Arc<dyn ArchiveObjects>) -> Result<(), OperatorError
     let backup_context = Arc::new(BackupContext { client, manifests });
 
     let schedules = Controller::new(schedules, watcher::Config::default())
+        .shutdown_on_signal()
         .run(reconcile_schedule, schedule_error_policy, schedule_context)
         .for_each(|_| async {});
 
     let backups = Controller::new(backups, watcher::Config::default())
+        .shutdown_on_signal()
         .run(reconcile_backup, backup_error_policy, backup_context)
         .for_each(|_| async {});
 
@@ -119,6 +121,7 @@ pub async fn run(manifests: Arc<dyn ArchiveObjects>) -> Result<(), OperatorError
         watcher::Config::default(),
         cnpg_backup_api_resource(),
     )
+    .shutdown_on_signal()
     .run(adopt_cnpg_backup, adoption_error_policy, adoption_context)
     .for_each(|_| async {});
 

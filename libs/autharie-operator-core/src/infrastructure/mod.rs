@@ -36,8 +36,11 @@ pub mod shared_database;
 pub(crate) mod test_support;
 
 use futures::try_join;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::domain::OperatorError;
+
+const TIME_TO_STOP: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub async fn run() -> Result<(), OperatorError> {
     // Read before anything watches. A data plane that archives nothing is a
@@ -64,13 +67,43 @@ pub async fn run() -> Result<(), OperatorError> {
         Err(error) => tracing::error!(%error, "no Kubernetes client to apply the CRDs with"),
     }
 
-    try_join!(
-        identity_instance::run(),
-        identity_instance_upgrade::run(),
-        identity_instance_backup::run(manifests),
-        dataplane_upgrade_controller::run(),
-    )?;
+    // Each controller stops on SIGTERM by itself, after the reconciles under
+    // way. A process that is PID 1 gets no default handling, and would go on
+    // next to its replacement until Kubernetes kills it.
+    let controllers = async {
+        try_join!(
+            identity_instance::run(),
+            identity_instance_upgrade::run(),
+            identity_instance_backup::run(manifests),
+            dataplane_upgrade_controller::run(),
+        )
+    };
+
+    tokio::select! {
+        stopped = controllers => {
+            stopped?;
+            tracing::info!("every controller has stopped");
+        }
+        () = too_long_after_sigterm() => {
+            tracing::warn!("a controller was still busy when its time to stop ran out");
+        }
+    }
     Ok(())
+}
+
+/// A controller that waits for an API server that does not answer would hold
+/// the process for as long.
+async fn too_long_after_sigterm() {
+    match signal(SignalKind::terminate()) {
+        Ok(mut sigterm) => {
+            sigterm.recv().await;
+            tokio::time::sleep(TIME_TO_STOP).await;
+        }
+        Err(error) => {
+            tracing::error!(%error, "SIGTERM cannot be listened to");
+            std::future::pending().await
+        }
+    }
 }
 
 /// What writes manifests when there is nowhere to write them.

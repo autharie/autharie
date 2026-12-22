@@ -34,6 +34,7 @@ use genesis_core::infrastructure::message_bus::outcome_publisher::IggyOutcomePub
 use genesis_core::infrastructure::postgres::database_probe::SqlxDatabaseProbe;
 use kube::Client;
 use std::sync::Arc;
+use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info};
 
 use crate::args::Args;
@@ -65,6 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     dotenvy::dotenv().ok();
+
+    let mut sigterm = signal(SignalKind::terminate())?;
 
     let args = Args::parse();
     let consumer_name = args.bus.iggy_consumer.clone();
@@ -178,6 +181,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         result = consumer.run() => result?,
         result = watcher.run() => result?,
         _ = vacated.run() => {}
+        // An event cut halfway is delivered again: its offset is only stored
+        // once it has been handled.
+        _ = sigterm.recv() => info!("received SIGTERM, shutting down"),
     }
 
     Ok(())

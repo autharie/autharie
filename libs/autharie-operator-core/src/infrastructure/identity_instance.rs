@@ -2526,6 +2526,7 @@ pub async fn run() -> Result<(), OperatorError> {
     Controller::new(instances, watcher::Config::default())
         .owns(deployments, watcher::Config::default())
         .owns_with(routes, httproute_api_resource(), watcher::Config::default())
+        .shutdown_on_signal()
         .run(
             reconcile::<
                 OperatorApplication<
