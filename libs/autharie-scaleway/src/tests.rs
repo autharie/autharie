@@ -1,7 +1,8 @@
 use std::{
+    cell::RefCell,
     io,
     sync::{
-        Arc, Mutex, OnceLock,
+        Mutex, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -34,7 +35,6 @@ use httpmock::{
     MockServer,
     prelude::HttpMockRequest,
 };
-use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 use crate::{
@@ -664,12 +664,15 @@ async fn teardown_after_a_crash_deletes_exactly_what_was_recorded() {
     );
 }
 
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+thread_local! {
+    static LOGS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
-impl io::Write for Capture {
+struct ThreadLogs;
+
+impl io::Write for ThreadLogs {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("capture lock").extend_from_slice(buf);
+        LOGS.with_borrow_mut(|logs| logs.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -678,32 +681,26 @@ impl io::Write for Capture {
     }
 }
 
-impl<'a> MakeWriter<'a> for Capture {
-    type Writer = Capture;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-static CAPTURE: OnceLock<Capture> = OnceLock::new();
-
-fn capture() -> &'static Capture {
-    CAPTURE.get_or_init(|| {
-        let capture = Capture::default();
+/// One subscriber for the whole test binary, because a scoped one misses events when other
+/// tests register the same callsites at the same time. It writes to the thread the event
+/// happened on, and a `#[tokio::test]` runs everything it does on its own.
+fn capture() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
+            .with_writer(|| ThreadLogs)
             .with_max_level(tracing::Level::TRACE)
             .with_ansi(false)
             .finish();
         tracing::subscriber::set_global_default(subscriber).ok();
-        capture
-    })
+    });
 }
 
 #[tokio::test]
 async fn no_secret_reaches_a_log_line_or_an_error() {
-    let capture = capture();
+    capture();
+    // `--test-threads=1` runs every test on the same thread.
+    LOGS.take();
 
     let ok_server = mock_server().await;
     mock_creation(&ok_server);
@@ -743,8 +740,12 @@ async fn no_secret_reaches_a_log_line_or_an_error() {
         .await
         .expect_err("malformed");
 
-    let logs = String::from_utf8(capture.0.lock().expect("capture lock").clone()).expect("utf8");
-    assert!(logs.contains("private network created"), "logs: {logs:?}");
+    let logs = String::from_utf8(LOGS.take()).expect("utf8");
+    assert_eq!(
+        logs.matches("private network created").count(),
+        1,
+        "only what this test does is captured"
+    );
     for forbidden in [SECRET_KEY, "SCWACCESSKEY", "KUBECONFIGTOKEN"] {
         assert!(!logs.contains(forbidden), "log leaks {forbidden}");
         assert!(!format!("{error} {error:?}").contains(forbidden));

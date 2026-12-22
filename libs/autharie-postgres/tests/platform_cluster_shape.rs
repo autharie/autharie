@@ -201,21 +201,20 @@ async fn a_pending_shape_counts_with_the_larger_of_the_two_maxima() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_checks_of_the_fleet_cap_never_run_at_the_same_time() {
-    let Some(pool) = pool().await else {
+    // One connection each: on a shared one the second would wait for the connection, and the
+    // lock would go untested.
+    let (Some(pool), Some(other)) = (pool().await, pool().await) else {
         return;
     };
 
-    let holder = {
-        let pool = pool.clone();
-        tokio::spawn(async move {
-            autharie_persistence::with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
-                PostgresDataPlaneRepository::new(&tx).nodes_in_use().await?;
-                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                Ok(())
-            })
-            .await
+    let holder = tokio::spawn(async move {
+        autharie_persistence::with_tx(&other, db_error, async |tx: SharedTx<'_>| {
+            PostgresDataPlaneRepository::new(&tx).nodes_in_use().await?;
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            Ok(())
         })
-    };
+        .await
+    });
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     let started = std::time::Instant::now();
@@ -224,14 +223,14 @@ async fn two_checks_of_the_fleet_cap_never_run_at_the_same_time() {
     })
     .await
     .expect("the second check ran");
+    let waited = started.elapsed();
 
     holder
         .await
         .expect("the first check finished")
         .expect("the first check ran");
     assert!(
-        started.elapsed() >= std::time::Duration::from_millis(300),
-        "the second check did not wait for the first: {:?}",
-        started.elapsed()
+        waited >= std::time::Duration::from_millis(300),
+        "the second check did not wait for the first: {waited:?}"
     );
 }

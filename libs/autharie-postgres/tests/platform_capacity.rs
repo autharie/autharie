@@ -240,7 +240,9 @@ async fn place_one(
 /// @spec-capacity-5
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_creations_for_the_last_place_place_exactly_one() {
-    let Some(pool) = pool().await else {
+    // One connection each: on a shared one the second would wait for the connection, and the
+    // lock would go untested.
+    let (Some(pool), Some(other)) = (pool().await, pool().await) else {
         return;
     };
     let region = region_of(&format!("capacity-race-{}", Uuid::new_v4()));
@@ -254,7 +256,7 @@ async fn two_creations_for_the_last_place_place_exactly_one() {
 
     let pause = std::time::Duration::from_millis(300);
     let first = tokio::spawn(place_one(pool.clone(), region.clone(), pause));
-    let second = tokio::spawn(place_one(pool.clone(), region.clone(), pause));
+    let second = tokio::spawn(place_one(other, region.clone(), pause));
     let placed = [
         first.await.expect("joined").expect("ran"),
         second.await.expect("joined").expect("ran"),
