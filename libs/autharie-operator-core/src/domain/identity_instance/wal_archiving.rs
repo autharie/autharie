@@ -1,8 +1,9 @@
 //! What CloudNativePG says about WAL archiving, carried onto the instance.
 //!
 //! A database that cannot archive keeps every WAL segment it could not ship,
-//! and the volume fills in about a day. CloudNativePG knows within a minute
-//! and says so on its `Cluster`, where nobody looks.
+//! and the volume fills: in about a day for 5 GiB, in under five hours for
+//! 1 GiB (ADR 0023). CloudNativePG knows within a minute and says so on its
+//! `Cluster`, where nobody looks.
 
 use autharie_crds::common::constants::CONDITION_ARCHIVING_HEALTHY;
 use autharie_crds::common::types::{Condition, ConditionStatus};
@@ -16,7 +17,7 @@ const MESSAGE_LIMIT: usize = 512;
 
 /// One failed upload is an object store hiccup that the next one usually
 /// clears. A quarter of an hour is a configuration that is wrong, and still
-/// leaves about a day before the volume is full.
+/// leaves about four hours before the smallest volume is full.
 pub const FAILING_FOR: Duration = Duration::minutes(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

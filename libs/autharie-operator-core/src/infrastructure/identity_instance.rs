@@ -3167,6 +3167,8 @@ async fn route_ready_or_unexposed(
     Ok(route_is_ready(route.data.get("status")))
 }
 
+/// No `walStorage`: a separate WAL volume does not keep the database up when
+/// archiving fails (ADR 0023).
 fn cnpg_base_spec(managed_cluster: &ManagedClusterConfig) -> serde_json::Map<String, Value> {
     let mut spec = serde_json::Map::new();
     spec.insert("instances".to_string(), json!(managed_cluster.instances));
