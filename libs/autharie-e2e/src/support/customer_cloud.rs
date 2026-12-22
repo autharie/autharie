@@ -228,7 +228,7 @@ impl DeploymentRepository for Platform {
     async fn record_first_run(
         &self,
         _: &autharie_domain::deployments::DeploymentId,
-        _: DateTime<Utc>,
+        _: Option<DateTime<Utc>>,
     ) -> Result<(), CoreError> {
         Ok(())
     }

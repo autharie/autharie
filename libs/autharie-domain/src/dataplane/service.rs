@@ -540,18 +540,24 @@ where
             }
         };
 
+        let deployment_id = deployment.id;
+        let ran = matches!(
+            command.outcome,
+            DeploymentOutcome::Running | DeploymentOutcome::RolledBack
+        ) && !matches!(
+            deployment.status,
+            DeploymentStatus::Deleting | DeploymentStatus::Deleted
+        );
+
         if changed {
-            let ran = matches!(
-                command.outcome,
-                DeploymentOutcome::Running | DeploymentOutcome::RolledBack
-            );
-            let deployment_id = deployment.id;
             self.deployment_repository.update(deployment).await?;
-            if ran {
-                self.deployment_repository
-                    .record_first_run(&deployment_id, now)
-                    .await?;
-            }
+        }
+        if ran {
+            // A report that moves nothing comes from a deployment that was
+            // already running, for how long it does not say.
+            self.deployment_repository
+                .record_first_run(&deployment_id, changed.then_some(now))
+                .await?;
         }
 
         Ok(changed)
@@ -2024,7 +2030,7 @@ mod tests {
 
     fn recording_first_runs(
         deployment: &Deployment,
-        recorded: Arc<Mutex<Vec<DeploymentId>>>,
+        recorded: Arc<Mutex<Vec<(DeploymentId, bool)>>>,
     ) -> DataPlaneServiceImpl<
         MockDataPlaneRepository,
         MockDeploymentRepository,
@@ -2045,8 +2051,8 @@ mod tests {
             .returning(|_| Box::pin(async { Ok(()) }));
         deployments
             .expect_record_first_run()
-            .returning(move |id, _| {
-                recorded.lock().unwrap().push(*id);
+            .returning(move |id, at| {
+                recorded.lock().unwrap().push((*id, at.is_some()));
                 Box::pin(async { Ok(()) })
             });
         DataPlaneServiceImpl::new(
@@ -2074,11 +2080,11 @@ mod tests {
             .expect("herald may report");
 
         assert!(changed);
-        assert_eq!(*recorded.lock().unwrap(), [deployment.id]);
+        assert_eq!(*recorded.lock().unwrap(), [(deployment.id, true)]);
     }
 
     #[tokio::test]
-    async fn a_running_report_that_changes_nothing_records_nothing() {
+    async fn a_running_report_that_changes_nothing_records_a_run_without_a_date() {
         let mut deployment = deleting_deployment(DataPlaneId(Uuid::new_v4()));
         deployment.status = crate::deployments::DeploymentStatus::Successful;
         let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -2092,6 +2098,22 @@ mod tests {
             .expect("herald may report");
 
         assert!(!changed);
+        assert_eq!(*recorded.lock().unwrap(), [(deployment.id, false)]);
+    }
+
+    #[tokio::test]
+    async fn a_running_report_about_a_deletion_records_no_run() {
+        let deployment = deleting_deployment(DataPlaneId(Uuid::new_v4()));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+
+        recording_first_runs(&deployment, recorded.clone())
+            .report_outcome(
+                identity("service-account-herald-service"),
+                running_report(&deployment),
+            )
+            .await
+            .expect("herald may report");
+
         assert!(recorded.lock().unwrap().is_empty());
     }
 

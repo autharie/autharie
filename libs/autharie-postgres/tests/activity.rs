@@ -588,6 +588,62 @@ async fn provisioning_is_the_median_time_to_first_run_of_each_bucket() {
 }
 
 #[tokio::test]
+async fn a_first_run_older_than_the_checks_it_was_read_from_has_no_date() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let outcome: Result<(), CoreError> = in_scratch_tx(&pool, map_err, async |tx| {
+        let seed = seed(&tx).await?;
+        let filled: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT installed_on FROM _sqlx_migrations WHERE version = 20270101000007",
+        )
+        .fetch_one(&mut ***tx.lock().await)
+        .await
+        .map_err(map_err)?;
+        let days = Duration::days;
+
+        let mut kept = Vec::new();
+        for (created_at, first_running_at) in [
+            (filled - days(40), filled - days(31)),
+            (filled - days(20), filled - days(19)),
+            (filled - days(40), filled + days(1)),
+        ] {
+            let deployment = a_deployment(&tx, &seed, created_at).await?;
+            a_first_run(&tx, deployment, first_running_at).await?;
+            kept.push(deployment);
+        }
+
+        let mut guard = tx.lock().await;
+        sqlx::raw_sql(include_str!(
+            "../../autharie-core/migrations/20270101000021_unknown_first_runs.up.sql"
+        ))
+        .execute(&mut ***guard)
+        .await
+        .map_err(map_err)?;
+
+        let mut dated = Vec::new();
+        for deployment in kept {
+            let known: bool = sqlx::query_scalar(
+                "SELECT first_running_at IS NOT NULL FROM deployment_first_runs \
+                 WHERE deployment_id = $1",
+            )
+            .bind(deployment)
+            .fetch_one(&mut ***guard)
+            .await
+            .map_err(map_err)?;
+            dated.push(known);
+        }
+
+        assert_eq!(dated, [false, true, true]);
+        Ok(())
+    })
+    .await;
+
+    outcome.unwrap();
+}
+
+#[tokio::test]
 async fn the_snapshot_can_start_a_read_only_transaction() {
     let Some(pool) = pool().await else {
         return;

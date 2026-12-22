@@ -28,8 +28,8 @@ async fn a_second_running_report_keeps_the_first_timestamp() {
         let first = Utc::now() - Duration::days(2);
         let second = Utc::now();
 
-        repository.record_first_run(&id, first).await?;
-        repository.record_first_run(&id, second).await?;
+        repository.record_first_run(&id, Some(first)).await?;
+        repository.record_first_run(&id, Some(second)).await?;
 
         let mut guard = tx.lock().await;
         let rows: Vec<(DateTime<Utc>,)> = sqlx::query_as(

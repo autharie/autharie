@@ -363,7 +363,7 @@ impl DeploymentRepository for PostgresDeploymentRepository<'_> {
     async fn record_first_run(
         &self,
         id: &DeploymentId,
-        at: DateTime<Utc>,
+        at: Option<DateTime<Utc>>,
     ) -> Result<(), CoreError> {
         let mut tx = self.tx.lock().await;
         sqlx::query!(
