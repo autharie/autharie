@@ -36,6 +36,25 @@ async fn servers<'a>(server: &'a MockServer, secret_key: &str) -> Mock<'a> {
         .await
 }
 
+async fn empty_account<'a>(server: &'a MockServer) -> Vec<Mock<'a>> {
+    let mut listings = Vec::new();
+    for (path, key) in [
+        (NETWORKS.to_string(), "private_networks"),
+        (format!("{BASE}/clusters"), "clusters"),
+        (format!("{BASE}/clusters/cl-1/pools"), "pools"),
+    ] {
+        listings.push(
+            server
+                .mock_async(|when, then| {
+                    when.method(GET).path(path);
+                    then.status(200).json_body(json!({ key: [] }));
+                })
+                .await,
+        );
+    }
+    listings
+}
+
 async fn network<'a>(server: &'a MockServer) -> Mock<'a> {
     server
         .mock_async(|when, then| {
@@ -110,6 +129,7 @@ pub async fn creation<'a>(
     }
 
     let mut others = vec![servers(server, secret_key).await, versions(server).await];
+    others.extend(empty_account(server).await);
     let network = network(server).await;
     let cluster = server
         .mock_async(|when, then| {
@@ -209,11 +229,12 @@ impl Refusal<'_> {
 }
 
 pub async fn quota_refusal<'a>(server: &'a MockServer, secret_key: &str) -> Refusal<'a> {
-    let others = vec![
+    let mut others = vec![
         servers(server, secret_key).await,
         network(server).await,
         versions(server).await,
     ];
+    others.extend(empty_account(server).await);
     let cluster_attempts = server
         .mock_async(|when, then| {
             when.method(POST).path(format!("{BASE}/clusters"));
@@ -239,6 +260,7 @@ pub struct Teardown<'a> {
     pool: Mock<'a>,
     cluster: Mock<'a>,
     network: Mock<'a>,
+    listings: Vec<Mock<'a>>,
     gone: Mock<'a>,
 }
 
@@ -263,10 +285,14 @@ impl Teardown<'_> {
         self.cluster.delete_async().await;
         self.network.delete_async().await;
         self.gone.delete_async().await;
+        for mock in &self.listings {
+            mock.delete_async().await;
+        }
     }
 }
 
 pub async fn teardown(server: &MockServer) -> Teardown<'_> {
+    let listings = empty_account(server).await;
     let pool = server
         .mock_async(|when, then| {
             when.method(DELETE).path(format!("{BASE}/pools/pool-1"));
@@ -299,6 +325,7 @@ pub async fn teardown(server: &MockServer) -> Teardown<'_> {
         pool,
         cluster,
         network,
+        listings,
         gone,
     }
 }

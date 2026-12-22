@@ -6,7 +6,7 @@ use autharie_domain::{
         blueprint::ClusterBlueprint,
         bootstrap::{BootstrapRequest, BootstrapTarget, ClusterBootstrapper},
         cluster_profile::{ClusterProfile, ProfileError},
-        credential::{CloudCredentialId, CloudCredentialStore, SecretString},
+        credential::{CloudCredentialId, CloudCredentialStore, CredentialError, SecretString},
         herald_identity::HeraldBinding,
         inventory::{ClusterInventory, ProvisionedResource, ResourceKind},
         ports::DataPlaneRepository,
@@ -20,7 +20,8 @@ use autharie_domain::{
     generate_uuid_v7,
     organisation::OrganisationId,
 };
-use serde_json::json;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
@@ -29,9 +30,10 @@ use crate::{
     error::{ApiError, ScalewayError},
     http::{Http, Session},
     layout::Layout,
+    listing::{Listing, plane_tag},
     models::{
         Cluster, ClusterTypeList, Gateway, GatewayIp, GatewayNetwork, GatewayTypeList, Pool,
-        PrivateNetwork, SecurityGroupEnvelope, ServerTypeList, Status, VersionList,
+        PrivateNetwork, SecurityGroup, SecurityGroupRuleList, ServerTypeList, Status, VersionList,
     },
 };
 
@@ -43,6 +45,7 @@ const STATUS_FAILED: &str = "failed";
 const STATUS_GATEWAY_RUNNING: &str = "running";
 const CLUSTER_TYPE_SHORTAGE: &str = "shortage";
 const POOL_NAME: &str = "autharie-pool";
+const ADOPT_ATTEMPTS: u32 = 4;
 const NODE_INGRESS_PORTS: [u16; 2] = [80, 443];
 
 pub struct ScalewayProvisioner<S, I, R, B> {
@@ -87,7 +90,16 @@ impl<'a> Build<'a> {
 }
 
 fn tags_for(id: &DataPlaneId) -> [String; 2] {
-    ["autharie".to_string(), format!("data-plane-{id}")]
+    ["autharie".to_string(), plane_tag(id)]
+}
+
+struct Creation<'a> {
+    what: &'static str,
+    path: String,
+    body: &'a Value,
+    /// The key the created resource is wrapped in, when the answer wraps it.
+    envelope: Option<&'static str>,
+    siblings: Listing,
 }
 
 struct PoolSpec<'a> {
@@ -231,23 +243,94 @@ where
         }
     }
 
+    /// Creates a resource, or takes over the one an earlier attempt created
+    /// without being able to record it.
+    async fn create_or_adopt<T: DeserializeOwned>(
+        &self,
+        session: &Session<'_>,
+        data_plane_id: &DataPlaneId,
+        creation: Creation<'_>,
+    ) -> Result<T, CoreError> {
+        let Creation {
+            what,
+            path,
+            body,
+            envelope,
+            siblings,
+        } = creation;
+        let step = format!("create the {what}");
+
+        let existing = siblings
+            .fetch(session)
+            .await
+            .map_err(|error| failure(&format!("look for the {what}"), error))?;
+        let created = if let Some(found) = existing.into_iter().next() {
+            warn!(%data_plane_id, what, "adopting a resource an earlier attempt created");
+            found
+        } else {
+            match session.post::<Value, _>(&path, body).await {
+                Ok(mut answer) => match envelope {
+                    Some(key) => answer[key].take(),
+                    None => answer,
+                },
+                Err(error) if error.is_transient() => {
+                    let Some(found) = self.find_unanswered(session, what, &siblings).await else {
+                        return Err(failure(&step, error));
+                    };
+                    warn!(%data_plane_id, what, %error, "the creation went unanswered but the resource exists, adopting it");
+                    found
+                }
+                Err(error) => return Err(failure(&step, error)),
+            }
+        };
+        serde_json::from_value(created)
+            .map_err(|error| failure(&step, ApiError::Decode(error.to_string())))
+    }
+
+    async fn find_unanswered(
+        &self,
+        session: &Session<'_>,
+        what: &str,
+        siblings: &Listing,
+    ) -> Option<Value> {
+        for attempt in 0..ADOPT_ATTEMPTS {
+            if attempt > 0 {
+                sleep(self.config.poll_interval).await;
+            }
+            match siblings.fetch(session).await {
+                Ok(found) if found.is_empty() => {}
+                Ok(found) => return found.into_iter().next(),
+                Err(error) => {
+                    warn!(what, %error, "looking for a resource whose creation went unanswered failed");
+                }
+            }
+        }
+        None
+    }
+
     async fn create_network(
         &self,
         session: &Session<'_>,
         layout: &Layout,
         build: &Build<'_>,
     ) -> Result<String, CoreError> {
-        let network: PrivateNetwork = session
-            .post(
-                &layout.private_networks(),
-                &json!({
-                    "name": build.name,
-                    "project_id": session.project_id,
-                    "tags": build.tags,
-                }),
+        let network: PrivateNetwork = self
+            .create_or_adopt(
+                session,
+                build.id,
+                Creation {
+                    what: "private network",
+                    path: layout.private_networks(),
+                    body: &json!({
+                        "name": build.name,
+                        "project_id": session.project_id,
+                        "tags": build.tags,
+                    }),
+                    envelope: None,
+                    siblings: Listing::private_networks(session, layout, build.id),
+                },
             )
-            .await
-            .map_err(|error| failure("create the private network", error))?;
+            .await?;
         self.record_created(
             session,
             layout,
@@ -334,21 +417,26 @@ where
         layout: &Layout,
         build: &Build<'_>,
     ) -> Result<String, CoreError> {
-        let created: SecurityGroupEnvelope = session
-            .post(
-                &layout.security_groups(),
-                &json!({
-                    "name": build.name,
-                    "project": session.project_id,
-                    "inbound_default_policy": "drop",
-                    "outbound_default_policy": "accept",
-                    "stateful": true,
-                    "tags": build.tags,
-                }),
+        let SecurityGroup { id } = self
+            .create_or_adopt(
+                session,
+                build.id,
+                Creation {
+                    what: "security group",
+                    path: layout.security_groups(),
+                    body: &json!({
+                        "name": build.name,
+                        "project": session.project_id,
+                        "inbound_default_policy": "drop",
+                        "outbound_default_policy": "accept",
+                        "stateful": true,
+                        "tags": build.tags,
+                    }),
+                    envelope: Some("security_group"),
+                    siblings: Listing::security_groups(session, layout, build.id),
+                },
             )
-            .await
-            .map_err(|error| failure("create the security group", error))?;
-        let id = created.security_group.id;
+            .await?;
         self.record_created(
             session,
             layout,
@@ -359,7 +447,14 @@ where
             },
         )
         .await?;
+        let opened: SecurityGroupRuleList = session
+            .get(&layout.security_group_rules(&id), &[])
+            .await
+            .map_err(|error| failure("read the security group", error))?;
         for port in NODE_INGRESS_PORTS {
+            if opened.rules.iter().any(|rule| rule.opens(port)) {
+                continue;
+            }
             let _: serde_json::Value = session
                 .post(
                     &layout.security_group_rules(&id),
@@ -388,16 +483,22 @@ where
     ) -> Result<Built, CoreError> {
         let network_id = self.create_network(session, layout, build).await?;
 
-        let ip: GatewayIp = session
-            .post(
-                &layout.gateway_ips(),
-                &json!({
-                    "project_id": session.project_id,
-                    "tags": build.tags,
-                }),
+        let ip: GatewayIp = self
+            .create_or_adopt(
+                session,
+                build.id,
+                Creation {
+                    what: "gateway address",
+                    path: layout.gateway_ips(),
+                    body: &json!({
+                        "project_id": session.project_id,
+                        "tags": build.tags,
+                    }),
+                    envelope: None,
+                    siblings: Listing::gateway_ips(session, layout, build.id),
+                },
             )
-            .await
-            .map_err(|error| failure("reserve the gateway address", error))?;
+            .await?;
         self.record_created(
             session,
             layout,
@@ -416,21 +517,27 @@ where
         })?;
         info!(data_plane_id = %build.id, "gateway address reserved");
 
-        let gateway: Gateway = session
-            .post(
-                &layout.gateways(),
-                &json!({
-                    "project_id": session.project_id,
-                    "name": build.name,
-                    "tags": build.tags,
-                    "type": spec.gateway_type,
-                    "ip_id": ip.id,
-                    "enable_smtp": false,
-                    "enable_bastion": false,
-                }),
+        let gateway: Gateway = self
+            .create_or_adopt(
+                session,
+                build.id,
+                Creation {
+                    what: "public gateway",
+                    path: layout.gateways(),
+                    body: &json!({
+                        "project_id": session.project_id,
+                        "name": build.name,
+                        "tags": build.tags,
+                        "type": spec.gateway_type,
+                        "ip_id": ip.id,
+                        "enable_smtp": false,
+                        "enable_bastion": false,
+                    }),
+                    envelope: None,
+                    siblings: Listing::gateways(session, layout, build.id),
+                },
             )
-            .await
-            .map_err(|error| failure("create the public gateway", error))?;
+            .await?;
         self.record_created(
             session,
             layout,
@@ -451,18 +558,24 @@ where
         .await?;
         info!(data_plane_id = %build.id, "public gateway running");
 
-        let attachment: GatewayNetwork = session
-            .post(
-                &layout.gateway_networks(),
-                &json!({
-                    "gateway_id": gateway.id,
-                    "private_network_id": network_id,
-                    "enable_masquerade": true,
-                    "push_default_route": true,
-                }),
+        let attachment: GatewayNetwork = self
+            .create_or_adopt(
+                session,
+                build.id,
+                Creation {
+                    what: "gateway network",
+                    path: layout.gateway_networks(),
+                    body: &json!({
+                        "gateway_id": gateway.id,
+                        "private_network_id": network_id,
+                        "enable_masquerade": true,
+                        "push_default_route": true,
+                    }),
+                    envelope: None,
+                    siblings: Listing::gateway_networks(layout, &gateway.id),
+                },
             )
-            .await
-            .map_err(|error| failure("attach the public gateway", error))?;
+            .await?;
         self.record_created(
             session,
             layout,
@@ -521,21 +634,27 @@ where
     ) -> Result<(HeraldBinding, String), CoreError> {
         let id = build.id;
         let version = self.kubernetes_version(session, layout).await?;
-        let cluster: Cluster = session
-            .post(
-                &layout.clusters(),
-                &json!({
-                    "name": build.name,
-                    "type": control_plane,
-                    "version": version,
-                    "cni": self.config.cni,
-                    "project_id": session.project_id,
-                    "private_network_id": network_id,
-                    "tags": build.tags,
-                }),
+        let cluster: Cluster = self
+            .create_or_adopt(
+                session,
+                id,
+                Creation {
+                    what: "cluster",
+                    path: layout.clusters(),
+                    body: &json!({
+                        "name": build.name,
+                        "type": control_plane,
+                        "version": version,
+                        "cni": self.config.cni,
+                        "project_id": session.project_id,
+                        "private_network_id": network_id,
+                        "tags": build.tags,
+                    }),
+                    envelope: None,
+                    siblings: Listing::clusters(session, layout, id),
+                },
             )
-            .await
-            .map_err(|error| failure("create the cluster", error))?;
+            .await?;
         self.record_created(
             session,
             layout,
@@ -567,10 +686,19 @@ where
         if let Some(security_group) = pool.security_group {
             pool_body["security_group_id"] = json!(security_group);
         }
-        let created: Pool = session
-            .post(&layout.pools(&cluster.id), &pool_body)
-            .await
-            .map_err(|error| failure("create the node pool", error))?;
+        let created: Pool = self
+            .create_or_adopt(
+                session,
+                id,
+                Creation {
+                    what: "node pool",
+                    path: layout.pools(&cluster.id),
+                    body: &pool_body,
+                    envelope: None,
+                    siblings: Listing::pools(layout, &cluster.id, id),
+                },
+            )
+            .await?;
         self.record_created(
             session,
             layout,
@@ -763,8 +891,9 @@ where
     ) -> Result<(), CoreError> {
         let token = generate_uuid_v7().simple().to_string();
         let tags = tags_for(id);
+        let name = format!("{POOL_NAME}-{}", &token[token.len() - 8..]);
         let mut body = json!({
-            "name": format!("{POOL_NAME}-{}", &token[token.len() - 8..]),
+            "name": name,
             "node_type": shape.node_type,
             "size": shape.min_nodes,
             "autoscaling": shape.autoscaling(),
@@ -780,10 +909,19 @@ where
             body["min_size"] = json!(shape.min_nodes);
             body["max_size"] = json!(shape.max_nodes);
         }
-        let created: Pool = session
-            .post(&layout.pools(home.cluster_id), &body)
-            .await
-            .map_err(|error| failure("create the node pool", error))?;
+        let created: Pool = self
+            .create_or_adopt(
+                session,
+                id,
+                Creation {
+                    what: "node pool",
+                    path: layout.pools(home.cluster_id),
+                    body: &body,
+                    envelope: None,
+                    siblings: Listing::pools(layout, home.cluster_id, id).named(&name),
+                },
+            )
+            .await?;
         let new = ProvisionedResource {
             kind: ResourceKind::NodePool,
             provider_id: created.id.clone(),
@@ -819,6 +957,7 @@ where
         session: &Session<'_>,
         layout: &Layout,
         id: &DataPlaneId,
+        cluster_id: &str,
         resources: &[ProvisionedResource],
         shape: &ClusterShape,
     ) -> Result<(ProvisionedResource, Pool), CoreError> {
@@ -849,13 +988,115 @@ where
             )));
         }
         let kept = live.swap_remove(keep);
-        let leftovers: Vec<ProvisionedResource> =
+        let mut leftovers: Vec<ProvisionedResource> =
             live.into_iter().map(|(resource, _)| resource).collect();
+        leftovers.extend(
+            self.record_strays(
+                session,
+                id,
+                ResourceKind::NodePool,
+                &Listing::pools(layout, cluster_id, id),
+                resources,
+            )
+            .await?,
+        );
         if !leftovers.is_empty() {
             warn!(data_plane_id = %id, count = leftovers.len(), "releasing node pools left by an earlier reshape");
             self.teardown(session, layout, id, leftovers).await?;
         }
         Ok(kept)
+    }
+
+    /// Records the resources of one kind that carry the tag of this data plane
+    /// and are missing from `known`, so that a deletion that fails is retried.
+    async fn record_strays(
+        &self,
+        session: &Session<'_>,
+        id: &DataPlaneId,
+        kind: ResourceKind,
+        listing: &Listing,
+        known: &[ProvisionedResource],
+    ) -> Result<Vec<ProvisionedResource>, CoreError> {
+        let found = listing
+            .fetch(session)
+            .await
+            .map_err(|error| failure("look for unrecorded resources", error))?;
+        let mut strays = Vec::new();
+        for provider_id in found.iter().filter_map(|item| item["id"].as_str()) {
+            let stray = ProvisionedResource {
+                kind,
+                provider_id: provider_id.to_string(),
+            };
+            if known.contains(&stray) {
+                continue;
+            }
+            warn!(data_plane_id = %id, kind = kind.as_str(), provider_id, "found an unrecorded resource");
+            self.inventory.record(id, &stray).await?;
+            strays.push(stray);
+        }
+        Ok(strays)
+    }
+
+    async fn sweep(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        id: &DataPlaneId,
+        account: &Account,
+        known: &[ProvisionedResource],
+    ) -> Result<Vec<ProvisionedResource>, CoreError> {
+        let mut listings = vec![
+            (
+                ResourceKind::Cluster,
+                Listing::clusters(session, layout, id),
+            ),
+            (
+                ResourceKind::PrivateNetwork,
+                Listing::private_networks(session, layout, id),
+            ),
+        ];
+        if matches!(account, Account::Platform) {
+            listings.extend([
+                (
+                    ResourceKind::SecurityGroup,
+                    Listing::security_groups(session, layout, id),
+                ),
+                (
+                    ResourceKind::GatewayIp,
+                    Listing::gateway_ips(session, layout, id),
+                ),
+                (
+                    ResourceKind::PublicGateway,
+                    Listing::gateways(session, layout, id),
+                ),
+            ]);
+        }
+        let mut strays = Vec::new();
+        for (kind, listing) in &listings {
+            strays.extend(
+                self.record_strays(session, id, *kind, listing, known)
+                    .await?,
+            );
+        }
+        let gateways: Vec<String> = known
+            .iter()
+            .chain(&strays)
+            .filter(|resource| resource.kind == ResourceKind::PublicGateway)
+            .map(|resource| resource.provider_id.clone())
+            .collect();
+        for gateway_id in gateways {
+            strays.extend(
+                self.record_strays(
+                    session,
+                    id,
+                    ResourceKind::GatewayNetwork,
+                    &Listing::gateway_networks(layout, &gateway_id),
+                    known,
+                )
+                .await?,
+            );
+        }
+        Ok(strays)
     }
 
     async fn teardown(
@@ -941,11 +1182,27 @@ where
         )))
     }
 
+    async fn release(
+        &self,
+        id: &DataPlaneId,
+        mut resources: Vec<ProvisionedResource>,
+    ) -> Result<(), CoreError> {
+        let (account, region) = self.locate(id).await?;
+        let session = self.session(&account).await?;
+        let layout = Layout::new(&self.config, region.as_str());
+        let strays = self
+            .sweep(&session, &layout, id, &account, &resources)
+            .await?;
+        resources.extend(strays);
+        self.teardown(&session, &layout, id, resources).await
+    }
+
     async fn finish(
         &self,
         session: &Session<'_>,
         layout: &Layout,
         id: &DataPlaneId,
+        account: &Account,
         capacity: Capacity,
         outcome: Result<Built, CoreError>,
     ) -> Result<ProvisionedCluster, CoreError> {
@@ -958,15 +1215,29 @@ where
             }),
             Err(error) => {
                 warn!(data_plane_id = %id, %error, "provisioning failed, rolling back");
-                self.rollback(session, layout, id).await;
+                self.rollback(session, layout, id, account).await;
                 Err(error)
             }
         }
     }
 
-    async fn rollback(&self, session: &Session<'_>, layout: &Layout, id: &DataPlaneId) {
+    async fn rollback(
+        &self,
+        session: &Session<'_>,
+        layout: &Layout,
+        id: &DataPlaneId,
+        account: &Account,
+    ) {
         let outcome = match self.inventory.unreleased(id).await {
-            Ok(resources) => self.teardown(session, layout, id, resources).await,
+            Ok(mut resources) => {
+                match self.sweep(session, layout, id, account, &resources).await {
+                    Ok(strays) => resources.extend(strays),
+                    Err(error) => {
+                        warn!(data_plane_id = %id, %error, "looking for unrecorded resources failed");
+                    }
+                }
+                self.teardown(session, layout, id, resources).await
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = outcome {
@@ -1010,7 +1281,8 @@ where
                 profile,
                 ..
             } => {
-                let session = self.open(&credential_id).await?;
+                let account = Account::Customer(credential_id);
+                let session = self.session(&account).await?;
                 let capacity = self
                     .capacity(
                         &session,
@@ -1023,8 +1295,15 @@ where
                 let outcome = self
                     .build_customer(&session, &layout, &build, &profile)
                     .await;
-                self.finish(&session, &layout, &data_plane_id, capacity, outcome)
-                    .await
+                self.finish(
+                    &session,
+                    &layout,
+                    &data_plane_id,
+                    &account,
+                    capacity,
+                    outcome,
+                )
+                .await
             }
             ProvisionTarget::Platform {
                 blueprint, shape, ..
@@ -1054,21 +1333,29 @@ where
                     };
                     self.build_platform(&session, &layout, &build, &spec).await
                 };
-                self.finish(&session, &layout, &data_plane_id, capacity, outcome)
-                    .await
+                self.finish(
+                    &session,
+                    &layout,
+                    &data_plane_id,
+                    &Account::Platform,
+                    capacity,
+                    outcome,
+                )
+                .await
             }
         }
     }
 
     async fn deprovision(&self, id: &DataPlaneId) -> Result<(), CoreError> {
         let resources = self.inventory.unreleased(id).await?;
-        if resources.is_empty() {
-            return Ok(());
+        let nothing_recorded = resources.is_empty();
+        match self.release(id, resources).await {
+            Err(error) if nothing_recorded && is_out_of_reach(&error) => {
+                warn!(data_plane_id = %id, %error, "nothing is recorded for this data plane and its account cannot be searched, it counts as released");
+                Ok(())
+            }
+            outcome => outcome,
         }
-        let (account, region) = self.locate(id).await?;
-        let session = self.session(&account).await?;
-        let layout = Layout::new(&self.config, region.as_str());
-        self.teardown(&session, &layout, id, resources).await
     }
 
     async fn resize(&self, id: &DataPlaneId, profile: &ClusterProfile) -> Result<(), CoreError> {
@@ -1193,7 +1480,14 @@ where
             .await?;
 
         let (old, pool) = self
-            .live_pool(&session, &layout, id, &resources, shape)
+            .live_pool(
+                &session,
+                &layout,
+                id,
+                &cluster.provider_id,
+                &resources,
+                shape,
+            )
             .await?;
         if pool.node_type == shape.node_type {
             self.patch_platform_pool(&session, &layout, &cluster.provider_id, &pool, shape)
@@ -1232,6 +1526,24 @@ fn failure(step: &str, error: ApiError) -> CoreError {
             other => CoreError::InternalError(format!("scaleway could not {step}: {other}")),
         }
     }
+}
+
+/// Whether an account cannot be reached for good: trying again later gives the
+/// same answer.
+fn is_out_of_reach(error: &CoreError) -> bool {
+    matches!(
+        error,
+        CoreError::DataPlaneNotFound { .. }
+            | CoreError::ProvisioningUnavailable { .. }
+            | CoreError::Provision(
+                ProvisionError::CredentialRejected | ProvisionError::RegionUnavailable
+            )
+            | CoreError::Credential(
+                CredentialError::Invalid
+                    | CredentialError::NotFound { .. }
+                    | CredentialError::NotEnabled
+            )
+    )
 }
 
 fn provider(reason: String) -> CoreError {
