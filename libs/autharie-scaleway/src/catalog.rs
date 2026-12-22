@@ -19,7 +19,7 @@ use crate::{
     error::{ApiError, ScalewayError},
     http::{Http, Session},
     layout::Layout,
-    models::{ClusterTypeList, Product, ProductList, ServerTypeList},
+    models::{ClusterTypeList, Product, ProductList},
 };
 
 const HOURS_PER_MONTH: f64 = 720.0;
@@ -53,8 +53,8 @@ impl<S: CloudCredentialStore> ScalewayCatalog<S> {
             .get(&layout.cluster_types(), &[])
             .await
             .map_err(|error| catalog_error(error, region))?;
-        let servers: ServerTypeList = session
-            .get(&layout.server_types(), &[])
+        let servers = session
+            .server_types(&layout.server_types())
             .await
             .map_err(|error| catalog_error(error, region))?;
         let prices = self.control_plane_prices(session, region).await;
@@ -89,7 +89,6 @@ impl<S: CloudCredentialStore> ScalewayCatalog<S> {
             .collect();
 
         let mut node_types: Vec<NodeOffer> = servers
-            .servers
             .into_iter()
             .filter(|(_, server)| server.ram >= self.config.min_node_memory_bytes)
             .filter_map(|(name, server)| {
@@ -184,18 +183,14 @@ impl PlatformNodeCatalog for ScalewayPlatformCatalog {
         let session = Session::platform(&self.http, &platform.account)?;
         let layout = Layout::new(&self.config, region.as_str());
 
-        let servers: ServerTypeList =
-            session
-                .get(&layout.server_types(), &[])
-                .await
-                .map_err(|error| {
-                    CoreError::InternalError(format!(
-                        "scaleway could not list the node types: {error}"
-                    ))
-                })?;
+        let servers = session
+            .server_types(&layout.server_types())
+            .await
+            .map_err(|error| {
+                CoreError::InternalError(format!("scaleway could not list the node types: {error}"))
+            })?;
 
         let mut offers: Vec<NodeTypeOffer> = servers
-            .servers
             .into_iter()
             .filter_map(|(name, server)| {
                 Some(NodeTypeOffer {

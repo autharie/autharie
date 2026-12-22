@@ -609,6 +609,15 @@ impl ClusterQueue for Platform {
         Ok(false)
     }
 
+    async fn defer_reshape(
+        &self,
+        _: &DataPlaneId,
+        _: &str,
+        _: Duration,
+    ) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
     async fn fail_reshape(&self, _: &DataPlaneId, _: &str) -> Result<bool, CoreError> {
         Ok(false)
     }
@@ -1211,6 +1220,7 @@ pub fn scaleway_config(base_url: &str) -> ScalewayConfig {
         base_url: base_url.to_string(),
         poll_interval: Duration::ZERO,
         poll_attempts: 3,
+        retry_delay: Duration::ZERO,
         ..ScalewayConfig::default()
     }
 }

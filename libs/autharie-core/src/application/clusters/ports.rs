@@ -96,6 +96,15 @@ pub trait ClusterQueue: Send + Sync {
         capacity: &Capacity,
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
+    /// Keeps the pending shape, says why it is not applied yet, and lets it be
+    /// claimed again after `retry_after`.
+    fn defer_reshape(
+        &self,
+        id: &DataPlaneId,
+        reason: &str,
+        retry_after: Duration,
+    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+
     fn fail_reshape(
         &self,
         id: &DataPlaneId,

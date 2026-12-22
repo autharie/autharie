@@ -376,6 +376,20 @@ impl ClusterQueue for PostgresClusterQueue {
         .await
     }
 
+    async fn defer_reshape(
+        &self,
+        id: &DataPlaneId,
+        reason: &str,
+        retry_after: Duration,
+    ) -> Result<bool, CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx)
+                .defer_reshape(id, reason, retry_after.as_secs_f64())
+                .await
+        })
+        .await
+    }
+
     async fn fail_reshape(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
             PostgresClusterClaims::new(&tx)

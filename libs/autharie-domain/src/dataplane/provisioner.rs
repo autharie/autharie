@@ -93,6 +93,12 @@ pub enum ProvisionError {
     #[error("the node pool never became ready")]
     NodePoolNeverConverged,
 
+    /// The provider took a new shape but the cluster did not finish moving to
+    /// it. The shape has to be applied again: giving up here would leave the
+    /// recorded size and the real one apart.
+    #[error("the cluster is not fully reshaped yet: {reason}")]
+    ReshapeUnfinished { reason: String },
+
     #[error("the provider rejected the credential")]
     CredentialRejected,
 
