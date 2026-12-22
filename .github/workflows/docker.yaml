@@ -431,6 +431,8 @@ jobs:
     if: github.ref_type != 'tag'
     needs:
       - quality-rust
+      - integration-postgres
+      - integration-services
       - coverage-rust
       - security-rust
     runs-on: ${{ matrix.runner.name }}
