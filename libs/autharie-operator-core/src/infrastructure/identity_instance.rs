@@ -1419,7 +1419,7 @@ impl FerriskeyProviderHandler {
             shared.as_ref(),
         )?;
         if let Some(resources) = &self.api_resources {
-            give_api_resources(&mut runtime.api, resources);
+            give_api_resources(&mut runtime.api, resources, instance.spec.replicas);
         }
         let FerriskeyRuntime {
             api: api_deployment,
@@ -3170,6 +3170,10 @@ async fn route_ready_or_unexposed(
 fn cnpg_base_spec(managed_cluster: &ManagedClusterConfig) -> serde_json::Map<String, Value> {
     let mut spec = serde_json::Map::new();
     spec.insert("instances".to_string(), json!(managed_cluster.instances));
+    // With no standby to switch to, the budget only blocks draining the node.
+    if managed_cluster.instances <= 1 {
+        spec.insert("enablePDB".to_string(), json!(false));
+    }
     let mut storage = serde_json::Map::new();
     storage.insert("size".to_string(), json!(managed_cluster.storage.size));
     if let Some(storage_class) = managed_cluster.storage.storage_class.as_ref() {
@@ -4331,7 +4335,14 @@ fn parse_api_resources(raw: Option<&str>) -> Result<Option<ResourceRequirements>
         })
 }
 
-fn give_api_resources(api: &mut Deployment, resources: &ResourceRequirements) {
+/// A rolling update starts the new pod beside the old one, so a single API
+/// that reserves room needs that room twice. The node of a Dev cluster does not
+/// have it, and the update never ends: the API is replaced instead. `replicas`
+/// is what the instance runs once started, so stopping it changes nothing.
+fn give_api_resources(api: &mut Deployment, resources: &ResourceRequirements, replicas: i32) {
+    if replicas <= 1 && (resources.requests.is_some() || resources.limits.is_some()) {
+        replace_rather_than_roll(api);
+    }
     let containers = api
         .spec
         .as_mut()
@@ -5489,12 +5500,36 @@ mod tests {
         )
         .unwrap();
         let untouched = runtime.api.clone();
-        give_api_resources(&mut runtime.api, &resources);
+        give_api_resources(&mut runtime.api, &resources, 2);
 
         let pod = |deployment: &Deployment| deployment.spec.clone().unwrap().template.spec.unwrap();
         assert_eq!(pod(&runtime.api).containers[0].resources, Some(resources));
         assert_eq!(pod(&untouched).containers[0].resources, None);
         assert_eq!(pod(&runtime.webapp).containers[0].resources, None);
+    }
+
+    fn api_given(replicas: i32, stopped: bool, resources: &str) -> Deployment {
+        let mut instance = instance();
+        instance.spec.replicas = replicas;
+        instance.spec.stopped = stopped;
+        let mut runtime =
+            build_ferriskey_runtime(&instance, "default", None, None, None, None).unwrap();
+        let resources = parse_api_resources(Some(resources)).unwrap().unwrap();
+        give_api_resources(&mut runtime.api, &resources, instance.spec.replicas);
+        assert!(!is_recreated(&runtime.webapp));
+        runtime.api
+    }
+
+    /// @spec-devoff-15
+    #[test]
+    fn a_single_api_that_reserves_room_is_replaced_rather_than_rolled() {
+        let reserved = r#"{"requests":{"cpu":"200m","memory":"128Mi"}}"#;
+
+        assert!(is_recreated(&api_given(1, false, reserved)));
+        assert!(is_recreated(&api_given(1, true, reserved)));
+        assert!(!is_recreated(&api_given(2, false, reserved)));
+        assert!(!is_recreated(&api_given(2, true, reserved)));
+        assert!(!is_recreated(&api_given(1, false, "{}")));
     }
 
     #[test]
@@ -5814,6 +5849,21 @@ mod tests {
         assert_eq!(
             cnpg_base_spec(&self::instance().spec.database.managed_cluster)["instances"],
             json!(1)
+        );
+    }
+
+    #[test]
+    fn only_a_database_with_a_standby_keeps_its_disruption_budget() {
+        let mut instance = instance();
+        assert_eq!(
+            cnpg_base_spec(&instance.spec.database.managed_cluster).get("enablePDB"),
+            Some(&json!(false))
+        );
+
+        instance.spec.database.managed_cluster.instances = 2;
+        assert_eq!(
+            cnpg_base_spec(&instance.spec.database.managed_cluster).get("enablePDB"),
+            None
         );
     }
 

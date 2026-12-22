@@ -23,6 +23,10 @@ metadata:
     app.kubernetes.io/component: shared-database
 spec:
   instances: {{ .Values.sharedDatabase.instances }}
+  {{- if le (int .Values.sharedDatabase.instances) 1 }}
+  # With no standby to switch to, the budget only blocks draining the node.
+  enablePDB: false
+  {{- end }}
   enableSuperuserAccess: true
   storage:
     size: {{ .Values.sharedDatabase.storage.size }}

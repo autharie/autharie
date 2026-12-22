@@ -317,6 +317,16 @@ jobs:
             > /tmp/rendered.yaml
           test -s /tmp/rendered.yaml
 
+      - name: let a node holding a lone shared database be drained
+        run: |
+          base="--set dataplane.id=11111111-1111-1111-1111-111111111111 --set controlPlane.url=http://control-plane:3333 --set controlPlane.token=ci --set iggy.auth.password=ci-broker-password --show-only templates/shared-database.yaml"
+          helm template autharie charts/autharie-dataplane $base | grep -q "enablePDB: false"
+          if helm template autharie charts/autharie-dataplane $base \
+            --set sharedDatabase.instances=2 | grep -q "enablePDB"; then
+            echo "::error::a shared database with a standby lost its disruption budget"
+            exit 1
+          fi
+
       - name: render the one-node gateway on host ports
         run: |
           helm template autharie charts/autharie-dataplane \
