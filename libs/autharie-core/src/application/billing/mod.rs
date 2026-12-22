@@ -1,3 +1,5 @@
+use std::iter::successors;
+
 use autharie_auth::Identity;
 use autharie_domain::{
     CoreError,
@@ -530,10 +532,14 @@ impl AutharieService {
         first_period: BillingPeriod,
         now: DateTime<Utc>,
     ) -> Result<BillingRun, CoreError> {
-        let period = BillingPeriod::containing(now).previous();
+        let current = BillingPeriod::containing(now);
         let mut run = BillingRun::default();
 
-        if period >= first_period {
+        // Every period, not only the last one: closing is idempotent, and a
+        // month that could not be closed in time is still owed.
+        let ended = successors(Some(first_period), |period| Some(period.next()))
+            .take_while(|period| *period < current);
+        for period in ended {
             for organisation_id in self.billable_organisations(period).await? {
                 match self
                     .close_period(organisation_id, period, first_period, now)

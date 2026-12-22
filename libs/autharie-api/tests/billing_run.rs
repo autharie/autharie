@@ -245,6 +245,17 @@ impl Installation {
         .expect("the statements")
     }
 
+    async fn periods_of(&self, organisation: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT period::text FROM billing_statements \
+             WHERE organisation_id = $1 ORDER BY period",
+        )
+        .bind(organisation)
+        .fetch_all(&self.pool)
+        .await
+        .expect("the periods")
+    }
+
     async fn forget(mut self) {
         sqlx::query("DELETE FROM billing_statements WHERE organisation_id = ANY($1)")
             .bind([self.organisation, self.neighbour].as_slice())
@@ -554,6 +565,37 @@ async fn an_invoice_with_another_amount_is_signalled_until_it_matches() {
         assert_eq!((run.sent, run.failed), (1, 0));
         assert!(!installation.mismatch_signal().await.1);
         installation.forget_signals().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_month_nobody_closed_is_billed_at_the_next_run() {
+    scenario(async |installation| {
+        installation.upgrade_in_march().await;
+        installation
+            .account(installation.organisation, None, "valid")
+            .await;
+        let server = MockServer::start();
+        let provider = provider(&server);
+        let service = installation.service();
+
+        let run = service
+            .run_billing(&provider, march(), at(6, 2, 12))
+            .await
+            .expect("a run");
+
+        assert_eq!((run.closed, run.sent, run.failed), (3, 0, 0));
+        assert_eq!(
+            installation.periods_of(installation.organisation).await,
+            ["2031-03", "2031-04", "2031-05"]
+        );
+
+        let again = service
+            .run_billing(&provider, march(), at(6, 2, 13))
+            .await
+            .expect("a second run");
+        assert_eq!((again.closed, again.sent, again.failed), (0, 0, 0));
     })
     .await;
 }
