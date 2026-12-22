@@ -265,10 +265,21 @@ impl ClusterQueue for PostgresClusterQueue {
         .await
     }
 
-    async fn teardown_candidates(&self, limit: u32) -> Result<Vec<DataPlane>, CoreError> {
+    async fn begin_teardown(&self, id: &DataPlaneId) -> Result<(), CoreError> {
+        with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
+            PostgresClusterClaims::new(&tx).begin_teardown(id).await
+        })
+        .await
+    }
+
+    async fn teardown_candidates(
+        &self,
+        retry_after: Duration,
+        limit: u32,
+    ) -> Result<Vec<DataPlane>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
             let ids = PostgresClusterClaims::new(&tx)
-                .teardown_candidates(i64::from(limit))
+                .teardown_candidates(retry_after.as_secs_f64(), i64::from(limit))
                 .await?;
 
             let data_planes = PostgresDataPlaneRepository::new(&tx);

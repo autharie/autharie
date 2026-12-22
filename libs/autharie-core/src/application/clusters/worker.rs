@@ -26,6 +26,8 @@ pub struct WorkerSettings {
     pub claim_lease: Duration,
     pub batch: u32,
     pub heartbeat_deadline: Duration,
+    /// How long a plane waits before its teardown is attempted again.
+    pub teardown_retry_after: Duration,
 }
 
 impl Default for WorkerSettings {
@@ -34,6 +36,7 @@ impl Default for WorkerSettings {
             claim_lease: Duration::from_secs(3 * 60),
             batch: 4,
             heartbeat_deadline: Duration::from_secs(30 * 60),
+            teardown_retry_after: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -143,7 +146,10 @@ where
             self.confirm_deletion(&id, &mut report).await;
         }
 
-        let candidates = self.queue.teardown_candidates(self.settings.batch).await?;
+        let candidates = self
+            .queue
+            .teardown_candidates(self.settings.teardown_retry_after, self.settings.batch)
+            .await?;
         for data_plane in candidates {
             match self.tear_down(&data_plane).await {
                 Ok(()) => {
@@ -154,7 +160,7 @@ where
                     error!(
                         data_plane_id = %data_plane.id,
                         %error,
-                        "tearing a cluster down failed, it is retried on the next pass"
+                        "tearing a cluster down failed, it is retried later"
                     );
                     report.retrying += 1;
                 }
@@ -366,6 +372,7 @@ where
     async fn tear_down(&self, data_plane: &DataPlane) -> Result<(), CoreError> {
         let id = data_plane.id;
 
+        self.queue.begin_teardown(&id).await?;
         self.identities.revoke(id).await?;
         self.provisioner.deprovision(&id).await?;
 

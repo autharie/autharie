@@ -358,12 +358,42 @@ async fn claim(pool: &PgPool, lease_seconds: f64, limit: i64) -> Vec<DataPlaneId
 async fn candidates(pool: &PgPool) -> Vec<DataPlaneId> {
     let listed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
         PostgresClusterClaims::new(&tx)
-            .teardown_candidates(1000)
+            .teardown_candidates(0.0, 1000)
             .await
     })
     .await
     .expect("the listing ran");
     mine(pool, listed).await
+}
+
+async fn next_teardowns(pool: &PgPool, retry_after: f64, limit: i64) -> Vec<DataPlaneId> {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .teardown_candidates(retry_after, limit)
+            .await
+    })
+    .await
+    .expect("the listing ran")
+}
+
+async fn attempt_teardown(pool: &PgPool, id: DataPlaneId) {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx).begin_teardown(&id).await
+    })
+    .await
+    .expect("the attempt was recorded");
+}
+
+async fn seed_released_plane(pool: &PgPool, account: &Seeded) -> DataPlaneId {
+    let (plane, deployment) = seed_customer_plane(pool, account).await;
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDeploymentRepository::new(&tx)
+            .delete(deployment)
+            .await
+    })
+    .await
+    .expect("the deployment was deleted");
+    plane
 }
 
 async fn read(pool: &PgPool, id: DataPlaneId) -> DataPlane {
@@ -761,6 +791,34 @@ async fn a_deleted_deployment_whose_cluster_outlives_the_grace_is_overdue_until_
     assert!(
         overdue(&pool, 600.0).await.is_empty(),
         "a released plane is not overdue"
+    );
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn planes_whose_teardown_was_just_attempted_let_the_next_one_through() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let mut planes = Vec::new();
+    for _ in 0..5 {
+        planes.push(seed_released_plane(&pool, &account).await);
+    }
+    assert_eq!(next_teardowns(&pool, 0.0, 4).await, planes[..4]);
+
+    for plane in &planes[..4] {
+        attempt_teardown(&pool, *plane).await;
+    }
+
+    assert_eq!(
+        next_teardowns(&pool, 3600.0, 4).await,
+        vec![planes[4]],
+        "the four attempted planes wait for their retry"
+    );
+    assert_eq!(
+        next_teardowns(&pool, 0.0, 4).await,
+        vec![planes[4], planes[0], planes[1], planes[2]],
+        "a plane never attempted goes first, then the least recently attempted"
     );
     wipe(&pool).await;
 }

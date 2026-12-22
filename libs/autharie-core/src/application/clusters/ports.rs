@@ -48,10 +48,19 @@ pub trait ClusterQueue: Send + Sync {
         silent_for: Duration,
     ) -> impl Future<Output = Result<Vec<DataPlaneId>, CoreError>> + Send;
 
+    /// The planes to tear down, the ones never attempted first, then the least
+    /// recently attempted. A plane attempted less than `retry_after` ago is left
+    /// out, so the ones that keep failing do not hold the others back.
     fn teardown_candidates(
         &self,
+        retry_after: Duration,
         limit: u32,
     ) -> impl Future<Output = Result<Vec<DataPlane>, CoreError>> + Send;
+
+    fn begin_teardown(
+        &self,
+        id: &DataPlaneId,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     fn disable(&self, id: &DataPlaneId) -> impl Future<Output = Result<bool, CoreError>> + Send;
 
