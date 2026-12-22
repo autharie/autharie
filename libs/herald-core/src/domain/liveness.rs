@@ -79,9 +79,14 @@ impl<C: Clock> Liveness<C> {
     }
 
     pub fn record_cycle(&self) {
+        self.record_progress();
+        self.inner.cycled.store(true, Ordering::Release);
+    }
+
+    /// A cycle that is still getting answers, however slowly, is not stuck.
+    pub fn record_progress(&self) {
         let now = self.inner.clock.elapsed().as_millis() as u64;
         self.inner.last_cycle_millis.store(now, Ordering::Release);
-        self.inner.cycled.store(true, Ordering::Release);
     }
 
     pub fn age(&self) -> Duration {
@@ -178,6 +183,19 @@ mod tests {
         liveness.record_cycle();
 
         assert!(liveness.is_alive());
+    }
+
+    #[test]
+    fn progress_within_a_cycle_keeps_it_alive_without_making_it_ready() {
+        let clock = FakeClock::default();
+        let liveness = Liveness::new(clock.clone(), Duration::from_secs(15));
+        clock.advance(Duration::from_secs(50));
+
+        liveness.record_progress();
+        clock.advance(Duration::from_secs(50));
+
+        assert!(liveness.is_alive());
+        assert!(!liveness.is_ready());
     }
 
     #[test]

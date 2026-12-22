@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +43,7 @@ use herald_core::infrastructure::usage::routing::ProductUsageSource;
 use herald_core::infrastructure::webhooks::kubernetes::KubeWebhookDeliverySource;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
-use tokio::time::interval;
+use tokio::time::{MissedTickBehavior, interval};
 use tracing::{error, info, warn};
 
 use crate::args::Args;
@@ -257,7 +258,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_certificate_sink(certificate_sink)
     .with_log_index(log_index)
-    .with_webhook_deliveries(webhook_deliveries);
+    .with_webhook_deliveries(webhook_deliveries)
+    .with_progress(Arc::new({
+        let liveness = liveness.clone();
+        move || liveness.record_progress()
+    }));
 
     // Off unless at least one listen address and a Quickwit endpoint are set
     // -- a receiver with nowhere to ship what it accepts has nothing to
@@ -367,14 +372,28 @@ where
     C: Clock,
 {
     let mut ticker = interval(poll_interval);
-    // A second tick in the same loop rather than a task of its own: usage
-    // collection then stops on the same signal as everything else, with no
-    // handle anyone has to remember to await.
-    let mut usage_ticker = interval(usage_interval);
-    // And a third. Archives are hourly at best, so this is the slow one: a
-    // faster tick would only relist a cluster that has nothing new to say.
-    let mut archive_ticker = interval(archive_interval);
-    let mut instance_health_ticker = interval(INSTANCE_HEALTH_INTERVAL);
+    // Beside the sync loop rather than in it: one instance that does not
+    // answer would hold back every other one's work, and the liveness probe
+    // with it. Dropped with `run`, so there is no handle to await.
+    let beside_the_loop = async {
+        tokio::join!(
+            every(usage_interval, async || {
+                if let Err(err) = service.collect_usage().await {
+                    error!(error = %err, "usage collection cycle failed");
+                }
+            }),
+            // Archives are hourly at best, so this is the slow one: a faster
+            // tick would only relist a cluster that has nothing new to say.
+            every(archive_interval, async || {
+                if let Err(err) = archives.report().await {
+                    error!(error = %err, "archive reporting cycle failed");
+                }
+            }),
+            every(INSTANCE_HEALTH_INTERVAL, async || {
+                instance_health.report().await
+            }),
+        )
+    };
     let mut sigterm = signal(SignalKind::terminate())?;
 
     // Neither is a tick: each OTLP receiver's own serve future resolves only
@@ -406,50 +425,62 @@ where
             None => Box::pin(std::future::pending()),
         };
 
-    loop {
-        tokio::select! {
-            _ = ticker.tick() => {
-                sync_cycle(&service, &liveness).await;
-            }
-            _ = usage_ticker.tick() => {
-                if let Err(err) = service.collect_usage().await {
-                    error!(error = %err, "usage collection cycle failed");
+    let sync_loop = async {
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    sync_cycle(&service, &liveness).await;
                 }
-            }
-            _ = archive_ticker.tick() => {
-                if let Err(err) = archives.report().await {
-                    error!(error = %err, "archive reporting cycle failed");
+                result = &mut health_task => {
+                    return match result {
+                        Ok(Ok(())) => Err("the health endpoint stopped".into()),
+                        Ok(Err(err)) => Err(format!("the health endpoint stopped: {err}").into()),
+                        Err(err) => Err(format!("the health endpoint task panicked: {err}").into()),
+                    };
                 }
-            }
-            _ = instance_health_ticker.tick() => {
-                instance_health.report().await;
-            }
-            result = &mut health_task => {
-                return match result {
-                    Ok(Ok(())) => Err("the health endpoint stopped".into()),
-                    Ok(Err(err)) => Err(format!("the health endpoint stopped: {err}").into()),
-                    Err(err) => Err(format!("the health endpoint task panicked: {err}").into()),
-                };
-            }
-            _ = &mut otlp_http_task => {
-                otlp_http_task = Box::pin(std::future::pending());
-            }
-            _ = &mut otlp_grpc_task => {
-                otlp_grpc_task = Box::pin(std::future::pending());
-            }
-            _ = tokio::signal::ctrl_c() => {
-                info!("received SIGINT, shutting down");
-                break;
-            }
-            _ = sigterm.recv() => {
-                info!("received SIGTERM, shutting down");
-                break;
+                _ = &mut otlp_http_task => {
+                    otlp_http_task = Box::pin(std::future::pending());
+                }
+                _ = &mut otlp_grpc_task => {
+                    otlp_grpc_task = Box::pin(std::future::pending());
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    info!("received SIGINT, shutting down");
+                    break;
+                }
+                _ = sigterm.recv() => {
+                    info!("received SIGTERM, shutting down");
+                    break;
+                }
             }
         }
-    }
+        Ok(())
+    };
 
-    info!("herald stopped");
-    Ok(())
+    let stopped = until_done(sync_loop, beside_the_loop).await;
+    if stopped.is_ok() {
+        info!("herald stopped");
+    }
+    stopped
+}
+
+/// Runs `pass` on a fixed interval, for ever. A pass that overruns delays the
+/// next one instead of being followed by the ones it made late.
+async fn every(period: Duration, pass: impl AsyncFn()) -> Infallible {
+    let mut ticker = interval(period);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        pass().await;
+    }
+}
+
+async fn until_done<T>(work: impl Future<Output = T>, beside: impl Future) -> T {
+    tokio::pin!(work);
+    tokio::select! {
+        done = &mut work => done,
+        _ = beside => work.await,
+    }
 }
 
 /// Recorded before the cycle runs, whatever its outcome: liveness is about the
@@ -466,6 +497,7 @@ mod tests {
     use super::*;
     use herald_core::domain::entities::deployment::DeploymentId;
     use herald_core::domain::error::HeraldError;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     struct FailingService;
 
@@ -491,6 +523,29 @@ mod tests {
         fn elapsed(&self) -> Duration {
             Duration::ZERO
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_instance_that_never_answers_does_not_hold_the_sync_loop() {
+        let asked = AtomicU32::new(0);
+
+        let cycles = until_done(
+            async {
+                let mut ticker = interval(Duration::from_secs(15));
+                for _ in 0..10 {
+                    ticker.tick().await;
+                }
+                "ten cycles"
+            },
+            every(Duration::from_secs(20), async || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                std::future::pending().await
+            }),
+        )
+        .await;
+
+        assert_eq!(cycles, "ten cycles");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

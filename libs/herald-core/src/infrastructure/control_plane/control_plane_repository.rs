@@ -1,3 +1,4 @@
+use super::http_client;
 use reqwest::{Client, Response, StatusCode};
 
 use crate::domain::{
@@ -57,7 +58,7 @@ impl HttpControlPlaneRepository {
     /// the default claim batch size and lease duration.
     pub fn new(base_url: impl Into<String>, auth: ControlPlaneAuth) -> Self {
         Self {
-            client: Client::new(),
+            client: http_client(),
             base_url: base_url.into(),
             auth,
             claim_max: DEFAULT_CLAIM_MAX,
