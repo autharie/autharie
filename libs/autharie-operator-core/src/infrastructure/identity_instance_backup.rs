@@ -556,9 +556,10 @@ async fn reconcile_backup(
     }
 
     let backups: Api<IdentityInstanceBackup> = Api::namespaced(context.client.clone(), &namespace);
+    let settled = is_settled(Some(&status));
     patch_status(&backups, &name, json!({ "status": status })).await?;
 
-    Ok(if abandoned {
+    Ok(if settled {
         Action::await_change()
     } else {
         Action::requeue(REQUEUE)
@@ -570,8 +571,20 @@ const ABANDONED_WHILE_ARCHIVING_FAILED: &str =
 
 /// An archive that reported an error is over. Its CloudNativePG `Backup` may
 /// already be gone, and rebuilding the status from it would erase the failure.
+///
+/// So is one whose status says everything there is to say about it: looking
+/// again measures the same prefix of the store and finds the same size.
 fn is_settled(status: Option<&IdentityInstanceBackupStatus>) -> bool {
-    status.is_some_and(|status| status.error.is_some())
+    status.is_some_and(|status| status.error.is_some() || is_complete(status))
+}
+
+fn is_complete(status: &IdentityInstanceBackupStatus) -> bool {
+    status.started_at.is_some()
+        && status.stopped_at.is_some()
+        && status.size_bytes.is_some()
+        && status.server_name.is_some()
+        && status.postgres_major.is_some()
+        && status.manifest_key.is_some()
 }
 
 /// A `Backup` CloudNativePG will never finish, and that blocks every later one.
@@ -982,6 +995,23 @@ mod tests {
         assert!(is_settled(Some(&failed)));
         assert!(!is_settled(Some(&IdentityInstanceBackupStatus::default())));
         assert!(!is_settled(None));
+    }
+
+    #[test]
+    fn a_finished_archive_is_settled_once_nothing_is_missing_from_its_status() {
+        let mut observed = DynamicObject::new("nightly", &cnpg_backup_api_resource());
+        observed.data = json!({ "status": {
+            "phase": "completed",
+            "serverName": "deployment-abc-db",
+            "startedAt": "2026-12-20T02:30:00Z",
+            "stoppedAt": "2026-12-20T02:34:00Z",
+        }});
+        let status =
+            |major, size| status_from_cnpg(Some(&observed), "nightly", None, major, None, size);
+
+        assert!(is_settled(Some(&status(Some(17), Some(4096)))));
+        assert!(!is_settled(Some(&status(Some(17), None))));
+        assert!(!is_settled(Some(&status(None, Some(4096)))));
     }
 
     #[test]
