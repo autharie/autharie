@@ -34,6 +34,7 @@ pub mod server_discovery;
 pub mod shared_database;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod upgrade_backup;
 
 use futures::try_join;
 
