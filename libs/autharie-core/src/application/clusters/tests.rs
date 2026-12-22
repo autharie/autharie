@@ -154,6 +154,7 @@ struct QueueState {
     removed: Vec<DataPlaneId>,
     removable_listing_refused: bool,
     complete_applies: bool,
+    failure_declined: bool,
     leases: Vec<Duration>,
     renewals: Vec<(DataPlaneId, Duration)>,
     reshape_renewals: Vec<(DataPlaneId, Duration)>,
@@ -247,6 +248,11 @@ impl FakeQueue {
         self
     }
 
+    fn declining_failures(self) -> Self {
+        self.state.lock().expect("lock").failure_declined = true;
+        self
+    }
+
     fn completed(&self) -> Vec<DataPlane> {
         self.state.lock().expect("lock").completed.clone()
     }
@@ -328,11 +334,11 @@ impl ClusterQueue for FakeQueue {
     }
 
     async fn fail(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
-        self.state
-            .lock()
-            .expect("lock")
-            .failed
-            .push((*id, reason.to_string()));
+        let mut state = self.state.lock().expect("lock");
+        if state.failure_declined {
+            return Ok(false);
+        }
+        state.failed.push((*id, reason.to_string()));
         Ok(true)
     }
 
@@ -704,6 +710,22 @@ async fn a_failing_launch_build_fails_the_plane_with_the_error_text() {
         vec![(id, ProvisionError::NodePoolNeverConverged.to_string())]
     );
     assert!(queue.completed().is_empty());
+}
+
+#[tokio::test]
+async fn a_failure_no_plane_recorded_is_not_counted_as_failed() {
+    let journal = journal();
+    let queue = FakeQueue::new()
+        .with_claim(claimed_launch(launch_plane()))
+        .declining_failures();
+    let provisioner = FakeProvisioner::new(&journal)
+        .provisioning(Err(ProvisionError::NodePoolNeverConverged.into()));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.provision_pending().await.expect("a pass");
+
+    assert_eq!((report.failed, report.deferred), (0, 1));
 }
 
 #[tokio::test]

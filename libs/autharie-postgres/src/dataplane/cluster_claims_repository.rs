@@ -378,6 +378,9 @@ impl<'tx> PostgresClusterClaims<'tx> {
         Ok(affected > 0)
     }
 
+    /// Fails the built planes that have not reported since their build ended.
+    /// A heartbeat after that promotes the plane, so one still `provisioning`
+    /// had none, even if `last_seen_at` holds one from the build itself.
     pub async fn fail_silent(
         &self,
         silent_for_seconds: f64,
@@ -395,7 +398,6 @@ impl<'tx> PostgresClusterClaims<'tx> {
               AND status = 'provisioning'
               AND herald_client_id IS NOT NULL
               AND provisioning_claimed_until IS NULL
-              AND last_seen_at IS NULL
               AND updated_at < now() - make_interval(secs => $1)
             RETURNING id
             "#,

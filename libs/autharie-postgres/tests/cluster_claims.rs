@@ -2,6 +2,10 @@ use std::collections::HashSet;
 
 use autharie_domain::{
     CoreError,
+    action::{
+        Action, ActionConstraints, ActionId, ActionMetadata, ActionPayload, ActionSource,
+        ActionStatus, ActionTarget, ActionType, ActionVersion, TargetKind, ports::ActionRepository,
+    },
     backups::keys::{KeyName, KeyRef, KeyVersion, ProviderName, WrappedDek},
     dataplane::{
         blueprint::ClusterBlueprint,
@@ -33,6 +37,7 @@ use autharie_domain::{
 };
 use autharie_persistence::{SharedTx, with_tx};
 use autharie_postgres::{
+    action::PostgresActionRepository,
     credentials::{PostgresCloudCredentialRepository, PostgresSealedSecretRepository},
     dataplane::{PostgresClusterClaims, PostgresClusterInventory, PostgresDataPlaneRepository},
     deployments::PostgresDeploymentRepository,
@@ -77,6 +82,8 @@ async fn pool() -> Option<PgPool> {
 
 async fn wipe(pool: &PgPool) {
     for statement in [
+        "DELETE FROM actions WHERE dataplane_id IN \
+         (SELECT id FROM data_planes WHERE region = $1)",
         "DELETE FROM cluster_inventory WHERE data_plane_id IN \
          (SELECT id FROM data_planes WHERE region = $1)",
         "DELETE FROM deployments WHERE dataplane_id IN \
@@ -1055,6 +1062,166 @@ async fn a_bound_plane_whose_build_was_interrupted_is_claimed_again_issue_38() {
     wipe(&pool).await;
 }
 
+async fn heartbeat(pool: &PgPool, id: DataPlaneId) {
+    let recorded = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDataPlaneRepository::new(&tx)
+            .touch_last_seen(&id, Utc::now(), None, None)
+            .await
+    })
+    .await
+    .expect("the heartbeat ran");
+    assert!(recorded);
+}
+
+#[tokio::test]
+async fn a_build_that_fails_after_a_heartbeat_ends_failed_and_is_torn_down() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _) = seed_exclusive_plane(&pool, &account).await;
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    record(&pool, plane, "half-built-cluster").await;
+
+    heartbeat(&pool, plane).await;
+
+    let building = read(&pool, plane).await;
+    assert_eq!(building.status, DataPlaneStatus::Provisioning);
+    assert!(building.last_seen_at.is_some());
+    assert!(renew(&pool, plane, 3600.0).await);
+
+    fail_plane(&pool, plane).await;
+
+    let failed = read(&pool, plane).await;
+    assert_eq!(failed.status, DataPlaneStatus::Failed);
+    assert_eq!(failed.failure_reason.as_deref(), Some("quota"));
+    assert_eq!(candidates(&pool).await, vec![plane]);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_build_interrupted_after_a_heartbeat_is_claimed_again() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _) = seed_exclusive_plane(&pool, &account).await;
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    heartbeat(&pool, plane).await;
+    set_lease(&pool, plane, Some(-60)).await;
+
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_finished_build_is_promoted_by_its_next_heartbeat() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _) = seed_exclusive_plane(&pool, &account).await;
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    heartbeat(&pool, plane).await;
+    bind(&pool, plane).await;
+    assert_eq!(
+        read(&pool, plane).await.status,
+        DataPlaneStatus::Provisioning
+    );
+
+    heartbeat(&pool, plane).await;
+
+    assert_eq!(read(&pool, plane).await.status, DataPlaneStatus::Active);
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_plane_heard_only_while_it_was_built_is_failed_as_silent() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, _) = seed_exclusive_plane(&pool, &account).await;
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+    heartbeat(&pool, plane).await;
+    bind(&pool, plane).await;
+    age(&pool, plane, 7200).await;
+
+    assert_eq!(fail_silent(&pool, 1800.0).await, vec![plane]);
+    wipe(&pool).await;
+}
+
+async fn claim_actions(
+    pool: &PgPool,
+    plane: DataPlaneId,
+    deployment: DeploymentId,
+) -> Vec<ActionId> {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresActionRepository::new(&tx)
+            .claim_pending(
+                plane,
+                vec![deployment],
+                10,
+                Utc::now(),
+                Utc::now() + Duration::seconds(60),
+            )
+            .await
+    })
+    .await
+    .expect("the claim ran")
+    .into_iter()
+    .map(|action| action.id)
+    .collect()
+}
+
+fn pending_create(id: ActionId, plane: DataPlaneId, deployment: DeploymentId) -> Action {
+    Action {
+        id,
+        deployment_id: Some(deployment),
+        dataplane_id: plane,
+        action_type: ActionType("deployment.create".to_string()),
+        target: ActionTarget {
+            kind: TargetKind::Deployment,
+            id: deployment.0,
+        },
+        payload: ActionPayload {
+            data: serde_json::json!({}),
+        },
+        version: ActionVersion(1),
+        status: ActionStatus::Pending,
+        metadata: ActionMetadata {
+            source: ActionSource::System,
+            created_at: Utc::now(),
+            constraints: ActionConstraints::default(),
+        },
+        leased_until: None,
+    }
+}
+
+/// A rebuilt cluster starts empty: an action the previous one took would never
+/// reach it.
+#[tokio::test]
+async fn the_actions_of_a_deployment_wait_until_its_cluster_is_built() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (plane, deployment) = seed_exclusive_plane(&pool, &account).await;
+    let create = ActionId(Uuid::new_v4());
+    with_tx(&pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresActionRepository::new(&tx)
+            .append(pending_create(create, plane, deployment))
+            .await
+    })
+    .await
+    .expect("the action was recorded");
+    assert_eq!(claim(&pool, 3600.0, 10).await, vec![plane]);
+
+    assert!(claim_actions(&pool, plane, deployment).await.is_empty());
+    set_lease(&pool, plane, Some(-60)).await;
+    assert!(claim_actions(&pool, plane, deployment).await.is_empty());
+
+    bind(&pool, plane).await;
+
+    assert_eq!(claim_actions(&pool, plane, deployment).await, vec![create]);
+    wipe(&pool).await;
+}
+
 #[tokio::test]
 async fn a_bound_plane_with_a_live_lease_and_a_finished_plane_are_not_claimed() {
     let _serial = COMMITTED.lock().await;
@@ -1079,18 +1246,14 @@ async fn a_finished_plane_silent_past_the_deadline_is_failed_and_left_for_teardo
     let (young, _) = seed_customer_plane(&pool, &account).await;
     let (unbound, _) = seed_customer_plane(&pool, &account).await;
     let (leased, _) = seed_customer_plane(&pool, &account).await;
-    let (heartbeated, _) = seed_customer_plane(&pool, &account).await;
-    for id in [silent, young, leased, heartbeated] {
+    let (reporting, _) = seed_customer_plane(&pool, &account).await;
+    for id in [silent, young, leased, reporting] {
         bind(&pool, id).await;
     }
     set_lease(&pool, leased, Some(600)).await;
-    sqlx::query("UPDATE data_planes SET last_seen_at = now() WHERE id = $1")
-        .bind(heartbeated.0)
-        .execute(&pool)
-        .await
-        .expect("the heartbeat was recorded");
+    heartbeat(&pool, reporting).await;
     record(&pool, silent, "silent-cluster").await;
-    for id in [silent, unbound, leased, heartbeated] {
+    for id in [silent, unbound, leased, reporting] {
         age(&pool, id, 7200).await;
     }
     age(&pool, young, 60).await;
@@ -1100,12 +1263,13 @@ async fn a_finished_plane_silent_past_the_deadline_is_failed_and_left_for_teardo
     let failed = read(&pool, silent).await;
     assert_eq!(failed.status, DataPlaneStatus::Failed);
     assert_eq!(failed.failure_reason.as_deref(), Some("no heartbeat"));
-    for untouched in [young, unbound, leased, heartbeated] {
+    for untouched in [young, unbound, leased] {
         assert_eq!(
             read(&pool, untouched).await.status,
             DataPlaneStatus::Provisioning
         );
     }
+    assert_eq!(read(&pool, reporting).await.status, DataPlaneStatus::Active);
     assert_eq!(candidates(&pool).await, vec![silent]);
     assert!(fail_silent(&pool, 1800.0).await.is_empty());
     wipe(&pool).await;

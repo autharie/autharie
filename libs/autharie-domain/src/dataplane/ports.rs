@@ -304,7 +304,7 @@ pub trait DataPlaneRepository: Send + Sync {
     fn remove(&self, id: &DataPlaneId) -> impl Future<Output = Result<Removal, CoreError>> + Send;
 
     /// Stamps `last_seen_at`, and promotes a `Provisioning` data plane to
-    /// `Active`.
+    /// `Active`, unless a worker is still building its cluster.
     ///
     /// The promotion belongs here because a heartbeat is the only evidence the
     /// control plane ever gets that a cluster finished coming up: it means

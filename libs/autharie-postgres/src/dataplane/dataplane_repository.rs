@@ -877,8 +877,8 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         // stale one must not move the timestamp backwards.
         //
         // The status promotion is in the same statement rather than a second
-        // round trip, so a data plane can never be observed as reporting and
-        // still provisioning.
+        // round trip, so a data plane whose cluster is built can never be
+        // observed as reporting and still provisioning.
         //
         // Only `provisioning` is promoted. `draining` and `disabled` are
         // decisions an operator made, and a cluster that keeps reporting while
@@ -886,6 +886,11 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         // undo the drain on the next heartbeat. `failed` stays put too: it
         // records that provisioning did not complete, and reviving it silently
         // would hide a half-built cluster.
+        //
+        // Nor is a plane the worker still holds: Herald starts before the rest
+        // of the chart is ready, so its first heartbeats arrive during the
+        // build, which can still fail or be started over. The first one after
+        // the build promotes it.
         //
         // operator_version and gateway_address are both COALESCEd rather than
         // assigned: a heartbeat that does not carry one is a stale Herald
@@ -895,7 +900,11 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
             r#"
             UPDATE data_planes
             SET last_seen_at = GREATEST(COALESCE(last_seen_at, $2), $2),
-                status = CASE WHEN status = 'provisioning' THEN 'active' ELSE status END,
+                status = CASE
+                    WHEN status = 'provisioning' AND provisioning_claimed_until IS NULL
+                    THEN 'active'
+                    ELSE status
+                END,
                 operator_version = COALESCE($3, operator_version),
                 gateway_address = COALESCE($4, gateway_address),
                 updated_at = $2
