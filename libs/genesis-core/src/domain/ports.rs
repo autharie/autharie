@@ -9,7 +9,8 @@ use crate::domain::entities::iam_outcome::IamOutcomeReport;
 use crate::domain::entities::iam_payload::IamRequestEntry;
 use crate::domain::entities::iam_settings_payload::Branding;
 use crate::domain::entities::identity_instance::{
-    DesiredIdentityInstance, DesiredUpgrade, IdentityInstanceRef, InFlightUpgrade, UpgradeRef,
+    DesiredIdentityInstance, DesiredUpgrade, IdentityInstanceRef, InFlightUpgrade, Removal,
+    UpgradeRef,
 };
 use crate::domain::entities::outcome::DeploymentOutcomeReport;
 use crate::domain::entities::smtp_outcome::SmtpOutcomeReport;
@@ -47,7 +48,7 @@ pub trait IdentityInstancePort: Send + Sync {
     fn delete<'a>(
         &'a self,
         reference: &'a IdentityInstanceRef,
-    ) -> BoxFuture<'a, Result<(), GenesisError>>;
+    ) -> BoxFuture<'a, Result<Removal, GenesisError>>;
 
     /// Replaces the ranges allowed to reach an instance.
     ///

@@ -27,6 +27,7 @@ use genesis_core::infrastructure::kubernetes::identity_instance::{
 use genesis_core::infrastructure::kubernetes::identity_instance_upgrade::KubeIdentityInstanceUpgradePort;
 use genesis_core::infrastructure::kubernetes::smtp::KubeSmtpPort;
 use genesis_core::infrastructure::kubernetes::status_watcher::IdentityInstanceStatusWatcher;
+use genesis_core::infrastructure::kubernetes::vacated_namespaces::VacatedNamespaces;
 use genesis_core::infrastructure::kubernetes::webhooks::KubeWebhookPort;
 use genesis_core::infrastructure::message_bus::consumer::IggyConsumer;
 use genesis_core::infrastructure::message_bus::outcome_publisher::IggyOutcomePublisher;
@@ -166,6 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Watching what the operator decided is the other half of Genesis's job,
     // and it is independent of the queue: a broker outage must not stop status
     // being observed, and an empty queue must not mean nothing is watched.
+    let vacated = VacatedNamespaces::new(kube.clone());
     let watcher =
         IdentityInstanceStatusWatcher::new(kube, outcomes, publisher, iam_port, identity_instances);
 
@@ -175,6 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::select! {
         result = consumer.run() => result?,
         result = watcher.run() => result?,
+        _ = vacated.run() => {}
     }
 
     Ok(())

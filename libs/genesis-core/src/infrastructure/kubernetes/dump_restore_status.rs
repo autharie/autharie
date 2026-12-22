@@ -69,6 +69,7 @@ mod tests {
     use crate::domain::entities::dump_restore::DumpRestoreRequest as DomainRequest;
     use crate::domain::entities::iam_settings_payload::Branding;
     use crate::domain::entities::identity_instance::DesiredIdentityInstance;
+    use crate::domain::entities::identity_instance::Removal;
     use crate::domain::error::GenesisError;
     use crate::domain::ports::BoxFuture;
 
@@ -230,8 +231,8 @@ mod tests {
         fn delete<'a>(
             &'a self,
             _reference: &'a IdentityInstanceRef,
-        ) -> BoxFuture<'a, Result<(), GenesisError>> {
-            Box::pin(async { Ok(()) })
+        ) -> BoxFuture<'a, Result<Removal, GenesisError>> {
+            Box::pin(async { Ok(Removal::Gone) })
         }
 
         fn set_allowed_cidrs<'a>(
