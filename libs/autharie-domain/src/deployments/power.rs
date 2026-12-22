@@ -162,7 +162,7 @@ where
             .await?;
 
         self.deployments
-            .get_by_id(deployment_id)
+            .get_for_update(deployment_id)
             .await?
             .filter(|deployment| deployment.organisation_id == organisation_id)
             .ok_or(CoreError::DeploymentNotFound {
@@ -295,7 +295,7 @@ mod tests {
     fn holding(deployment: &Deployment, writes: usize) -> MockDeploymentRepository {
         let mut repository = MockDeploymentRepository::new();
         let held = deployment.clone();
-        repository.expect_get_by_id().returning(move |_| {
+        repository.expect_get_for_update().returning(move |_| {
             let held = held.clone();
             Box::pin(async move { Ok(Some(held)) })
         });
@@ -467,7 +467,7 @@ mod tests {
     async fn somebody_who_may_not_manage_deployments_is_refused_before_anything_is_read() {
         let organisation = organisation();
         let mut deployments = MockDeploymentRepository::new();
-        deployments.expect_get_by_id().times(0);
+        deployments.expect_get_for_update().times(0);
         deployments.expect_update().times(0);
         let power = DeploymentPower::new(
             deployments,

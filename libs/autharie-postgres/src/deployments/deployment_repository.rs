@@ -550,6 +550,26 @@ impl DeploymentRepository for PostgresDeploymentRepository<'_> {
         row.map(|r| r.into_deployment()).transpose()
     }
 
+    async fn get_for_update(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> Result<Option<Deployment>, CoreError> {
+        // Not FOR UPDATE: rows that reference a deployment, such as its
+        // actions, are written while it is held.
+        {
+            let mut tx = self.tx.lock().await;
+            sqlx::query("SELECT 1 FROM deployments WHERE id = $1 FOR NO KEY UPDATE")
+                .bind(deployment_id.0)
+                .execute(&mut ***tx)
+                .await
+        }
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to lock a deployment: {}", e),
+        })?;
+
+        self.get_by_id(deployment_id).await
+    }
+
     async fn list_by_organisation(
         &self,
         organisation_id: OrganisationId,

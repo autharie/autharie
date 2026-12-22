@@ -69,14 +69,12 @@ fn offer_listed(offer: Offer, enabled: &[Feature]) -> bool {
     }
 }
 
-async fn live_deployment<D: DeploymentRepository>(
-    deployments: &D,
+fn live_deployment(
+    deployment: Option<Deployment>,
     organisation_id: OrganisationId,
     deployment_id: DeploymentId,
 ) -> Result<Deployment, CoreError> {
-    deployments
-        .get_by_id(deployment_id)
-        .await?
+    deployment
         .filter(|deployment| {
             deployment.organisation_id == organisation_id && deployment.deleted_at.is_none()
         })
@@ -163,8 +161,8 @@ impl SubscriptionService for AutharieService {
         )
         .await?;
 
-        let deployment =
-            live_deployment(&deployment_repository, organisation_id, deployment_id).await?;
+        let deployment = deployment_repository.get_by_id(deployment_id).await?;
+        let deployment = live_deployment(deployment, organisation_id, deployment_id)?;
 
         Ok(subscription_repository
             .latest_for(&deployment.id)
@@ -199,8 +197,8 @@ impl SubscriptionService for AutharieService {
         )
         .await?;
 
-        let deployment =
-            live_deployment(&deployment_repository, organisation_id, deployment_id).await?;
+        let deployment = deployment_repository.get_for_update(deployment_id).await?;
+        let deployment = live_deployment(deployment, organisation_id, deployment_id)?;
 
         let organisation = organisation_repository
             .find_by_id(&organisation_id)

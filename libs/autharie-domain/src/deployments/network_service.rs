@@ -30,29 +30,22 @@ impl<R, P> NetworkAccessServiceImpl<R, P> {
     }
 }
 
-impl<R, P> NetworkAccessServiceImpl<R, P>
-where
-    R: DeploymentRepository,
-{
-    /// Reads a deployment, or says it does not exist.
-    ///
-    /// Scoped by organisation, and a deployment belonging to somebody else is
-    /// not found rather than forbidden: answering differently would tell a
-    /// caller which ids exist in organisations they cannot see.
-    async fn deployment(
-        &self,
-        organisation_id: OrganisationId,
-        deployment_id: DeploymentId,
-    ) -> Result<Deployment, CoreError> {
-        self.deployment_repository
-            .get_by_id(deployment_id)
-            .await?
-            .filter(|deployment| deployment.organisation_id == organisation_id)
-            .filter(|deployment| deployment.deleted_at.is_none())
-            .ok_or(CoreError::DeploymentNotFound {
-                id: deployment_id.0,
-            })
-    }
+/// A deployment, or that it does not exist.
+///
+/// Scoped by organisation, and a deployment belonging to somebody else is
+/// not found rather than forbidden: answering differently would tell a
+/// caller which ids exist in organisations they cannot see.
+fn live(
+    deployment: Option<Deployment>,
+    organisation_id: OrganisationId,
+    deployment_id: DeploymentId,
+) -> Result<Deployment, CoreError> {
+    deployment
+        .filter(|deployment| deployment.organisation_id == organisation_id)
+        .filter(|deployment| deployment.deleted_at.is_none())
+        .ok_or(CoreError::DeploymentNotFound {
+            id: deployment_id.0,
+        })
 }
 
 impl<R, P> NetworkAccessService for NetworkAccessServiceImpl<R, P>
@@ -70,10 +63,9 @@ where
             .can_view_network_access(identity, organisation_id)
             .await?;
 
-        Ok(self
-            .deployment(organisation_id, deployment_id)
-            .await?
-            .network_access)
+        let deployment = self.deployment_repository.get_by_id(deployment_id).await?;
+
+        Ok(live(deployment, organisation_id, deployment_id)?.network_access)
     }
 
     async fn set_network_access(
@@ -90,7 +82,11 @@ where
             .can_change_network_access(identity, organisation_id)
             .await?;
 
-        let mut deployment = self.deployment(organisation_id, deployment_id).await?;
+        let deployment = self
+            .deployment_repository
+            .get_for_update(deployment_id)
+            .await?;
+        let mut deployment = live(deployment, organisation_id, deployment_id)?;
 
         deployment.network_access = access;
         deployment.updated_at = chrono::Utc::now();

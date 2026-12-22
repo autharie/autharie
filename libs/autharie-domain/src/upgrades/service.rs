@@ -221,7 +221,10 @@ where
         if run.deployment_id != deployment_id || run.is_concluded() {
             return Ok(false);
         }
-        let Some(mut deployment) = self.deployment_repository.get_by_id(deployment_id).await?
+        let Some(mut deployment) = self
+            .deployment_repository
+            .get_for_update(deployment_id)
+            .await?
         else {
             return Ok(false);
         };
@@ -254,7 +257,7 @@ where
         }
         let Some(mut deployment) = self
             .deployment_repository
-            .get_by_id(run.deployment_id)
+            .get_for_update(run.deployment_id)
             .await?
         else {
             return Ok(false);
@@ -294,7 +297,7 @@ where
 
         let before = self
             .deployment_repository
-            .get_by_id(command.deployment_id)
+            .get_for_update(command.deployment_id)
             .await?
             .filter(|deployment| deployment.organisation_id == command.organisation_id)
             .ok_or(CoreError::DeploymentNotFound {
@@ -341,7 +344,7 @@ where
 
         let mut deployment = self
             .deployment_repository
-            .get_by_id(command.deployment_id)
+            .get_for_update(command.deployment_id)
             .await?
             .filter(|deployment| deployment.organisation_id == command.organisation_id)
             .ok_or(CoreError::DeploymentNotFound {
@@ -477,7 +480,10 @@ where
             return Ok(UpgradeProgress::Untouched);
         };
 
-        let Some(mut deployment) = self.deployment_repository.get_by_id(deployment_id).await?
+        let Some(mut deployment) = self
+            .deployment_repository
+            .get_for_update(deployment_id)
+            .await?
         else {
             // The deployment went away under an upgrade. Nothing left to move,
             // and the run is closed rather than left open for ever.
@@ -833,7 +839,7 @@ mod tests {
         writes: Arc<Mutex<Vec<Deployment>>>,
     ) -> MockDeploymentRepository {
         let mut mock = MockDeploymentRepository::new();
-        mock.expect_get_by_id().returning(move |_| {
+        mock.expect_get_for_update().returning(move |_| {
             let found = found.clone();
             Box::pin(async move { Ok(found) })
         });
@@ -1219,7 +1225,7 @@ mod tests {
     #[tokio::test]
     async fn a_caller_without_the_permission_is_refused_before_anything_is_read() {
         let mut mock = MockDeploymentRepository::new();
-        mock.expect_get_by_id().times(0);
+        mock.expect_get_for_update().times(0);
         mock.expect_update().times(0);
 
         let policy = StubPolicy::refusing();

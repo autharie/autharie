@@ -235,6 +235,14 @@ where
     ) -> Result<(Deployment, Deployment), CoreError> {
         self.may_archive(identity, command.organisation_id).await?;
 
+        // Always in the same order, so that a swap and the swap back asked for
+        // at once wait for each other instead of deadlocking.
+        let mut pair = [command.promote, command.demote];
+        pair.sort_by_key(|id| id.0);
+        for id in pair {
+            self.deployments.get_for_update(id).await?;
+        }
+
         let promote = self
             .deployment_in(command.organisation_id, command.promote)
             .await?;
@@ -532,7 +540,7 @@ where
     ) -> Result<(), CoreError> {
         let deployment = self
             .deployments
-            .get_by_id(command.deployment_id)
+            .get_for_update(command.deployment_id)
             .await?
             .ok_or(CoreError::DeploymentNotFound {
                 id: command.deployment_id.0,
@@ -1530,7 +1538,7 @@ mod tests {
     async fn a_succeeded_drill_lands_on_the_deployment() {
         let mut deployments = MockDeploymentRepository::new();
         deployments
-            .expect_get_by_id()
+            .expect_get_for_update()
             .returning(|_| Box::pin(async { Ok(Some(a_deployment())) }));
         deployments.expect_update().times(1).returning(|updated| {
             assert!(updated.last_verified_restore_at.is_some());
@@ -1570,7 +1578,7 @@ mod tests {
     async fn a_failed_drill_is_audited_and_changes_nothing_on_the_deployment() {
         let mut deployments = MockDeploymentRepository::new();
         deployments
-            .expect_get_by_id()
+            .expect_get_for_update()
             .returning(|_| Box::pin(async { Ok(Some(a_deployment())) }));
         deployments.expect_update().never();
 
@@ -1608,7 +1616,7 @@ mod tests {
     async fn a_data_plane_cannot_report_another_ones_drill() {
         let mut deployments = MockDeploymentRepository::new();
         deployments
-            .expect_get_by_id()
+            .expect_get_for_update()
             .returning(|_| Box::pin(async { Ok(Some(a_deployment())) }));
         deployments.expect_update().never();
 
