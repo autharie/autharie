@@ -285,10 +285,36 @@ async fn reconcile(
     }
     let current_status = rebased_after_hold(current_status, &Time(Utc::now()));
 
+    let rolling_back = current_status.rollback_started_at.is_some();
+
+    // Before anything is written on the instance. The request of an earlier upgrade can be
+    // delivered again after a later one has finished, and the product cannot go back over the
+    // migrations it has already run.
+    if !rolling_back && is_downgrade(&instance.spec.version, &upgrade.spec.target_version) {
+        warn!(
+            upgrade = %name,
+            instance = %instance_name,
+            running = %instance.spec.version,
+            target = %upgrade.spec.target_version,
+            "refusing to take an instance back to an earlier version"
+        );
+        let reason = format!(
+            "the instance already runs version {}, which is later than {}",
+            instance.spec.version, upgrade.spec.target_version
+        );
+        patch_upgrade_status_if_changed(
+            &context.client,
+            &upgrades,
+            &upgrade,
+            refused(&upgrade, &instance, &current_status, reason),
+        )
+        .await?;
+        return Ok(Action::await_change());
+    }
+
     patch_identity_instance_status_if_changed(&instances, &instance, Phase::Upgrading, false)
         .await?;
 
-    let rolling_back = current_status.rollback_started_at.is_some();
     let desired_version = if rolling_back {
         current_status
             .previous_version
@@ -499,6 +525,42 @@ async fn reconcile(
     patch_upgrade_status_if_changed(&context.client, &upgrades, &upgrade, desired).await?;
 
     Ok(Action::requeue(Duration::from_secs(15)))
+}
+
+/// `false` when either side is not a version number: there is then nothing to compare, and an
+/// unusual tag must not become a reason to refuse.
+fn is_downgrade(running: &str, target: &str) -> bool {
+    match (
+        semver::Version::parse(running),
+        semver::Version::parse(target),
+    ) {
+        (Ok(running), Ok(target)) => target < running,
+        _ => false,
+    }
+}
+
+/// An upgrade that ended without the version having been touched. Concluded as rolled back,
+/// which is what the instance's state amounts to: serving, on the version it had.
+fn refused(
+    upgrade: &IdentityInstanceUpgrade,
+    instance: &IdentityInstance,
+    current: &IdentityInstanceUpgradeStatus,
+    reason: String,
+) -> IdentityInstanceUpgradeStatus {
+    IdentityInstanceUpgradeStatus {
+        phase: Some(Phase::Failed),
+        completed: false,
+        current_version: Some(instance.spec.version.clone()),
+        target_version: Some(upgrade.spec.target_version.clone()),
+        message: Some(format!(
+            "Upgrade to {} was not started: {reason}.",
+            upgrade.spec.target_version
+        )),
+        error: Some(reason),
+        runtime_ready_since: None,
+        outcome: Some(UpgradeOutcome::RolledBack),
+        ..current.clone()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1493,5 +1555,139 @@ mod tests {
         };
 
         assert_ne!(rolled_back.outcome, failed.outcome);
+    }
+}
+
+/// The controller against an API server that answers from memory.
+#[cfg(test)]
+mod against_an_api_server {
+    use std::sync::Mutex;
+
+    use autharie_crds::v1alpha::identity_instance_upgrade::{
+        IdentityInstanceRef, IdentityInstanceUpgradeSpec,
+    };
+    use kube::client::Body;
+    use serde_json::Value;
+
+    use super::tests::instance_with_provider;
+    use super::*;
+
+    struct Answering;
+
+    impl HealthCheck for Answering {
+        fn probe<'a>(&'a self, _: &'a str) -> HealthCheckFuture<'a> {
+            Box::pin(async { true })
+        }
+    }
+
+    type Writes = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// Holds one instance and records what is written, except events.
+    fn api_server(instance: IdentityInstance) -> (Client, Writes) {
+        let writes = Writes::default();
+        let seen = writes.clone();
+        let service = tower::service_fn(move |request: http::Request<Body>| {
+            let seen = seen.clone();
+            let instance = instance.clone();
+            async move {
+                let method = request.method().clone();
+                let path = request.uri().path().to_string();
+                let body = request.into_body().collect_bytes().await?;
+                let resource = path
+                    .split("/autharie-instances/")
+                    .nth(1)
+                    .unwrap_or_default();
+
+                if method != http::Method::GET && !resource.starts_with("events") {
+                    let written = serde_json::from_slice(&body).unwrap_or_default();
+                    seen.lock()
+                        .unwrap()
+                        .push((format!("{method} {resource}"), written));
+                }
+                let answer = if resource.starts_with("identityinstances/") {
+                    json!(instance)
+                } else {
+                    json!(upgrade_to("0.0.0"))
+                };
+                Ok::<_, kube::Error>(http::Response::new(Body::from(
+                    serde_json::to_vec(&answer).unwrap(),
+                )))
+            }
+        });
+        (Client::new(service, "autharie-instances"), writes)
+    }
+
+    fn running(version: &str) -> IdentityInstance {
+        let mut instance = instance_with_provider(IdentityProvider::Keycloak);
+        instance.spec.version = version.to_string();
+        instance.status = Some(IdentityInstanceStatus {
+            phase: Some(Phase::Running),
+            ready: true,
+            ..Default::default()
+        });
+        instance
+    }
+
+    fn upgrade_to(version: &str) -> IdentityInstanceUpgrade {
+        let mut upgrade = IdentityInstanceUpgrade::new(
+            "upgrade-1",
+            IdentityInstanceUpgradeSpec {
+                identity_instance_ref: IdentityInstanceRef {
+                    name: "instance-1".to_string(),
+                },
+                target_version: version.to_string(),
+                strategy: Default::default(),
+                approved: true,
+            },
+        );
+        upgrade.metadata.namespace = Some("autharie-instances".to_string());
+        upgrade.metadata.uid = Some("7f3c2a10-0000-4000-8000-000000000001".to_string());
+        upgrade
+    }
+
+    async fn pass(client: Client, upgrade: IdentityInstanceUpgrade) {
+        reconcile(
+            Arc::new(upgrade),
+            Arc::new(UpgradeContext {
+                client,
+                health_check: Arc::new(Answering),
+            }),
+        )
+        .await
+        .expect("a pass");
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_to_an_earlier_version_never_touches_the_instance() {
+        let (client, writes) = api_server(running("26.0.10"));
+
+        pass(client, upgrade_to("26.0.9")).await;
+
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        let (target, body) = &writes[0];
+        assert_eq!(target, "PATCH identityinstanceupgrades/upgrade-1/status");
+        assert_eq!(body["status"]["outcome"], "rolled_back");
+        assert_eq!(body["status"]["currentVersion"], "26.0.10");
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_to_a_later_version_moves_the_instance() {
+        let (client, writes) = api_server(running("26.0.9"));
+
+        pass(client, upgrade_to("26.0.10")).await;
+
+        let writes = writes.lock().unwrap();
+        assert!(writes.iter().any(|(target, body)| {
+            target == "PATCH identityinstances/instance-1" && body["spec"]["version"] == "26.0.10"
+        }));
+    }
+
+    #[test]
+    fn only_two_version_numbers_can_be_a_downgrade() {
+        assert!(is_downgrade("26.0.10", "26.0.9"));
+        assert!(!is_downgrade("26.0.9", "26.0.9"));
+        assert!(!is_downgrade("nightly", "26.0.9"));
+        assert!(!is_downgrade("26.0.9", "nightly"));
     }
 }
