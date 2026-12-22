@@ -13,7 +13,7 @@ pub const RECONCILE_EVERY_CYCLES: u64 = 8;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceState {
     Serving { version: String },
-    Failed,
+    Failed { reason: Option<String> },
     Unsettled,
 }
 
@@ -69,8 +69,11 @@ fn overdue_outcome(deployment: &Deployment, instance: Option<&InstanceState>) ->
             DeploymentOutcomeReport::observed(id, "running", Some(version.clone())),
             None,
         )),
-        (Transition::Arriving, Some(InstanceState::Failed)) => Some(overdue(
-            DeploymentOutcomeReport::observed(id, "failed", None),
+        (Transition::Arriving, Some(InstanceState::Failed { reason })) => Some(overdue(
+            DeploymentOutcomeReport {
+                reason: reason.clone(),
+                ..DeploymentOutcomeReport::observed(id, "failed", None)
+            },
             None,
         )),
         _ => None,
@@ -185,11 +188,20 @@ mod tests {
     fn a_deployment_left_arriving_with_its_instance_failed_is_reported_failed() {
         let id = Uuid::new_v4();
         let arriving = deployment(id, Some(Transition::Arriving));
-        let observed = ObservedInstances::from([(arriving.id.clone(), InstanceState::Failed)]);
+        let reason = Some("its database was not ready within 30 minutes".to_string());
+        let observed = ObservedInstances::from([(
+            arriving.id.clone(),
+            InstanceState::Failed {
+                reason: reason.clone(),
+            },
+        )]);
 
         assert_eq!(
             reconciled(&[arriving], &observed),
-            vec![DeploymentOutcomeReport::observed(id, "failed", None)]
+            vec![DeploymentOutcomeReport {
+                reason,
+                ..DeploymentOutcomeReport::observed(id, "failed", None)
+            }]
         );
     }
 

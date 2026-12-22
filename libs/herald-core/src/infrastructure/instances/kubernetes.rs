@@ -111,7 +111,13 @@ fn observed(instance: &IdentityInstance) -> Option<(DeploymentId, InstanceState)
         Some(Settled::Serving) => InstanceState::Serving {
             version: instance.spec.version.clone(),
         },
-        Some(Settled::Failed) => InstanceState::Failed,
+        Some(Settled::Failed) => InstanceState::Failed {
+            reason: instance
+                .status
+                .as_ref()
+                .and_then(|status| status.start_failure())
+                .map(ToString::to_string),
+        },
         None => InstanceState::Unsettled,
     };
 
@@ -203,7 +209,25 @@ mod tests {
 
         assert_eq!(
             observation.map(|(_, state)| state),
-            Some(InstanceState::Failed)
+            Some(InstanceState::Failed { reason: None })
+        );
+    }
+
+    #[test]
+    fn an_instance_that_never_started_says_why() {
+        let observation = observed(&instance(
+            &format!("deployment-{}", Uuid::new_v4()),
+            Some(IdentityInstanceStatus {
+                conditions: vec![condition("Started", ConditionStatus::False)],
+                ..status(Phase::Failed, false).unwrap()
+            }),
+        ));
+
+        assert_eq!(
+            observation.map(|(_, state)| state),
+            Some(InstanceState::Failed {
+                reason: Some("exit status 4".to_string())
+            })
         );
     }
 

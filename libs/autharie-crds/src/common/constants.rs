@@ -12,6 +12,9 @@ pub const CONDITION_DEGRADED: &str = "Degraded";
 /// Set to `False` on an `IdentityInstance` while its database cannot archive
 /// its WAL, absent otherwise.
 pub const CONDITION_ARCHIVING_HEALTHY: &str = "ArchivingHealthy";
+/// Set to `False` on an `IdentityInstance` until it serves for the first time,
+/// absent afterwards. Its transition time is when the operator started.
+pub const CONDITION_STARTED: &str = "Started";
 
 // Reasons
 pub const REASON_DEPLOYING: &str = "Deploying";

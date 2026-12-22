@@ -488,7 +488,10 @@ fn verdict_for(
         }
         _ => Some(Verdict {
             outcome,
-            reason: None,
+            reason: status
+                .filter(|_| outcome == "failed")
+                .and_then(|status| status.start_failure())
+                .map(ToString::to_string),
             run_id: None,
         }),
     }
@@ -634,6 +637,31 @@ mod tests {
         assert_eq!(
             outcome_for(Some(&status(Phase::Failed, false))),
             Some("failed")
+        );
+    }
+
+    #[test]
+    fn an_instance_that_never_started_is_reported_failed_with_its_reason() {
+        use autharie_crds::common::types::{Condition, ConditionStatus};
+
+        let status = IdentityInstanceStatus {
+            conditions: vec![Condition {
+                condition_type: "Started".to_string(),
+                status: ConditionStatus::False,
+                last_transition_time: "2026-12-22T09:00:00Z".to_string(),
+                reason: Some("NeverStarted".to_string()),
+                message: Some("its database was not ready within 30 minutes".to_string()),
+            }],
+            ..status(Phase::Failed, false)
+        };
+
+        assert_eq!(
+            verdict_for(Some(&status), None),
+            Some(Verdict {
+                outcome: "failed",
+                reason: Some("its database was not ready within 30 minutes".to_string()),
+                run_id: None,
+            })
         );
     }
 
