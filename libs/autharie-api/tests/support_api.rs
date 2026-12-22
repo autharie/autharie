@@ -1,3 +1,5 @@
+mod support;
+
 use std::{sync::Arc, time::Duration};
 
 use autharie_api::{
@@ -23,6 +25,8 @@ use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+use support::as_stored;
 
 const SERIAL_LOCK: i64 = 7_207_120_703;
 const VIEW_MEMBERS: i64 = 1 << 6;
@@ -317,7 +321,7 @@ async fn a_ticket_is_created_read_and_listed() {
         .call(Method::GET, &format!("{}/{id}", ada.tickets()), None)
         .await;
     assert_eq!(status, StatusCode::OK, "{read}");
-    assert_eq!(read["data"], created);
+    assert_eq!(read["data"], as_stored(&created));
 
     let (status, listed) = client.call(Method::GET, &ada.tickets(), None).await;
     assert_eq!(status, StatusCode::OK, "{listed}");

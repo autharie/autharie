@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     io::Write,
     sync::{Arc, Mutex, OnceLock},
@@ -37,6 +39,8 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
+
+use support::as_stored;
 
 const SECRET: &str = "SCW-LEAK-CANARY-0123456789abcdef";
 const KEY_32_A: &str = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=";
@@ -343,7 +347,7 @@ async fn a_registered_credential_is_returned_without_its_secret_spec_ccp_1() {
     assert_eq!(created["label"], "production");
     assert_eq!(listed_status, StatusCode::OK);
     assert_eq!(listed.as_array().expect("an array").len(), 1);
-    assert_eq!(listed[0], created);
+    assert_eq!(listed[0], as_stored(&created));
     assert!(!created.to_string().contains(SECRET));
     assert!(!listed.to_string().contains(SECRET));
 

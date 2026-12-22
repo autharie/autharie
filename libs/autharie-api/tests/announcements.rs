@@ -1,3 +1,5 @@
+mod support;
+
 use std::{sync::Arc, time::Duration};
 
 use autharie_api::{
@@ -31,6 +33,8 @@ use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+use support::as_stored;
 
 const SERIAL_LOCK: i64 = 7_207_120_701;
 
@@ -972,7 +976,7 @@ async fn spec_ann2_11_a_publication_that_makes_no_sense_is_refused() {
     assert_eq!(end_before_start, StatusCode::BAD_REQUEST);
     assert_eq!(twice, StatusCode::CONFLICT);
     assert_eq!(never_published, StatusCode::CONFLICT);
-    assert_eq!(untouched["published_at"], live["published_at"]);
+    assert_eq!(untouched["published_at"], as_stored(&live["published_at"]));
 }
 
 #[tokio::test]
@@ -1223,7 +1227,10 @@ async fn a_patch_keeps_what_it_leaves_out_and_clears_what_it_nulls() {
 
     assert_eq!(kept["data"]["title"], "renamed");
     assert_eq!(kept["data"]["action"], created["action"]);
-    assert_eq!(kept["data"]["expires_at"], created["expires_at"]);
+    assert_eq!(
+        kept["data"]["expires_at"],
+        as_stored(&created["expires_at"])
+    );
     assert_eq!(kept["data"]["audience"], created["audience"]);
     assert_eq!(cleared["data"]["title"], "renamed");
     assert_eq!(cleared["data"]["action"], Value::Null);
