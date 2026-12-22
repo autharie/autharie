@@ -24,54 +24,90 @@ use crate::{
 /// deployment's OpenTelemetry data is the same question `can_read_logs`
 /// already answers for its logs, and a second permission that always
 /// tracks the first would be a permission in name only.
-pub struct TraceSearchServiceImpl<D, A, U, P, S>
+///
+/// It never holds the index: what it allows is run by the caller once the
+/// transaction of the audit entry is over.
+pub struct TraceSearchServiceImpl<D, A, U, P>
 where
     D: DeploymentRepository,
     A: AuditRepository,
     U: UserRepository,
     P: LogPolicy,
-    S: TraceSearchIndex,
 {
     deployment_repository: D,
     audit_repository: A,
     user_repository: U,
     policy: P,
-    search_index: S,
 }
 
-impl<D, A, U, P, S> TraceSearchServiceImpl<D, A, U, P, S>
+/// A trace search that has been allowed and audited.
+#[derive(Debug, Clone)]
+pub struct AcceptedTraceSearch(SearchTracesCommand);
+
+impl AcceptedTraceSearch {
+    pub async fn run<S: TraceSearchIndex>(
+        self,
+        search_index: &S,
+    ) -> Result<TraceSearchResult, CoreError> {
+        let command = self.0;
+        search_index
+            .search(
+                command.organisation_id,
+                TraceSearchFilter {
+                    deployment_id: command.deployment_id,
+                    window: command.window,
+                    service_name: command.service_name,
+                    status_code: command.status_code,
+                    text: command.text,
+                },
+            )
+            .await
+    }
+}
+
+/// The read of one trace that has been allowed and audited.
+#[derive(Debug, Clone)]
+pub struct AcceptedTraceRead(ReadTraceCommand);
+
+impl AcceptedTraceRead {
+    pub async fn run<S: TraceSearchIndex>(
+        self,
+        search_index: &S,
+    ) -> Result<TraceDetail, CoreError> {
+        search_index
+            .trace(self.0.organisation_id, self.0.trace_id)
+            .await
+    }
+}
+
+impl<D, A, U, P> TraceSearchServiceImpl<D, A, U, P>
 where
     D: DeploymentRepository,
     A: AuditRepository,
     U: UserRepository,
     P: LogPolicy,
-    S: TraceSearchIndex,
 {
     pub fn new(
         deployment_repository: D,
         audit_repository: A,
         user_repository: U,
         policy: P,
-        search_index: S,
     ) -> Self {
         Self {
             deployment_repository,
             audit_repository,
             user_repository,
             policy,
-            search_index,
         }
     }
 
-    /// Refuses before the index is ever asked anything -- the same guarantee
-    /// `LogSearchServiceImpl::search` gives: a caller without the right to
-    /// this organisation's observability data, or a deployment filter naming
-    /// one that is not theirs, never reaches [`TraceSearchIndex::search`].
-    pub async fn search(
+    /// Refuses a caller without the right to this organisation's observability
+    /// data, and a deployment filter naming one that is not theirs.
+    pub async fn accept_search(
         &self,
         identity: Identity,
         command: SearchTracesCommand,
-    ) -> Result<TraceSearchResult, CoreError> {
+    ) -> Result<AcceptedTraceSearch, CoreError> {
         self.policy
             .can_read_logs(identity.clone(), command.organisation_id)
             .await?;
@@ -102,29 +138,18 @@ where
             ))
             .await?;
 
-        self.search_index
-            .search(
-                command.organisation_id,
-                TraceSearchFilter {
-                    deployment_id: command.deployment_id,
-                    window: command.window,
-                    service_name: command.service_name,
-                    status_code: command.status_code,
-                    text: command.text,
-                },
-            )
-            .await
+        Ok(AcceptedTraceSearch(command))
     }
 
     /// Every span of one trace, for the waterfall view. Not scoped to a
     /// deployment: a reader already holds a `trace_id` because a search hit
     /// (already authorised, already audited) named it, so this only needs
     /// the organisation-level permission and its own audit entry.
-    pub async fn trace(
+    pub async fn accept_read(
         &self,
         identity: Identity,
         command: ReadTraceCommand,
-    ) -> Result<TraceDetail, CoreError> {
+    ) -> Result<AcceptedTraceRead, CoreError> {
         self.policy
             .can_read_logs(identity.clone(), command.organisation_id)
             .await?;
@@ -145,9 +170,7 @@ where
             ))
             .await?;
 
-        self.search_index
-            .trace(command.organisation_id, command.trace_id)
-            .await
+        Ok(AcceptedTraceRead(command))
     }
 }
 
@@ -293,20 +316,41 @@ mod tests {
         allowed: bool,
         audit: SpyAudit,
         search_index: MockTraceSearchIndex,
-    ) -> TraceSearchServiceImpl<
-        MockDeploymentRepository,
-        SpyAudit,
-        StubUsers,
-        StubPolicy,
-        MockTraceSearchIndex,
-    > {
-        TraceSearchServiceImpl::new(
-            repository(found),
-            audit,
-            StubUsers,
-            StubPolicy(allowed),
+    ) -> Searcher {
+        Searcher {
+            service: TraceSearchServiceImpl::new(
+                repository(found),
+                audit,
+                StubUsers,
+                StubPolicy(allowed),
+            ),
             search_index,
-        )
+        }
+    }
+
+    struct Searcher {
+        service: TraceSearchServiceImpl<MockDeploymentRepository, SpyAudit, StubUsers, StubPolicy>,
+        search_index: MockTraceSearchIndex,
+    }
+
+    impl Searcher {
+        async fn search(
+            &self,
+            identity: Identity,
+            command: SearchTracesCommand,
+        ) -> Result<TraceSearchResult, CoreError> {
+            let accepted = self.service.accept_search(identity, command).await?;
+            accepted.run(&self.search_index).await
+        }
+
+        async fn trace(
+            &self,
+            identity: Identity,
+            command: ReadTraceCommand,
+        ) -> Result<TraceDetail, CoreError> {
+            let accepted = self.service.accept_read(identity, command).await?;
+            accepted.run(&self.search_index).await
+        }
     }
 
     fn instant(text: &str) -> chrono::DateTime<Utc> {

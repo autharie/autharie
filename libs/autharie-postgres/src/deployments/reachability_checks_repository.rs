@@ -7,7 +7,7 @@ use autharie_domain::{
     deployments::{
         DeploymentId,
         reachability_history::{
-            DailyCheckCount, FirstChecks, ReachabilityCheck, ReachabilityCheckRepository,
+            DailyCheckCount, FirstChecks, MAX_GAP, ReachabilityCheck, ReachabilityCheckRepository,
         },
     },
 };
@@ -94,25 +94,36 @@ impl ReachabilityCheckRepository for PostgresReachabilityChecksRepository<'_> {
         &self,
         deployment_id: DeploymentId,
         since: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> Result<Vec<DailyCheckCount>, CoreError> {
         let mut tx = self.tx.lock().await;
 
         // Days are UTC calendar days whatever the session time zone is, so
         // the console and the database agree on where a day starts.
-        let rows: Vec<(NaiveDate, i64, i64)> = sqlx::query_as(
+        let rows: Vec<(NaiveDate, i64, i64, i64)> = sqlx::query_as(
             r#"
             SELECT (checked_at AT TIME ZONE 'UTC')::date AS day,
                    COUNT(*) AS checks,
-                   COUNT(*) FILTER (WHERE NOT reachable) AS failed
-            FROM deployment_reachability_checks
-            WHERE deployment_id = $1
-              AND checked_at >= $2
+                   COUNT(*) FILTER (WHERE NOT reachable) AS failed,
+                   ROUND(COALESCE(
+                     SUM(EXTRACT(EPOCH FROM lasted))
+                       FILTER (WHERE NOT reachable AND EXTRACT(EPOCH FROM lasted) BETWEEN 0 AND $4),
+                     0))::bigint AS down_seconds
+            FROM (SELECT checked_at,
+                         reachable,
+                         LEAD(checked_at, 1, $3) OVER (ORDER BY checked_at, id) - checked_at
+                           AS lasted
+                    FROM deployment_reachability_checks
+                   WHERE deployment_id = $1
+                     AND checked_at >= $2) checks
             GROUP BY 1
             ORDER BY 1 ASC
             "#,
         )
         .bind(deployment_id.0)
         .bind(since)
+        .bind(now)
+        .bind(MAX_GAP.num_seconds())
         .fetch_all(&mut ***tx)
         .await
         .map_err(|e| CoreError::DatabaseError {
@@ -121,10 +132,11 @@ impl ReachabilityCheckRepository for PostgresReachabilityChecksRepository<'_> {
 
         Ok(rows
             .into_iter()
-            .map(|(day, checks, failed)| DailyCheckCount {
+            .map(|(day, checks, failed, down_seconds)| DailyCheckCount {
                 day,
                 checks,
                 failed,
+                down_seconds,
             })
             .collect())
     }

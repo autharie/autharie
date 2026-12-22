@@ -10,8 +10,8 @@ use crate::{
         invitation::{Invitation, InvitationId, InvitationToken, InvitedEmail, IssuedInvitation},
         member::Member,
         ports::{
-            InvitationPolicy, InvitationRepository, InvitationService, OrganisationRepository,
-            PlatformRealm,
+            InvitationPolicy, InvitationRepository, InvitationService, InvitationSteps,
+            OrganisationRepository, PlatformRealm,
         },
     },
     quotas::{
@@ -19,7 +19,7 @@ use crate::{
         ports::QuotaRepository,
         service::{members_of, pending_invitations, require_organisation_room},
     },
-    role::{RoleId, granted_by, ports::RoleRepository},
+    role::{Role, RoleId, granted_by, ports::RoleRepository},
     user::{UserId, ports::UserRepository},
 };
 
@@ -55,7 +55,48 @@ impl<O, I, R, U, P, Q, X> InvitationServiceImpl<O, I, R, U, P, Q, X> {
     }
 }
 
-impl<O, I, R, U, P, Q, X> InvitationService for InvitationServiceImpl<O, I, R, U, P, Q, X>
+/// Invites somebody, giving them an account on the realm when they have none.
+pub async fn invite<S: InvitationSteps, X: PlatformRealm>(
+    steps: &S,
+    realm: &X,
+    identity: Identity,
+    organisation_id: OrganisationId,
+    email: InvitedEmail,
+    roles: Vec<RoleId>,
+) -> Result<IssuedInvitation, CoreError> {
+    steps
+        .check_invitation(identity.clone(), organisation_id, &email, &roles)
+        .await?;
+
+    let account_created = realm.find_user_by_email(email.as_str()).await?.is_none();
+    if account_created {
+        realm.create_user(email.as_str()).await?;
+    }
+
+    let (invitation, token) = steps
+        .issue_invitation(identity, organisation_id, email, roles)
+        .await?;
+
+    if account_created
+        && let Err(error) = realm
+            .request_password_setup(invitation.email.as_str())
+            .await
+    {
+        tracing::warn!(
+            %error,
+            email_domain = invitation.email.domain(),
+            "the set-password email could not be requested for a new account"
+        );
+    }
+
+    Ok(IssuedInvitation {
+        invitation,
+        token,
+        account_created,
+    })
+}
+
+impl<O, I, R, U, P, Q, X> InvitationServiceImpl<O, I, R, U, P, Q, X>
 where
     O: OrganisationRepository,
     I: InvitationRepository,
@@ -65,14 +106,15 @@ where
     Q: QuotaRepository,
     X: PlatformRealm,
 {
-    async fn invite(
+    /// The roles the invitation may promise.
+    async fn grantable(
         &self,
-        identity: Identity,
+        identity: &Identity,
         organisation_id: OrganisationId,
-        email: InvitedEmail,
-        roles: Vec<RoleId>,
-    ) -> Result<IssuedInvitation, CoreError> {
-        crate::api_tokens::service::refuse_api_token(&identity)?;
+        email: &InvitedEmail,
+        roles: &[RoleId],
+    ) -> Result<Vec<Role>, CoreError> {
+        crate::api_tokens::service::refuse_api_token(identity)?;
 
         self.policy
             .can_invite_members(identity.clone(), organisation_id)
@@ -88,7 +130,7 @@ where
             .await?;
 
         let mut granted = Vec::with_capacity(roles.len());
-        for role_id in &roles {
+        for role_id in roles {
             let role = known.iter().find(|known| known.id == *role_id).ok_or(
                 CoreError::RoleNotInOrganisation {
                     organisation: organisation_id.0,
@@ -139,15 +181,42 @@ where
         )
         .await?;
 
-        let account_created = self
-            .realm
-            .find_user_by_email(email.as_str())
-            .await?
-            .is_none();
-        if account_created {
-            self.realm.create_user(email.as_str()).await?;
-        }
+        Ok(granted)
+    }
+}
 
+impl<O, I, R, U, P, Q, X> InvitationSteps for InvitationServiceImpl<O, I, R, U, P, Q, X>
+where
+    O: OrganisationRepository,
+    I: InvitationRepository,
+    R: RoleRepository,
+    U: UserRepository,
+    P: InvitationPolicy,
+    Q: QuotaRepository,
+    X: PlatformRealm,
+{
+    async fn check_invitation(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        email: &InvitedEmail,
+        roles: &[RoleId],
+    ) -> Result<(), CoreError> {
+        self.grantable(&identity, organisation_id, email, roles)
+            .await
+            .map(drop)
+    }
+
+    async fn issue_invitation(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        email: InvitedEmail,
+        roles: Vec<RoleId>,
+    ) -> Result<(Invitation, InvitationToken), CoreError> {
+        let granted = self
+            .grantable(&identity, organisation_id, &email, &roles)
+            .await?;
         let invited_by = self
             .user_repository
             .find_by_sub(identity.id())
@@ -161,24 +230,28 @@ where
             .save_invitation(&invitation, &token.hash())
             .await?;
 
-        if account_created
-            && let Err(error) = self
-                .realm
-                .request_password_setup(invitation.email.as_str())
-                .await
-        {
-            tracing::warn!(
-                %error,
-                email_domain = invitation.email.domain(),
-                "the set-password email could not be requested for a new account"
-            );
-        }
+        Ok((invitation, token))
+    }
+}
 
-        Ok(IssuedInvitation {
-            invitation,
-            token,
-            account_created,
-        })
+impl<O, I, R, U, P, Q, X> InvitationService for InvitationServiceImpl<O, I, R, U, P, Q, X>
+where
+    O: OrganisationRepository,
+    I: InvitationRepository,
+    R: RoleRepository,
+    U: UserRepository,
+    P: InvitationPolicy,
+    Q: QuotaRepository,
+    X: PlatformRealm,
+{
+    async fn invite(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        email: InvitedEmail,
+        roles: Vec<RoleId>,
+    ) -> Result<IssuedInvitation, CoreError> {
+        invite(self, &self.realm, identity, organisation_id, email, roles).await
     }
 
     async fn list_invitations(

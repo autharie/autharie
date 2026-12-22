@@ -61,14 +61,15 @@ where
                 id: deployment_id.0,
             })?;
 
-        let today = Utc::now().date_naive();
+        let now = Utc::now();
+        let today = now.date_naive();
         let first_day = today - Duration::days(i64::from(days) - 1);
         let first = self.repository.first_checks(deployment_id).await?;
         let counts = match first.first_reachable_at {
             Some(first_reachable) => {
                 let window_start = first_day.and_time(NaiveTime::MIN).and_utc();
                 self.repository
-                    .daily_check_counts(deployment_id, window_start.max(first_reachable))
+                    .daily_check_counts(deployment_id, window_start.max(first_reachable), now)
                     .await?
             }
             None => Vec::new(),
@@ -207,13 +208,14 @@ mod tests {
         repository
             .expect_daily_check_counts()
             .times(1)
-            .returning(|_, _| {
+            .returning(|_, _, _| {
                 let today = Utc::now().date_naive();
                 Box::pin(async move {
                     Ok(vec![DailyCheckCount {
                         day: today,
                         checks: 10,
                         failed: 1,
+                        down_seconds: 60,
                     }])
                 })
             });

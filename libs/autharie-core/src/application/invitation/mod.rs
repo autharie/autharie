@@ -4,9 +4,9 @@ use autharie_domain::{
     organisation::{
         OrganisationId,
         invitation::{Invitation, InvitationId, InvitationToken, InvitedEmail, IssuedInvitation},
-        invitation_service::InvitationServiceImpl,
+        invitation_service::{InvitationServiceImpl, invite},
         member::Member,
-        ports::InvitationService,
+        ports::{InvitationService, InvitationSteps},
     },
     role::RoleId,
 };
@@ -15,15 +15,15 @@ use autharie_postgres::organisation::PostgresOrganisationRepository;
 
 use crate::{AutharieService, infrastructure::role::permissions_in, policy::AuthariePolicy};
 
-impl InvitationService for AutharieService {
+impl InvitationSteps for AutharieService {
     #[transactional(organisation, role, user, quota)]
-    async fn invite(
+    async fn check_invitation(
         &self,
         identity: Identity,
         organisation_id: OrganisationId,
-        email: InvitedEmail,
-        roles: Vec<RoleId>,
-    ) -> Result<IssuedInvitation, CoreError> {
+        email: &InvitedEmail,
+        roles: &[RoleId],
+    ) -> Result<(), CoreError> {
         InvitationServiceImpl::new(
             organisation_repository,
             PostgresOrganisationRepository::new(&tx),
@@ -33,7 +33,48 @@ impl InvitationService for AutharieService {
             quota_repository,
             self.platform_realm(),
         )
-        .invite(identity, organisation_id, email, roles)
+        .check_invitation(identity, organisation_id, email, roles)
+        .await
+    }
+
+    #[transactional(organisation, role, user, quota)]
+    async fn issue_invitation(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        email: InvitedEmail,
+        roles: Vec<RoleId>,
+    ) -> Result<(Invitation, InvitationToken), CoreError> {
+        InvitationServiceImpl::new(
+            organisation_repository,
+            PostgresOrganisationRepository::new(&tx),
+            role_repository,
+            user_repository,
+            AuthariePolicy::new(permissions_in(&tx)),
+            quota_repository,
+            self.platform_realm(),
+        )
+        .issue_invitation(identity, organisation_id, email, roles)
+        .await
+    }
+}
+
+impl InvitationService for AutharieService {
+    async fn invite(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        email: InvitedEmail,
+        roles: Vec<RoleId>,
+    ) -> Result<IssuedInvitation, CoreError> {
+        invite(
+            self,
+            &self.platform_realm(),
+            identity,
+            organisation_id,
+            email,
+            roles,
+        )
         .await
     }
 

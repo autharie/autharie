@@ -269,6 +269,29 @@ pub trait PlatformRealm: Send + Sync {
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
+/// The two halves of an invitation that touch the database. The realm is
+/// called between them, so neither holds a transaction open meanwhile.
+pub trait InvitationSteps: Send + Sync {
+    /// Refuses everything [`Self::issue_invitation`] would refuse, and writes
+    /// nothing.
+    fn check_invitation(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        email: &InvitedEmail,
+        roles: &[RoleId],
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+
+    /// Checks again, then writes the invitation.
+    fn issue_invitation(
+        &self,
+        identity: Identity,
+        organisation_id: OrganisationId,
+        email: InvitedEmail,
+        roles: Vec<RoleId>,
+    ) -> impl Future<Output = Result<(Invitation, InvitationToken), CoreError>> + Send;
+}
+
 pub trait InvitationService: Send + Sync {
     /// Writes an invitation and hands back the secret that opens it.
     ///

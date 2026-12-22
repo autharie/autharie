@@ -1,4 +1,6 @@
-use sqlx::PgPool;
+use std::time::Duration;
+
+use sqlx::{PgPool, postgres::PgPoolOptions};
 
 use autharie_domain::backups::StoreEncryption;
 use autharie_domain::dataplane::value_objects::{PlacementWindows, PlatformBuilds};
@@ -337,6 +339,14 @@ impl AutharieService {
     }
 }
 
+/// Two processes run during a rollout, and Postgres accepts 100 connections by
+/// default.
+const MAX_CONNECTIONS: u32 = 20;
+
+/// A request that finds no free connection for this long is refused, rather
+/// than kept waiting behind the others.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub async fn create_service(config: AutharieConfig) -> Result<AutharieService, CoreError> {
     let database_url = format!(
         "postgres://{}:{}@{}:{}/{}",
@@ -347,7 +357,10 @@ pub async fn create_service(config: AutharieConfig) -> Result<AutharieService, C
         config.database.name
     );
 
-    let pg_pool = PgPool::connect(&database_url)
+    let pg_pool = PgPoolOptions::new()
+        .max_connections(MAX_CONNECTIONS)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .connect(&database_url)
         .await
         .map_err(|e| CoreError::DatabaseError {
             message: e.to_string(),

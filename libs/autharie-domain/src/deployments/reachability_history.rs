@@ -202,9 +202,7 @@ pub fn opens_unreachable_signal(first: &FirstChecks, now: DateTime<Utc>) -> bool
             .is_some_and(|checked| now - checked >= START_UP_GRACE)
 }
 
-/// How often the probe checks a deployment. The probe loop and the daily
-/// availability history both read this, so the downtime a day reports is
-/// counted in the same unit the checks were taken in.
+/// How often the probe checks a deployment.
 pub const PROBE_INTERVAL_SECONDS: i64 = 60;
 
 /// Longest history the console may ask for.
@@ -216,6 +214,9 @@ pub struct DailyCheckCount {
     pub day: NaiveDate,
     pub checks: i64,
     pub failed: i64,
+    /// Time the failed checks stand for, each until the next check. A failed
+    /// check followed by a gap longer than [`MAX_GAP`] stands for none.
+    pub down_seconds: i64,
 }
 
 /// One UTC calendar day of a deployment's availability.
@@ -227,7 +228,8 @@ pub struct DailyAvailability {
     /// `(checks - failed) / checks` as a fraction, at full precision. `None`
     /// when no check ran that day, which is not the same as a day it was down.
     pub uptime: Option<f64>,
-    /// Failed checks times the probe interval.
+    /// Time from each failed check to the next check. Time between two checks
+    /// more than five minutes apart is unobserved and left out.
     pub down_seconds: i64,
 }
 
@@ -261,11 +263,15 @@ pub fn availability_history(
         .rev()
         .map(|back| {
             let day = today - Duration::days(i64::from(back));
-            let (checks, failed) = counts
+            let (checks, failed, down_seconds) = counts
                 .iter()
                 .filter(|count| count.day == day)
-                .fold((0, 0), |(checks, failed), count| {
-                    (checks + count.checks, failed + count.failed)
+                .fold((0, 0, 0), |(checks, failed, down_seconds), count| {
+                    (
+                        checks + count.checks,
+                        failed + count.failed,
+                        down_seconds + count.down_seconds,
+                    )
                 });
             total_checks += checks;
             total_failed += failed;
@@ -275,7 +281,7 @@ pub fn availability_history(
                 checks,
                 failed,
                 uptime: uptime_of(checks, failed),
-                down_seconds: failed * PROBE_INTERVAL_SECONDS,
+                down_seconds,
             }
         })
         .collect();
@@ -301,11 +307,13 @@ pub trait ReachabilityCheckRepository: Send + Sync {
     ) -> impl Future<Output = Result<Vec<ReachabilityCheck>, CoreError>> + Send;
 
     /// Checks counted per UTC calendar day from `since` onwards,
-    /// oldest first. A day without a check has no row.
+    /// oldest first. A day without a check has no row. The last check stands
+    /// until `now`.
     fn daily_check_counts(
         &self,
         deployment_id: DeploymentId,
         since: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> impl Future<Output = Result<Vec<DailyCheckCount>, CoreError>> + Send;
 
     fn first_checks(
@@ -341,6 +349,7 @@ mod tests {
             day: day(offset),
             checks,
             failed,
+            down_seconds: failed * PROBE_INTERVAL_SECONDS,
         }
     }
 

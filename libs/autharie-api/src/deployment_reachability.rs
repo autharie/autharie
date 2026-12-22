@@ -1,6 +1,7 @@
 use autharie_telemetry::{Peer, TracedSend};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::pin;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use autharie_core::deployments::reachability_history::{
 use autharie_core::deployments::{Deployment, DeploymentId};
 use autharie_core::signals::{Signal, SignalId, SignalKind, SignalSubject};
 use chrono::{DateTime, Utc};
+use futures::{Stream, StreamExt, stream};
 use reqwest::{Certificate, Client};
 use tokio::time::interval;
 use tracing::{error, info, instrument, warn};
@@ -21,6 +23,10 @@ use crate::state::AppState;
 
 const EVERY: Duration = Duration::from_secs(PROBE_INTERVAL_SECONDS as u64);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A deployment that does not answer takes the whole timeout, so probing one
+/// at a time makes the pass, and the time between two checks, last minutes.
+const PROBES_AT_ONCE: usize = 16;
 
 fn health_path_for_kind(kind: &autharie_core::deployments::DeploymentKind) -> &'static str {
     match kind {
@@ -284,23 +290,42 @@ async fn probe_deployments_once(state: &AppState, settings: &ProbeSettings) {
         }
     };
 
-    for (deployment, hostname) in deployments.into_iter().zip(hostnames) {
-        let now = Utc::now();
-        let health = instance_health.get(&deployment.id);
+    let checks = deployments
+        .into_iter()
+        .zip(hostnames)
+        .map(|(deployment, hostname)| {
+            let (client, health) = (&client, instance_health.get(&deployment.id));
+            async move {
+                let now = Utc::now();
+                let reachable = match probe_source(&deployment.network_access, health, now) {
+                    ProbeSource::Unobserved => return None,
+                    ProbeSource::InCluster { reachable } => reachable,
+                    ProbeSource::Public => {
+                        let health_path = health_path_for_kind(&deployment.kind);
+                        let url =
+                            ProbeTarget::new(&hostname, health_path, settings.via.as_ref()).url;
 
-        let reachable = match probe_source(&deployment.network_access, health, now) {
-            ProbeSource::Unobserved => continue,
-            ProbeSource::InCluster { reachable } => reachable,
-            ProbeSource::Public => {
-                let health_path = health_path_for_kind(&deployment.kind);
-                let url = ProbeTarget::new(&hostname, health_path, settings.via.as_ref()).url;
-
-                check_deployment_reachable(&client, &url).await
+                        check_deployment_reachable(client, &url).await
+                    }
+                };
+                Some((deployment, hostname, reachable, now))
             }
-        };
+        });
 
-        settle_check(state, &deployment, &hostname, reachable, now).await;
+    // The results are stored one at a time, so a pass holds one connection to
+    // the database however many deployments are probed at once.
+    let mut results = pin!(at_once(checks));
+    while let Some(check) = results.next().await {
+        if let Some((deployment, hostname, reachable, now)) = check {
+            settle_check(state, &deployment, &hostname, reachable, now).await;
+        }
     }
+}
+
+/// Runs the probes [`PROBES_AT_ONCE`] at a time and gives their results as
+/// they come.
+fn at_once<P: Future>(probes: impl Iterator<Item = P>) -> impl Stream<Item = P::Output> {
+    stream::iter(probes).buffer_unordered(PROBES_AT_ONCE)
 }
 
 async fn settle_check(
@@ -380,6 +405,18 @@ async fn settle_check(
 mod tests {
     use super::*;
     use autharie_core::deployments::DeploymentKind;
+
+    #[tokio::test(start_paused = true)]
+    async fn deployments_that_hang_are_probed_together() {
+        let began = tokio::time::Instant::now();
+
+        let answered = at_once((0..40).map(|_| tokio::time::sleep(HTTP_TIMEOUT)))
+            .count()
+            .await;
+
+        assert_eq!(answered, 40);
+        assert_eq!(began.elapsed(), HTTP_TIMEOUT * 3);
+    }
 
     struct FakeResolver(Vec<SocketAddr>);
 

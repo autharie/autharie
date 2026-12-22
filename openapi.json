@@ -26385,7 +26385,7 @@
           "down_seconds": {
             "type": "integer",
             "format": "int64",
-            "description": "Failed checks times the probe interval."
+            "description": "Time from each failed check to the next check. Time between two checks\nmore than five minutes apart is unobserved and left out."
           },
           "failed": {
             "type": "integer",

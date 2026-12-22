@@ -150,87 +150,54 @@ pub fn log_request_payload(accepted: &AcceptedLogRead) -> serde_json::Value {
     })
 }
 
-pub struct LogSearchServiceImpl<D, A, U, P, S>
+/// Decides who may search an organisation's logs. It never holds the index:
+/// what it allows is an [`AcceptedLogSearch`], which the caller runs once the
+/// transaction of the audit entry is over.
+pub struct LogSearchServiceImpl<D, A, U, P>
 where
     D: DeploymentRepository,
     A: AuditRepository,
     U: UserRepository,
     P: LogPolicy,
-    S: LogSearchIndex,
 {
     deployment_repository: D,
     audit_repository: A,
     user_repository: U,
     policy: P,
-    search_index: S,
 }
 
-impl<D, A, U, P, S> LogSearchServiceImpl<D, A, U, P, S>
-where
-    D: DeploymentRepository,
-    A: AuditRepository,
-    U: UserRepository,
-    P: LogPolicy,
-    S: LogSearchIndex,
-{
-    pub fn new(
-        deployment_repository: D,
-        audit_repository: A,
-        user_repository: U,
-        policy: P,
-        search_index: S,
-    ) -> Self {
-        Self {
-            deployment_repository,
-            audit_repository,
-            user_repository,
-            policy,
-            search_index,
-        }
-    }
+/// A search that has been allowed and audited. There is no other way to reach
+/// [`LogSearchIndex`] with a command.
+#[derive(Debug, Clone)]
+pub struct AcceptedLogSearch(SearchLogsCommand);
 
-    /// Refuses before the index is ever asked anything: a caller without the
-    /// right to these logs, or a deployment filter naming one that is not
-    /// this organisation's, never reaches [`LogSearchIndex::search`] at all --
-    /// there is no path through this method that calls it before both checks
-    /// have passed.
-    pub async fn search(
-        &self,
-        identity: Identity,
-        command: SearchLogsCommand,
+impl AcceptedLogSearch {
+    pub async fn search<S: LogSearchIndex>(
+        self,
+        search_index: &S,
     ) -> Result<LogSearchResult, CoreError> {
-        self.authorise(&identity, &command, "organisation.logs.searched")
-            .await?;
-
-        self.search_index
-            .search(command.organisation_id, filter(&command))
+        search_index
+            .search(self.0.organisation_id, filter(&self.0))
             .await
     }
 
     /// Groups by fingerprint instead of returning hits, and tells apart a
     /// signature that fired in the requested window but not in the baseline
     /// window immediately before it, of equal length -- see [`LogSignature`].
-    /// Gated the same way [`Self::search`] is: permission and tenant
-    /// ownership both checked before `search_index` sees anything.
-    pub async fn group(
-        &self,
-        identity: Identity,
-        command: SearchLogsCommand,
+    pub async fn group<S: LogSearchIndex>(
+        self,
+        search_index: &S,
     ) -> Result<LogGroupResult, CoreError> {
-        self.authorise(&identity, &command, "organisation.logs.grouped")
-            .await?;
-
+        let command = self.0;
         let requested = filter(&command);
-        let counts = self
-            .search_index
+        let counts = search_index
             .group(command.organisation_id, requested.clone())
             .await?;
 
         let span = command.window.to - command.window.from;
         let baseline_window =
             LogSearchWindow::new(command.window.from - span, command.window.from)?;
-        let baseline = self
-            .search_index
+        let baseline = search_index
             .distinct_fingerprints(
                 command.organisation_id,
                 LogSearchFilter {
@@ -252,11 +219,51 @@ where
 
         Ok(LogGroupResult { signatures })
     }
+}
+
+impl<D, A, U, P> LogSearchServiceImpl<D, A, U, P>
+where
+    D: DeploymentRepository,
+    A: AuditRepository,
+    U: UserRepository,
+    P: LogPolicy,
+{
+    pub fn new(
+        deployment_repository: D,
+        audit_repository: A,
+        user_repository: U,
+        policy: P,
+    ) -> Self {
+        Self {
+            deployment_repository,
+            audit_repository,
+            user_repository,
+            policy,
+        }
+    }
+
+    pub async fn accept_search(
+        &self,
+        identity: Identity,
+        command: SearchLogsCommand,
+    ) -> Result<AcceptedLogSearch, CoreError> {
+        self.authorise(&identity, &command, "organisation.logs.searched")
+            .await?;
+        Ok(AcceptedLogSearch(command))
+    }
+
+    pub async fn accept_group(
+        &self,
+        identity: Identity,
+        command: SearchLogsCommand,
+    ) -> Result<AcceptedLogSearch, CoreError> {
+        self.authorise(&identity, &command, "organisation.logs.grouped")
+            .await?;
+        Ok(AcceptedLogSearch(command))
+    }
 
     /// Permission, then tenant ownership of any deployment filter, then the
-    /// audit entry -- the one sequence both [`Self::search`] and
-    /// [`Self::group`] follow, so neither can reach `search_index` before
-    /// both checks have passed.
+    /// audit entry.
     async fn authorise(
         &self,
         identity: &Identity,
@@ -615,25 +622,41 @@ mod tests {
             }
         }
 
+        struct Searcher {
+            service:
+                LogSearchServiceImpl<MockDeploymentRepository, SpyAudit, StubUsers, StubPolicy>,
+            search_index: MockLogSearchIndex,
+        }
+
+        impl Searcher {
+            async fn search(
+                &self,
+                identity: Identity,
+                command: SearchLogsCommand,
+            ) -> Result<LogSearchResult, CoreError> {
+                self.service
+                    .accept_search(identity, command)
+                    .await?
+                    .search(&self.search_index)
+                    .await
+            }
+        }
+
         fn search_service(
             found: Option<Deployment>,
             allowed: bool,
             audit: SpyAudit,
             search_index: MockLogSearchIndex,
-        ) -> LogSearchServiceImpl<
-            MockDeploymentRepository,
-            SpyAudit,
-            StubUsers,
-            StubPolicy,
-            MockLogSearchIndex,
-        > {
-            LogSearchServiceImpl::new(
-                repository(found),
-                audit,
-                StubUsers,
-                StubPolicy(allowed),
+        ) -> Searcher {
+            Searcher {
+                service: LogSearchServiceImpl::new(
+                    repository(found),
+                    audit,
+                    StubUsers,
+                    StubPolicy(allowed),
+                ),
                 search_index,
-            )
+            }
         }
 
         fn empty_result() -> LogSearchResult {
@@ -848,25 +871,41 @@ mod tests {
             }
         }
 
+        struct Searcher {
+            service:
+                LogSearchServiceImpl<MockDeploymentRepository, SpyAudit, StubUsers, StubPolicy>,
+            search_index: MockLogSearchIndex,
+        }
+
+        impl Searcher {
+            async fn group(
+                &self,
+                identity: Identity,
+                command: SearchLogsCommand,
+            ) -> Result<LogGroupResult, CoreError> {
+                self.service
+                    .accept_group(identity, command)
+                    .await?
+                    .group(&self.search_index)
+                    .await
+            }
+        }
+
         fn group_service(
             found: Option<Deployment>,
             allowed: bool,
             audit: SpyAudit,
             search_index: MockLogSearchIndex,
-        ) -> LogSearchServiceImpl<
-            MockDeploymentRepository,
-            SpyAudit,
-            StubUsers,
-            StubPolicy,
-            MockLogSearchIndex,
-        > {
-            LogSearchServiceImpl::new(
-                repository(found),
-                audit,
-                StubUsers,
-                StubPolicy(allowed),
+        ) -> Searcher {
+            Searcher {
+                service: LogSearchServiceImpl::new(
+                    repository(found),
+                    audit,
+                    StubUsers,
+                    StubPolicy(allowed),
+                ),
                 search_index,
-            )
+            }
         }
 
         fn count(fingerprint: &str, n: u64) -> LogSignatureCount {
