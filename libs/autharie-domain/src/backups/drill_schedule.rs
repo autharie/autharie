@@ -7,7 +7,11 @@
 
 use chrono::{DateTime, Duration, Utc};
 
-use crate::deployments::{Deployment, DeploymentStatus};
+use crate::{
+    dataplane::blueprint::ClusterBlueprint,
+    deployments::{Deployment, DeploymentStatus},
+    offers::Offer,
+};
 
 /// How long a deployment goes between drills once one has succeeded.
 ///
@@ -27,6 +31,9 @@ pub enum DrillSkipped {
     /// deployment's own capacity without a window it was given for exactly
     /// that.
     NoWindow,
+    /// Its cluster is one small node, full with the deployment itself: a second
+    /// instance beside it would stay unscheduled.
+    NoRoom,
     /// The window is shut at this moment.
     OutsideWindow,
     /// Drilled inside [`DRILL_INTERVAL`] already; nothing new to prove yet.
@@ -42,6 +49,11 @@ pub enum DrillTrigger {
     AttemptedRecently,
 }
 
+/// Whether the deployment's cluster can hold the throwaway instance of a drill.
+pub fn has_room(deployment: &Deployment) -> bool {
+    deployment.offer.and_then(Offer::blueprint) != Some(ClusterBlueprint::Dev)
+}
+
 /// Whether `deployment` may be drilled unattended, at `at`.
 ///
 /// Takes the deployment alone rather than an estate: unlike
@@ -54,6 +66,10 @@ pub fn consider(at: DateTime<Utc>, deployment: &Deployment) -> Result<(), DrillS
         DeploymentStatus::Successful | DeploymentStatus::UpgradeRequired
     ) {
         return Err(DrillSkipped::NotRunning);
+    }
+
+    if !has_room(deployment) {
+        return Err(DrillSkipped::NoRoom);
     }
 
     let window = deployment
@@ -87,6 +103,7 @@ mod tests {
             DeploymentId, DeploymentKind, DeploymentName, DeploymentStatus,
             environment::Environment, network::NetworkAccess,
         },
+        offers::Offer,
         organisation::OrganisationId,
         upgrades::policy::MaintenanceWindow,
         user::UserId,
@@ -197,6 +214,23 @@ mod tests {
             consider(at, &deployment(Some(window_open_monday_midnight()))),
             Ok(())
         );
+    }
+
+    /// @spec-devoff-16
+    #[test]
+    fn a_dev_deployment_is_never_drilled() {
+        let at = Utc.with_ymd_and_hms(2026, 1, 5, 0, 30, 0).unwrap();
+
+        for offer in Offer::ALL {
+            let mut deployment = deployment(Some(window_open_monday_midnight()));
+            deployment.offer = Some(offer);
+
+            let expected = match offer {
+                Offer::Dev => Err(DrillSkipped::NoRoom),
+                _ => Ok(()),
+            };
+            assert_eq!(consider(at, &deployment), expected, "{offer}");
+        }
     }
 
     #[test]
