@@ -17,6 +17,8 @@
 //!   by the name FerrisKey gives it -- the one place that convention is relied
 //!   on, and it fails loudly here rather than silently at authorisation time.
 
+use std::time::Duration;
+
 use autharie_domain::{
     CoreError,
     dataplane::{
@@ -56,6 +58,19 @@ impl RealmAdmin {
 
         Some(self)
     }
+}
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The client every call to the realm goes through. Some of them run inside a
+/// database transaction, so none may wait for ever.
+pub(crate) fn realm_client() -> Client {
+    Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
+        .unwrap_or_default()
 }
 
 impl RealmAdmin {
@@ -119,7 +134,7 @@ struct RealmUser {
 impl FerrisKeyHeraldIdentities {
     pub fn new(realm: RealmAdmin) -> Self {
         Self {
-            http: Client::new(),
+            http: realm_client(),
             realm,
         }
     }
