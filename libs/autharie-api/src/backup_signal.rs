@@ -5,18 +5,16 @@ use chrono::Utc;
 use tokio::time::interval;
 use tracing::{error, info, instrument};
 
-use crate::state::AppState;
+use crate::{shutdown::Passes, state::AppState};
 
 const EVERY: Duration = Duration::from_secs(300);
 
 pub async fn run_backup_signal_probe(state: AppState) {
     info!("starting backup signal probe");
 
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         probe_backups_once(&state).await;
     }
 }

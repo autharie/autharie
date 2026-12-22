@@ -4,7 +4,7 @@ use autharie_core::backups::{drill_schedule::DrillTrigger, ports::BackupService}
 use tokio::time::interval;
 use tracing::{error, info, instrument};
 
-use crate::state::AppState;
+use crate::{shutdown::Passes, state::AppState};
 
 /// How often this checks for a deployment whose window just opened.
 ///
@@ -23,11 +23,9 @@ const EVERY: Duration = Duration::from_secs(5 * 60);
 /// path works, and a deployment nobody is looking at has no request to hang
 /// this off.
 pub async fn run_restore_drills(state: AppState) {
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         run_restore_drills_once(&state).await;
     }
 }

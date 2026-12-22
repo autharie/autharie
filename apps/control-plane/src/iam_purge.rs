@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use autharie_api::shutdown::Passes;
 use autharie_core::AutharieService;
 use tokio::time::interval;
 use tracing::{error, info, instrument};
@@ -7,11 +8,9 @@ use tracing::{error, info, instrument};
 const EVERY: Duration = Duration::from_secs(30);
 
 pub async fn purge_expired_iam_requests(service: AutharieService) {
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         purge_iam_requests_once(&service).await;
     }
 }

@@ -5,18 +5,16 @@ use chrono::Utc;
 use tokio::time::interval;
 use tracing::{error, info, instrument};
 
-use crate::state::AppState;
+use crate::{shutdown::Passes, state::AppState};
 
 const EVERY: Duration = Duration::from_secs(600);
 
 pub async fn run_drill_signal_probe(state: AppState) {
     info!("starting drill signal probe");
 
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         probe_drill_signals_once(&state).await;
     }
 }

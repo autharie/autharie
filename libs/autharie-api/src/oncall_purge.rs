@@ -5,14 +5,14 @@ use chrono::Utc;
 use tokio::time::interval;
 use tracing::{error, info, instrument};
 
+use crate::shutdown::Passes;
+
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
 pub async fn run_oncall_event_purge(service: AutharieService) {
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         purge_once(&service).await;
     }
 }

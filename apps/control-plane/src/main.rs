@@ -22,10 +22,10 @@ use autharie_api::{
     purge::{purge_deleted_deployments, purge_expired_agent_credentials},
     retention::apply_backup_retention,
     router::router,
-    run_server,
+    shutdown::{Stopping, run_server},
     signal_notifier::DiscordNotifier,
     signal_notifier_worker::run_signal_notifications,
-    state::{AppState, state},
+    state::state,
     support_worker::run_support_outbox,
     telemetry::init_telemetry,
     upgrade_deadline::fail_overdue_upgrades,
@@ -34,7 +34,7 @@ use clap::Parser;
 use customer_cloud::run_customer_cluster_worker;
 use iam_purge::purge_expired_iam_requests;
 use tracing::{error, info};
-use workers::supervise;
+use workers::Workers;
 
 /// The workspace enables both `ring` and `aws-lc-rs` for rustls, and rustls
 /// panics at the first handshake rather than pick one. For this binary that
@@ -44,28 +44,6 @@ use workers::supervise;
 /// See `apps/operator/src/main.rs`, where this was found first.
 fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-}
-
-fn on_state<W>(
-    name: &'static str,
-    state: &AppState,
-    worker: impl Fn(AppState) -> W + Send + 'static,
-) where
-    W: Future<Output = ()> + Send + 'static,
-{
-    let state = state.clone();
-    tokio::spawn(supervise(name, move || worker(state.clone())));
-}
-
-fn on_args<W>(
-    name: &'static str,
-    args: &Arc<Args>,
-    worker: impl Fn(Arc<Args>) -> W + Send + 'static,
-) where
-    W: Future<Output = ()> + Send + 'static,
-{
-    let args = Arc::clone(args);
-    tokio::spawn(supervise(name, move || worker(Arc::clone(&args))));
 }
 
 #[tokio::main]
@@ -82,11 +60,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app_state = state(args.clone()).await?;
 
-    on_state("support outbox", &app_state, run_support_outbox);
+    let stopping = Stopping::on_sigterm()?;
+    let mut workers = Workers::new(stopping.clone());
+
+    workers.on_state("support outbox", &app_state, run_support_outbox);
     match DiscordNotifier::from_args(&args.discord_signals)? {
         Some(notifier) => {
             let notifier = Arc::new(notifier);
-            on_state("signal notifications", &app_state, move |state| {
+            workers.on_state("signal notifications", &app_state, move |state| {
                 run_signal_notifications(state, Arc::clone(&notifier))
             });
         }
@@ -95,50 +76,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let archives = archive_store(&args);
     let retained = archives.clone();
-    on_state("deployment purge", &app_state, move |state| {
+    workers.on_state("deployment purge", &app_state, move |state| {
         purge_deleted_deployments(state, archives.clone())
     });
-    on_state("backup retention", &app_state, move |state| {
+    workers.on_state("backup retention", &app_state, move |state| {
         apply_backup_retention(state, retained.clone())
     });
-    on_state(
+    workers.on_state(
         "agent credential purge",
         &app_state,
         purge_expired_agent_credentials,
     );
-    on_state("iam request purge", &app_state, |state| {
+    workers.on_state("iam request purge", &app_state, |state| {
         purge_expired_iam_requests(state.service)
     });
-    on_state("on-call event purge", &app_state, |state| {
+    workers.on_state("on-call event purge", &app_state, |state| {
         run_oncall_event_purge(state.service)
     });
-    on_state("on-call paging", &app_state, run_oncall_paging);
-    on_state("billing periods", &app_state, close_billing_periods);
-    on_args("archive bucket", &args, ensure_archive_bucket);
-    on_args(
+    workers.on_state("on-call paging", &app_state, run_oncall_paging);
+    workers.on_state("billing periods", &app_state, close_billing_periods);
+    workers.on_args("archive bucket", &args, ensure_archive_bucket);
+    workers.on_args(
         "announcement image bucket",
         &args,
         ensure_announcement_image_bucket,
     );
-    on_args("wrapping key", &args, ensure_wrapping_key);
-    on_state("dns records", &app_state, reconcile_dns_records);
-    on_state("restore drills", &app_state, run_restore_drills);
-    on_state("upgrade deadline", &app_state, fail_overdue_upgrades);
-    on_state("heartbeat signal", &app_state, run_heartbeat_signal_probe);
-    on_state("deployment reachability", &app_state, move |state| {
+    workers.on_args("wrapping key", &args, ensure_wrapping_key);
+    workers.on_state("dns records", &app_state, reconcile_dns_records);
+    workers.on_state("restore drills", &app_state, run_restore_drills);
+    workers.on_state("upgrade deadline", &app_state, fail_overdue_upgrades);
+    workers.on_state("heartbeat signal", &app_state, run_heartbeat_signal_probe);
+    workers.on_state("deployment reachability", &app_state, move |state| {
         run_deployment_reachability_probe(state, probe_settings.clone())
     });
-    on_state(
+    workers.on_state(
         "action stuck signal",
         &app_state,
         run_action_stuck_signal_probe,
     );
-    on_state("backup signal", &app_state, run_backup_signal_probe);
-    on_state("drill signal", &app_state, run_drill_signal_probe);
+    workers.on_state("backup signal", &app_state, run_backup_signal_probe);
+    workers.on_state("drill signal", &app_state, run_drill_signal_probe);
 
     if args.cluster_worker_active() {
         let args = args.clone();
-        on_state("customer clusters", &app_state, move |state| {
+        workers.on_state("customer clusters", &app_state, move |state| {
             run_customer_cluster_worker(args.clone(), state)
         });
     }
@@ -161,7 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = get_addr(&args.server.host, args.server.port).await?;
 
-    run_server(addr, router).await;
+    tokio::join!(run_server(addr, router, stopping), workers.finish());
 
     Ok(())
 }

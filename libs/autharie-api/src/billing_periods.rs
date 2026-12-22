@@ -4,7 +4,7 @@ use chrono::Utc;
 use tokio::time::interval;
 use tracing::{error, info, instrument};
 
-use crate::{billing::BillingRuntime, state::AppState};
+use crate::{billing::BillingRuntime, shutdown::Passes, state::AppState};
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -16,11 +16,9 @@ pub async fn close_billing_periods(state: AppState) {
 
     info!(first_period = %runtime.first_period, "closing billing periods");
 
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         close_billing_periods_once(&state, runtime).await;
     }
 }
