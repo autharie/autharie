@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET node_type = $2,\n                min_nodes = $3,\n                max_nodes = $4,\n                volume_gib = $5,\n                capacity_cpu_millis = $6,\n                capacity_memory_mib = $7,\n                capacity_storage_gib = $8,\n                pending_shape = NULL,\n                reshape_failure = NULL,\n                reshape_claimed_until = NULL,\n                updated_at = now()\n            WHERE id = $1\n              AND pending_shape = $9\n              AND (claimed_by IS NULL OR claimed_by = $10)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "caab687497e5e57a459bbfd99baa903d0611850905eacb3e180bb24fa6f2ca26"
+}

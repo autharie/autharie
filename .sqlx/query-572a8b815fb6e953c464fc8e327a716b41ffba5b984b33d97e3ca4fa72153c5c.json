@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET reshape_claimed_until = now() + make_interval(secs => $2)\n            WHERE id = $1\n              AND pending_shape IS NOT NULL\n              AND reshape_claimed_until IS NOT NULL\n              AND (claimed_by IS NULL OR claimed_by = $3)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Float8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "572a8b815fb6e953c464fc8e327a716b41ffba5b984b33d97e3ca4fa72153c5c"
+}

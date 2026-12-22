@@ -7,10 +7,11 @@ use autharie_domain::{
         entities::DataPlane,
         ports::HeraldIdentityProvisioner,
         provisioner::{ClusterProvisioner, ProvisionError, ProvisionRequest},
-        value_objects::{DataPlaneId, DataPlaneStatus},
+        value_objects::{ClaimRenewal, DataPlaneId, DataPlaneStatus},
     },
 };
 use futures::future::{Either, join_all, select};
+use tokio::time::{Instant, sleep_until, timeout_at};
 use tracing::{error, info, warn};
 
 use super::ports::{ClaimedCluster, ClusterQueue};
@@ -69,6 +70,11 @@ pub struct ReshapeReport {
     pub deferred: u32,
 }
 
+enum ClaimEnd {
+    Released,
+    Lost,
+}
+
 #[derive(Clone, Copy)]
 enum Claim {
     Build,
@@ -124,6 +130,7 @@ where
             }
         }
 
+        let claimed_at = Instant::now();
         let claimed = self
             .queue
             .claim(self.settings.claim_lease, self.settings.batch)
@@ -131,7 +138,7 @@ where
 
         let outcomes = join_all(claimed.into_iter().map(|cluster| {
             let id = cluster.data_plane.id;
-            self.holding(id, Claim::Build, self.provision_one(cluster))
+            self.holding(id, Claim::Build, claimed_at, self.provision_one(cluster))
         }))
         .await;
 
@@ -205,6 +212,7 @@ where
     }
 
     pub async fn reshape_pending(&self) -> Result<ReshapeReport, CoreError> {
+        let claimed_at = Instant::now();
         let claimed = self
             .queue
             .claim_reshapes(self.settings.claim_lease, self.settings.batch)
@@ -212,7 +220,7 @@ where
 
         let outcomes = join_all(claimed.into_iter().map(|data_plane| {
             let id = data_plane.id;
-            self.holding(id, Claim::Reshape, self.reshape_one(data_plane))
+            self.holding(id, Claim::Reshape, claimed_at, self.reshape_one(data_plane))
         }))
         .await;
 
@@ -227,31 +235,57 @@ where
         Ok(report)
     }
 
-    async fn holding<T>(&self, id: DataPlaneId, claim: Claim, work: impl Future<Output = T>) -> T {
+    /// Runs `work` while the claim made at `claimed_at` is renewed.
+    ///
+    /// The work is dropped where it stands once the claim is lost: the worker
+    /// that takes the plane over starts by releasing what it finds, and two of
+    /// them must not work on one cluster. A claim that could not be renewed for
+    /// a whole lease counts as lost, since another worker may take it from then
+    /// on.
+    async fn holding(
+        &self,
+        id: DataPlaneId,
+        claim: Claim,
+        claimed_at: Instant,
+        work: impl Future<Output = Outcome>,
+    ) -> Outcome {
+        match select(pin!(work), pin!(self.keep_claim(id, claim, claimed_at))).await {
+            Either::Left((done, _)) => done,
+            Either::Right((ClaimEnd::Released, work)) => {
+                warn!(data_plane_id = %id, "the claim ended while the cluster work runs, it is no longer renewed");
+                work.await
+            }
+            Either::Right((ClaimEnd::Lost, _)) => {
+                error!(data_plane_id = %id, "the claim was lost while the cluster work ran, the work is stopped");
+                Outcome::Deferred
+            }
+        }
+    }
+
+    async fn keep_claim(&self, id: DataPlaneId, claim: Claim, claimed_at: Instant) -> ClaimEnd {
         let lease = self.settings.claim_lease;
         let every = (lease / 3).max(Duration::from_millis(10));
-        let renewals = async {
-            loop {
-                tokio::time::sleep(every).await;
-                let renewed = match claim {
+        let mut held_until = claimed_at + lease;
+        loop {
+            sleep_until(held_until.min(Instant::now() + every)).await;
+            let asked_at = Instant::now();
+            let renewal = async {
+                match claim {
                     Claim::Build => self.queue.renew_claim(&id, lease).await,
                     Claim::Reshape => self.queue.renew_reshape_claim(&id, lease).await,
-                };
-                match renewed {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        warn!(data_plane_id = %id, "the claim was taken back while the cluster work runs, it is no longer renewed");
-                        return;
-                    }
-                    Err(error) => {
-                        warn!(data_plane_id = %id, %error, "renewing a claim failed, it is retried");
+                }
+            };
+            match timeout_at(held_until, renewal).await {
+                Ok(Ok(ClaimRenewal::Held)) => held_until = asked_at + lease,
+                Ok(Ok(ClaimRenewal::Ended)) => return ClaimEnd::Released,
+                Ok(Ok(ClaimRenewal::TakenOver)) | Err(_) => return ClaimEnd::Lost,
+                Ok(Err(error)) => {
+                    warn!(data_plane_id = %id, %error, "renewing a claim failed, it is retried");
+                    if Instant::now() >= held_until {
+                        return ClaimEnd::Lost;
                     }
                 }
             }
-        };
-        match select(pin!(work), pin!(renewals)).await {
-            Either::Left((done, _)) => done,
-            Either::Right(((), work)) => work.await,
         }
     }
 

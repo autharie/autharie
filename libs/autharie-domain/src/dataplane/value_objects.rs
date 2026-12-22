@@ -434,6 +434,16 @@ pub enum PlacementPolicy {
     Pack,
 }
 
+/// What a worker learns when it extends its claim on a data plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimRenewal {
+    Held,
+    /// The plane has no work left to claim, and nobody else took it.
+    Ended,
+    /// Another worker claimed the plane, and its work owns the cluster now.
+    TakenOver,
+}
+
 #[cfg(test)]
 mod capacity_tests {
     use super::*;

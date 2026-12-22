@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET status = 'failed',\n                failure_reason = $2,\n                provisioning_claimed_until = NULL,\n                updated_at = now()\n            WHERE id = $1\n              AND status = 'provisioning'\n              AND (claimed_by IS NULL OR claimed_by = $3)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69d71d060243dd9ef176d81bb808f47ed07d899b8d002fd06f830e2a57637827"
+}

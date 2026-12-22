@@ -41,8 +41,8 @@ use autharie_domain::{
         provisioner::ProvisionTarget,
         shape::ClusterShape,
         value_objects::{
-            Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
-            DeploymentResources, PlacementRequest, PlaneLoad, Region,
+            Capacity, ClaimRenewal, DataPlaneAllocation, DataPlaneId, DataPlaneMode,
+            DataPlaneStatus, DeploymentResources, PlacementRequest, PlaneLoad, Region,
         },
     },
     deployments::{
@@ -588,12 +588,16 @@ impl SealedSecretRepository for Platform {
 }
 
 impl ClusterQueue for Platform {
-    async fn renew_claim(&self, _: &DataPlaneId, _: Duration) -> Result<bool, CoreError> {
-        Ok(true)
+    async fn renew_claim(&self, _: &DataPlaneId, _: Duration) -> Result<ClaimRenewal, CoreError> {
+        Ok(ClaimRenewal::Held)
     }
 
-    async fn renew_reshape_claim(&self, _: &DataPlaneId, _: Duration) -> Result<bool, CoreError> {
-        Ok(false)
+    async fn renew_reshape_claim(
+        &self,
+        _: &DataPlaneId,
+        _: Duration,
+    ) -> Result<ClaimRenewal, CoreError> {
+        Ok(ClaimRenewal::Ended)
     }
 
     async fn claim_reshapes(&self, _: Duration, _: u32) -> Result<Vec<DataPlane>, CoreError> {
