@@ -164,6 +164,25 @@ impl Installation {
         .expect("a subscription");
     }
 
+    async fn mismatch_signal(&self) -> (String, bool) {
+        sqlx::query_as(
+            "SELECT message, closed_at IS NULL FROM signals \
+             WHERE kind = 'invoice.mismatch' AND subject_deployment_id = $1",
+        )
+        .bind(self.deployment)
+        .fetch_one(&self.pool)
+        .await
+        .expect("one signal")
+    }
+
+    async fn forget_signals(&self) {
+        sqlx::query("DELETE FROM signals WHERE subject_deployment_id = $1")
+            .bind(self.deployment)
+            .execute(&self.pool)
+            .await
+            .expect("the signals are removed");
+    }
+
     async fn upgrade_in_march(&self) {
         self.subscribe(
             self.organisation,
@@ -442,6 +461,9 @@ async fn running_again_sends_nothing() {
     .await;
 }
 
+/// 15 days of March at 4900 and 16 at 9900.
+const MARCH_TOTAL: i64 = 7481;
+
 #[tokio::test]
 async fn an_invoice_stripe_already_holds_for_the_statement_is_adopted_not_created_again() {
     scenario(async |installation| {
@@ -454,7 +476,12 @@ async fn an_invoice_stripe_already_holds_for_the_statement_is_adopted_not_create
         let server = MockServer::start();
         let lookup = Stripe::searching(
             &server,
-            json!([{"id": invoice, "status": "open", "hosted_invoice_url": HOSTED_URL}]),
+            json!([{
+                "id": invoice,
+                "status": "open",
+                "subtotal": MARCH_TOTAL,
+                "hosted_invoice_url": HOSTED_URL
+            }]),
         );
         let anything = server.mock(|when, then| {
             when.method(POST);
@@ -479,6 +506,54 @@ async fn an_invoice_stripe_already_holds_for_the_statement_is_adopted_not_create
         );
         lookup.assert_hits(1);
         anything.assert_hits(0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_invoice_with_another_amount_is_signalled_until_it_matches() {
+    scenario(async |installation| {
+        installation.upgrade_in_march().await;
+        installation
+            .account(installation.organisation, Some(&customer_id()), "valid")
+            .await;
+        let invoice = invoice_id();
+        let found = |subtotal: i64| {
+            json!([{
+                "id": invoice,
+                "status": "open",
+                "subtotal": subtotal,
+                "hosted_invoice_url": HOSTED_URL
+            }])
+        };
+        let service = installation.service();
+
+        let short = MockServer::start();
+        Stripe::searching(&short, found(4900));
+        let run = service
+            .run_billing(&provider(&short), march(), month_end())
+            .await
+            .expect("a run");
+
+        assert_eq!((run.closed, run.sent, run.failed), (1, 0, 1));
+        let unsent = installation.statements_of(installation.organisation).await;
+        assert_eq!(unsent[0].0, "draft");
+        let (message, open) = installation.mismatch_signal().await;
+        assert!(open);
+        assert!(message.contains(&invoice), "{message}");
+        assert!(message.contains("4900"), "{message}");
+        assert!(message.contains("7481"), "{message}");
+
+        let corrected = MockServer::start();
+        Stripe::searching(&corrected, found(MARCH_TOTAL));
+        let run = service
+            .run_billing(&provider(&corrected), march(), month_end())
+            .await
+            .expect("a second run");
+
+        assert_eq!((run.sent, run.failed), (1, 0));
+        assert!(!installation.mismatch_signal().await.1);
+        installation.forget_signals().await;
     })
     .await;
 }
