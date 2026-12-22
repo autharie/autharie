@@ -34809,7 +34809,9 @@
             "type": "integer",
             "format": "int64",
             "description": "And everything younger than this, however many that is. The two are a\nunion of what is kept, never an intersection.",
-            "example": 30
+            "example": 30,
+            "maximum": 3650,
+            "minimum": 0
           },
           "keep_last": {
             "type": "integer",

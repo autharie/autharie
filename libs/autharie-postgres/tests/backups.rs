@@ -220,6 +220,48 @@ async fn saving_a_schedule_again_replaces_it() {
     assert_eq!(back.retention.keep_last().get(), 2);
 }
 
+/// The longest window the domain takes is the longest one the table takes.
+#[tokio::test]
+async fn a_retention_window_is_bounded_in_the_table_too() {
+    let pool = pool_or_skip!();
+
+    for (days, stored) in [
+        (Retention::MAX_KEEP_FOR_DAYS, true),
+        (Retention::MAX_KEEP_FOR_DAYS + 1, false),
+    ] {
+        let written: Result<(), CoreError> = in_scratch_tx(
+            &pool,
+            |e| CoreError::DatabaseError {
+                message: e.to_string(),
+            },
+            async |tx| {
+                let deployment = seed(&tx).await?;
+                PostgresBackupScheduleRepository::new(&tx)
+                    .save(BackupSchedule::default_for(
+                        deployment.id,
+                        deployment.organisation_id,
+                        Utc::now(),
+                    ))
+                    .await?;
+                sqlx::query(
+                    "UPDATE backup_schedules SET keep_for_days = $2 WHERE deployment_id = $1",
+                )
+                .bind(deployment.id.0)
+                .bind(days)
+                .execute(&mut ***tx.lock().await)
+                .await
+                .map_err(|e| CoreError::DatabaseError {
+                    message: e.to_string(),
+                })?;
+                Ok(())
+            },
+        )
+        .await;
+
+        assert_eq!(written.is_ok(), stored, "{days}: {written:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_schedule_that_is_off_is_not_listed() {
     let pool = pool_or_skip!();
