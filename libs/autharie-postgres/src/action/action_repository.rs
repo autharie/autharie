@@ -452,6 +452,12 @@ impl ActionRepository for PostgresActionRepository<'_> {
                 FROM actions
                 WHERE dataplane_id = $1
                   AND deployment_id = ANY($2)
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM data_planes dp
+                      WHERE dp.id = $1
+                        AND dp.provisioning_claimed_until IS NOT NULL
+                  )
                   AND (
                         status = 'pending'
                      OR (status = 'leased' AND leased_until < $3)

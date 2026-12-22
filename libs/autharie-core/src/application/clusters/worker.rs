@@ -349,7 +349,11 @@ where
                 let reason = readable_reason(&error, GENERIC_FAILURE);
                 warn!(data_plane_id = %id, %error, "provisioning a cluster failed");
                 match self.queue.fail(&id, &reason).await {
-                    Ok(_) => Outcome::Failed,
+                    Ok(true) => Outcome::Failed,
+                    Ok(false) => {
+                        error!(data_plane_id = %id, "a failed provisioning was not recorded: the data plane was no longer provisioning");
+                        Outcome::Deferred
+                    }
                     Err(failure) => {
                         error!(data_plane_id = %id, error = %failure, "a failed provisioning could not be recorded");
                         Outcome::Deferred

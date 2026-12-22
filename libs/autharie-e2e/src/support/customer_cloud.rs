@@ -455,11 +455,12 @@ impl DataPlaneRepository for Platform {
         gateway_address: Option<String>,
     ) -> Result<bool, CoreError> {
         let mut state = self.state();
+        let building = state.claimed.contains(id);
         let Some(plane) = state.planes.iter_mut().find(|plane| &plane.id == id) else {
             return Ok(false);
         };
         plane.last_seen_at = Some(at);
-        if plane.status == DataPlaneStatus::Provisioning {
+        if plane.status == DataPlaneStatus::Provisioning && !building {
             plane.status = DataPlaneStatus::Active;
         }
         if operator_version.is_some() {

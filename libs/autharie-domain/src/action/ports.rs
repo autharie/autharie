@@ -62,6 +62,10 @@ pub trait ActionRepository: Send + Sync {
     /// a promise to publish, and the holder that let it lapse is gone: leaving
     /// the action `Leased` would strand the deployment on a claim nobody is
     /// still honouring.
+    ///
+    /// Nothing is claimed while the cluster of the data plane is being built.
+    /// Herald already asks by then, but the build can still be started over on
+    /// an empty cluster, and an action the previous one took would be lost.
     fn claim_pending(
         &self,
         dataplane_id: DataPlaneId,
