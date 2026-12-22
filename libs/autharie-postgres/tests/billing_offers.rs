@@ -227,6 +227,27 @@ async fn an_offer_is_stored_updated_counted_and_deleted() {
 
         {
             let mut guard = tx.lock().await;
+            sqlx::query(
+                "DELETE FROM billing_subscriptions \
+                 WHERE tier_code = 'editor-offer' AND ends_at IS NULL",
+            )
+            .execute(&mut ***guard)
+            .await
+            .map_err(map_err)?;
+        }
+        assert_eq!(tiers.count_past_subscriptions(&code()).await?, 1);
+        let refused = service.delete_offer(caller(), code()).await;
+        assert!(matches!(
+            refused,
+            Err(CoreError::Billing(BillingError::OfferHasHistory {
+                subscriptions: 1,
+                ..
+            }))
+        ));
+        assert!(tiers.find(&code()).await?.is_some());
+
+        {
+            let mut guard = tx.lock().await;
             sqlx::query("DELETE FROM billing_subscriptions WHERE tier_code = 'editor-offer'")
                 .execute(&mut ***guard)
                 .await

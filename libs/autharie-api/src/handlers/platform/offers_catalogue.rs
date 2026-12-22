@@ -304,7 +304,7 @@ pub async fn update_offer_handler(
         (status = 401, description = "Unauthorized", body = ApiError),
         (status = 403, description = "This needs the operate_fleet right", body = ApiError),
         (status = 404, description = "No such offer", body = ApiError),
-        (status = 409, description = "Subscriptions still use the offer, or it is a legacy offer", body = ApiError),
+        (status = 409, description = "A subscription, open or past, refers to the offer, or it is a legacy offer", body = ApiError),
         (status = 502, description = "The payment provider failed", body = ApiError),
         (status = 503, description = "Billing is not enabled on this installation", body = ApiError),
         (status = 500, description = "Internal Server Error", body = ApiError)

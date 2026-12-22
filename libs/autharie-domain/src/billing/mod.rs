@@ -113,6 +113,11 @@ pub enum BillingError {
     #[error("offer '{code}' is held by {subscriptions} open subscriptions")]
     OfferInUse { code: String, subscriptions: usize },
 
+    #[error(
+        "offer '{code}' was held by {subscriptions} past subscriptions and is part of their history: hide it instead"
+    )]
+    OfferHasHistory { code: String, subscriptions: usize },
+
     #[error("offer '{code}' is a legacy offer and cannot be changed")]
     OfferIsLegacy { code: String },
 

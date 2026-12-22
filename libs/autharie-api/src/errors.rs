@@ -656,6 +656,7 @@ impl From<CoreError> for ApiError {
             CoreError::Billing(
                 BillingError::OfferCodeTaken { .. }
                 | BillingError::OfferInUse { .. }
+                | BillingError::OfferHasHistory { .. }
                 | BillingError::OfferIsLegacy { .. },
             ) => ApiError::Conflict {
                 reason: value.to_string(),
@@ -1907,6 +1908,13 @@ mod tests {
             ),
             (
                 BillingError::OfferInUse {
+                    code: "pro".to_string(),
+                    subscriptions: 3,
+                },
+                StatusCode::CONFLICT,
+            ),
+            (
+                BillingError::OfferHasHistory {
                     code: "pro".to_string(),
                     subscriptions: 3,
                 },

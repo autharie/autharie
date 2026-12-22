@@ -441,6 +441,18 @@ where
             .into());
         }
 
+        let subscriptions = self.tiers.count_past_subscriptions(&code).await?;
+        if subscriptions > 0 {
+            return Err(BillingError::OfferHasHistory {
+                code: code.to_string(),
+                subscriptions,
+            }
+            .into());
+        }
+
+        // The row goes first: if it cannot go, the catalogue is untouched, and
+        // if the catalogue refuses, the unit of work brings the row back.
+        self.tiers.delete(&code).await?;
         if let Some(refs) = &tier.catalogue {
             self.catalogue
                 .archive_offer(refs)
@@ -448,7 +460,6 @@ where
                 .map_err(unavailable)?;
         }
 
-        self.tiers.delete(&code).await?;
         self.record(
             &identity,
             FleetAuditAction::OfferDeleted,
@@ -712,6 +723,9 @@ mod tests {
         tiers
             .expect_count_open_subscriptions()
             .returning(move |_| Box::pin(async move { Ok(count) }));
+        tiers
+            .expect_count_past_subscriptions()
+            .returning(|_| Box::pin(async { Ok(0) }));
     }
 
     fn billing_error<T: Debug>(outcome: Result<T, CoreError>) -> BillingError {
@@ -1048,6 +1062,51 @@ mod tests {
         assert_eq!(tier.description, None);
     }
 
+    #[tokio::test]
+    async fn deleting_an_offer_past_subscriptions_refer_to_is_refused_before_the_catalogue() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, Some(stored()));
+        tiers
+            .expect_count_open_subscriptions()
+            .returning(|_| Box::pin(async { Ok(0) }));
+        tiers
+            .expect_count_past_subscriptions()
+            .returning(|_| Box::pin(async { Ok(4) }));
+        writing(&mut tiers, &log);
+
+        let outcome = service(tiers, Catalogue::working(&log), operator())
+            .delete_offer(caller(), code())
+            .await;
+
+        assert_eq!(
+            billing_error(outcome),
+            BillingError::OfferHasHistory {
+                code: "pro-2026".to_string(),
+                subscriptions: 4
+            }
+        );
+        assert!(entries(&log).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_offer_row_that_cannot_go_leaves_the_catalogue_alone() {
+        let log = new_log();
+        let mut tiers = MockTierRepository::new();
+        finding(&mut tiers, Some(stored()));
+        counting(&mut tiers, 0);
+        tiers.expect_delete().returning(|_| {
+            Box::pin(async { Err(CoreError::InternalError("still referenced".to_string())) })
+        });
+
+        let outcome = service(tiers, Catalogue::working(&log), operator())
+            .delete_offer(caller(), code())
+            .await;
+
+        assert!(outcome.is_err());
+        assert!(entries(&log).is_empty());
+    }
+
     /// @offer-editor-A5
     #[tokio::test]
     async fn a_catalogue_failure_on_create_inserts_nothing() {
@@ -1277,7 +1336,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(entries(&log), ["archive prod_1 price_1", "delete pro-2026"]);
+        assert_eq!(entries(&log), ["delete pro-2026", "archive prod_1 price_1"]);
     }
 
     fn operator_identity(agent: Option<&str>) -> Identity {
@@ -1457,7 +1516,11 @@ mod tests {
             .await;
 
         assert!(unavailable_message(outcome));
-        assert_eq!(entries(&log), ["archive prod_1 price_1"]);
+        assert_eq!(
+            entries(&log),
+            ["delete pro-2026", "archive prod_1 price_1"],
+            "the error makes the unit of work bring the row back"
+        );
     }
 
     /// @offer-editor-A6
