@@ -6,7 +6,7 @@ use autharie_domain::{
         entities::DataPlane,
         provisioner::ProvisionTarget,
         shape::ClusterShape,
-        value_objects::{Capacity, DataPlaneId, DeploymentResources},
+        value_objects::{Capacity, ClaimRenewal, DataPlaneId, DeploymentResources},
     },
 };
 
@@ -17,6 +17,9 @@ pub struct ClaimedCluster {
     pub resources: DeploymentResources,
 }
 
+/// The end of a claimed work is recorded only by the worker that holds the
+/// claim: `complete`, `fail` and their reshape counterparts answer false once
+/// another worker has claimed the plane.
 pub trait ClusterQueue: Send + Sync {
     fn claim(
         &self,
@@ -25,12 +28,12 @@ pub trait ClusterQueue: Send + Sync {
     ) -> impl Future<Output = Result<Vec<ClaimedCluster>, CoreError>> + Send;
 
     /// Extends a provisioning claim this worker still holds by `lease` from
-    /// now. Answers false when the plane is no longer claimed for a build.
+    /// now.
     fn renew_claim(
         &self,
         id: &DataPlaneId,
         lease: Duration,
-    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+    ) -> impl Future<Output = Result<ClaimRenewal, CoreError>> + Send;
 
     fn complete(
         &self,
@@ -91,12 +94,11 @@ pub trait ClusterQueue: Send + Sync {
     ) -> impl Future<Output = Result<Vec<DataPlane>, CoreError>> + Send;
 
     /// Extends a reshape claim this worker still holds by `lease` from now.
-    /// Answers false when the plane is no longer claimed for a reshape.
     fn renew_reshape_claim(
         &self,
         id: &DataPlaneId,
         lease: Duration,
-    ) -> impl Future<Output = Result<bool, CoreError>> + Send;
+    ) -> impl Future<Output = Result<ClaimRenewal, CoreError>> + Send;
 
     fn complete_reshape(
         &self,

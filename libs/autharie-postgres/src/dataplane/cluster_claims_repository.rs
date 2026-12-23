@@ -11,7 +11,7 @@ use autharie_domain::{
         entities::DataPlane,
         ports::{DataPlaneRepository, Removal},
         shape::ClusterShape,
-        value_objects::{Capacity, DataPlaneAllocation, DataPlaneId},
+        value_objects::{Capacity, ClaimRenewal, DataPlaneAllocation, DataPlaneId},
     },
     deployments::ports::DeploymentRepository,
     generate_uuid_v7,
@@ -31,6 +31,7 @@ use crate::{
 #[repository(domain = ClusterClaims, backend = Postgres)]
 pub struct PostgresClusterClaims<'tx> {
     tx: SharedTx<'tx>,
+    worker: Option<Uuid>,
 }
 
 fn database_error(action: &'static str) -> impl FnOnce(sqlx::Error) -> CoreError {
@@ -42,7 +43,46 @@ fn database_error(action: &'static str) -> impl FnOnce(sqlx::Error) -> CoreError
 #[cfg_attr(coverage_nightly, coverage(off))]
 impl<'tx> PostgresClusterClaims<'tx> {
     pub fn new(tx: &SharedTx<'tx>) -> Self {
-        Self { tx: tx.clone() }
+        Self {
+            tx: tx.clone(),
+            worker: None,
+        }
+    }
+
+    /// Claims made here carry `worker`, and what another worker claimed since
+    /// is left alone.
+    pub fn of_worker(tx: &SharedTx<'tx>, worker: Uuid) -> Self {
+        Self {
+            tx: tx.clone(),
+            worker: Some(worker),
+        }
+    }
+
+    async fn renewal(&self, id: &DataPlaneId, renewed: u64) -> Result<ClaimRenewal, CoreError> {
+        if renewed > 0 {
+            return Ok(ClaimRenewal::Held);
+        }
+        let mut tx = self.tx.lock().await;
+        let taken_over = sqlx::query_scalar!(
+            r#"
+            SELECT claimed_by <> $2 AS "taken_over"
+            FROM data_planes
+            WHERE id = $1
+            "#,
+            id.0,
+            self.worker
+        )
+        .fetch_optional(&mut ***tx)
+        .await
+        .map_err(database_error("read who holds a claim"))?
+        .flatten()
+        .unwrap_or(false);
+
+        Ok(if taken_over {
+            ClaimRenewal::TakenOver
+        } else {
+            ClaimRenewal::Ended
+        })
     }
 
     pub async fn claim_provisioning(
@@ -55,6 +95,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             r#"
             UPDATE data_planes
             SET provisioning_claimed_until = now() + make_interval(secs => $1),
+                claimed_by = $3,
                 updated_at = now()
             WHERE id IN (
                 SELECT dp.id
@@ -80,7 +121,8 @@ impl<'tx> PostgresClusterClaims<'tx> {
             RETURNING id
             "#,
             lease_seconds,
-            limit
+            limit,
+            self.worker
         )
         .fetch_all(&mut ***tx)
         .await
@@ -99,6 +141,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             r#"
             UPDATE data_planes
             SET reshape_claimed_until = now() + make_interval(secs => $1),
+                claimed_by = $3,
                 reshape_failure = NULL,
                 updated_at = now()
             WHERE id IN (
@@ -115,7 +158,8 @@ impl<'tx> PostgresClusterClaims<'tx> {
             RETURNING id
             "#,
             lease_seconds,
-            limit
+            limit,
+            self.worker
         )
         .fetch_all(&mut ***tx)
         .await
@@ -150,6 +194,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 updated_at = now()
             WHERE id = $1
               AND pending_shape = $9
+              AND (claimed_by IS NULL OR claimed_by = $10)
             "#,
             id.0,
             shape.node_type,
@@ -160,6 +205,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             capacity.memory_mib() as i32,
             capacity.storage_gib() as i32,
             pending,
+            self.worker,
         )
         .execute(&mut ***tx)
         .await
@@ -184,10 +230,12 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 updated_at = now()
             WHERE id = $1
               AND pending_shape IS NOT NULL
+              AND (claimed_by IS NULL OR claimed_by = $4)
             "#,
             id.0,
             reason,
-            retry_after_seconds
+            retry_after_seconds,
+            self.worker
         )
         .execute(&mut ***tx)
         .await
@@ -208,9 +256,11 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 updated_at = now()
             WHERE id = $1
               AND pending_shape IS NOT NULL
+              AND (claimed_by IS NULL OR claimed_by = $3)
             "#,
             id.0,
-            reason
+            reason,
+            self.worker
         )
         .execute(&mut ***tx)
         .await
@@ -224,7 +274,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
         &self,
         id: &DataPlaneId,
         lease_seconds: f64,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<ClaimRenewal, CoreError> {
         let mut tx = self.tx.lock().await;
         let renewed = sqlx::query!(
             r#"
@@ -233,23 +283,27 @@ impl<'tx> PostgresClusterClaims<'tx> {
             WHERE id = $1
               AND status = 'provisioning'
               AND provisioning_claimed_until IS NOT NULL
+              AND (claimed_by IS NULL OR claimed_by = $3)
             "#,
             id.0,
-            lease_seconds
+            lease_seconds,
+            self.worker
         )
         .execute(&mut ***tx)
         .await
         .map_err(database_error("renew a provisioning claim"))?
         .rows_affected();
 
-        Ok(renewed > 0)
+        drop(tx);
+
+        self.renewal(id, renewed).await
     }
 
     pub async fn renew_reshape(
         &self,
         id: &DataPlaneId,
         lease_seconds: f64,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<ClaimRenewal, CoreError> {
         let mut tx = self.tx.lock().await;
         let renewed = sqlx::query!(
             r#"
@@ -258,16 +312,20 @@ impl<'tx> PostgresClusterClaims<'tx> {
             WHERE id = $1
               AND pending_shape IS NOT NULL
               AND reshape_claimed_until IS NOT NULL
+              AND (claimed_by IS NULL OR claimed_by = $3)
             "#,
             id.0,
-            lease_seconds
+            lease_seconds,
+            self.worker
         )
         .execute(&mut ***tx)
         .await
         .map_err(database_error("renew a reshape claim"))?
         .rows_affected();
 
-        Ok(renewed > 0)
+        drop(tx);
+
+        self.renewal(id, renewed).await
     }
 
     /// Deleted deployments whose data plane still holds unreleased provider
@@ -361,6 +419,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 updated_at = now()
             WHERE id = $1
               AND status IN ('provisioning', 'active')
+              AND (claimed_by IS NULL OR claimed_by = $10)
             "#,
             plane.id.0,
             herald.client_id,
@@ -371,6 +430,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             plane.capacity.max_deployments().map(|n| n as i32),
             egress_address,
             plane.gateway_address,
+            self.worker,
         )
         .execute(&mut ***tx)
         .await
@@ -395,9 +455,11 @@ impl<'tx> PostgresClusterClaims<'tx> {
                 updated_at = now()
             WHERE id = $1
               AND status = 'provisioning'
+              AND (claimed_by IS NULL OR claimed_by = $3)
             "#,
             id.0,
-            reason
+            reason,
+            self.worker
         )
         .execute(&mut ***tx)
         .await

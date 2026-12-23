@@ -23,8 +23,8 @@ use autharie_domain::{
         },
         shape::ClusterShape,
         value_objects::{
-            Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneStatus, DeploymentResources,
-            Region,
+            Capacity, ClaimRenewal, DataPlaneAllocation, DataPlaneId, DataPlaneStatus,
+            DeploymentResources, Region,
         },
     },
     deployments::DeploymentId,
@@ -160,6 +160,8 @@ struct QueueState {
     leases: Vec<Duration>,
     renewals: Vec<(DataPlaneId, Duration)>,
     reshape_renewals: Vec<(DataPlaneId, Duration)>,
+    /// `None` stands for a database that does not answer.
+    renewal: Option<Option<ClaimRenewal>>,
     silent: Vec<DataPlaneId>,
     silent_refused: bool,
     deadlines: Vec<Duration>,
@@ -167,6 +169,14 @@ struct QueueState {
     reshaped: Vec<(DataPlaneId, ClusterShape, Capacity)>,
     reshape_failed: Vec<(DataPlaneId, String)>,
     reshape_deferred: Vec<(DataPlaneId, String, Duration)>,
+}
+
+impl QueueState {
+    fn answer_renewal(&self) -> Result<ClaimRenewal, CoreError> {
+        self.renewal
+            .unwrap_or(Some(ClaimRenewal::Held))
+            .ok_or_else(|| CoreError::InternalError("database down".to_string()))
+    }
 }
 
 #[derive(Clone)]
@@ -297,6 +307,11 @@ impl FakeQueue {
         self.state.lock().expect("lock").reshaped.clone()
     }
 
+    fn answering_renewals(self, renewal: Option<ClaimRenewal>) -> Self {
+        self.state.lock().expect("lock").renewal = Some(renewal);
+        self
+    }
+
     fn reshape_deferred(&self) -> Vec<(DataPlaneId, String, Duration)> {
         self.state.lock().expect("lock").reshape_deferred.clone()
     }
@@ -307,22 +322,24 @@ impl FakeQueue {
 }
 
 impl ClusterQueue for FakeQueue {
-    async fn renew_claim(&self, id: &DataPlaneId, lease: Duration) -> Result<bool, CoreError> {
-        self.state.lock().expect("lock").renewals.push((*id, lease));
-        Ok(true)
+    async fn renew_claim(
+        &self,
+        id: &DataPlaneId,
+        lease: Duration,
+    ) -> Result<ClaimRenewal, CoreError> {
+        let mut state = self.state.lock().expect("lock");
+        state.renewals.push((*id, lease));
+        state.answer_renewal()
     }
 
     async fn renew_reshape_claim(
         &self,
         id: &DataPlaneId,
         lease: Duration,
-    ) -> Result<bool, CoreError> {
-        self.state
-            .lock()
-            .expect("lock")
-            .reshape_renewals
-            .push((*id, lease));
-        Ok(true)
+    ) -> Result<ClaimRenewal, CoreError> {
+        let mut state = self.state.lock().expect("lock");
+        state.reshape_renewals.push((*id, lease));
+        state.answer_renewal()
     }
 
     async fn claim(&self, lease: Duration, _limit: u32) -> Result<Vec<ClaimedCluster>, CoreError> {
@@ -1514,7 +1531,7 @@ fn short_lease() -> WorkerSettings {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_build_renews_its_claim_while_it_runs() {
     let journal = journal();
     let plane = customer_plane();
@@ -1536,7 +1553,7 @@ async fn a_build_renews_its_claim_while_it_runs() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_quick_build_does_not_renew_its_claim() {
     let journal = journal();
     let queue = FakeQueue::new().with_claim(claimed(customer_plane()));
@@ -1549,7 +1566,7 @@ async fn a_quick_build_does_not_renew_its_claim() {
     assert!(queue.renewals().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_reshape_renews_its_claim_while_it_runs() {
     let journal = journal();
     let plane = reshaped_plane(
@@ -1568,6 +1585,66 @@ async fn a_reshape_renews_its_claim_while_it_runs() {
     assert!(renewals.len() >= 2, "renewed {} times", renewals.len());
     assert!(renewals.iter().all(|(renewed, _)| *renewed == id));
     assert!(queue.renewals().is_empty());
+}
+
+async fn build_under(renewal: Option<ClaimRenewal>) -> (ProvisionReport, FakeQueue) {
+    let journal = journal();
+    let queue = FakeQueue::new()
+        .with_claim(claimed(customer_plane()))
+        .answering_renewals(renewal);
+    let provisioner = FakeProvisioner::new(&journal).taking(Duration::from_millis(150));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, short_lease());
+
+    let report = worker.provision_pending().await.expect("a pass");
+    (report, queue)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_build_stops_when_another_worker_took_its_plane() {
+    let (report, queue) = build_under(Some(ClaimRenewal::TakenOver)).await;
+
+    assert_eq!((report.provisioned, report.deferred), (0, 1));
+    assert_eq!(queue.renewals().len(), 1);
+    assert!(queue.completed().is_empty());
+    assert!(queue.failed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_build_stops_once_its_claim_could_not_be_renewed_for_a_whole_lease() {
+    let (report, queue) = build_under(None).await;
+
+    assert_eq!((report.provisioned, report.deferred), (0, 1));
+    assert!(queue.completed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_build_goes_on_when_its_claim_ended_without_another_worker() {
+    let (report, queue) = build_under(Some(ClaimRenewal::Ended)).await;
+
+    assert_eq!(report.provisioned, 1);
+    assert_eq!(queue.renewals().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reshape_stops_when_another_worker_took_its_plane() {
+    let journal = journal();
+    let plane = reshaped_plane(
+        ClusterBlueprint::Launch,
+        ClusterShape::new("DEV1-L", 1, 3, 100).expect("a shape"),
+    );
+    let queue = FakeQueue::new()
+        .with_reshape_claim(plane)
+        .answering_renewals(Some(ClaimRenewal::TakenOver));
+    let provisioner = FakeProvisioner::new(&journal).taking(Duration::from_millis(150));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, short_lease());
+
+    let report = worker.reshape_pending().await.expect("a pass");
+
+    assert_eq!(report.reshaped, 0);
+    assert!(queue.reshaped().is_empty());
+    assert!(queue.reshape_failed().is_empty());
 }
 
 #[test]

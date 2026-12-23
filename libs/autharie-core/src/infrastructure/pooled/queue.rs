@@ -9,9 +9,12 @@ use autharie_domain::{
         ports::DataPlaneRepository,
         provisioner::ProvisionTarget,
         shape::ClusterShape,
-        value_objects::{Capacity, DataPlaneAllocation, DataPlaneId, DeploymentResources, Region},
+        value_objects::{
+            Capacity, ClaimRenewal, DataPlaneAllocation, DataPlaneId, DeploymentResources, Region,
+        },
     },
     deployments::{DeploymentId, distribution::Distribution, ports::DeploymentRepository},
+    generate_uuid_v7,
 };
 use autharie_persistence::{SharedTx, with_tx};
 use autharie_postgres::{
@@ -24,6 +27,7 @@ use autharie_postgres::{
 use chrono::Utc;
 use sqlx::PgPool;
 use tracing::error;
+use uuid::Uuid;
 
 use crate::{
     clusters::{ClaimedCluster, ClusterQueue, OverdueTeardown},
@@ -40,11 +44,16 @@ const NOT_BUILT_BY_THE_PLATFORM: &str = "the platform does not build this kind o
 #[derive(Clone)]
 pub struct PostgresClusterQueue {
     pool: PgPool,
+    /// Written on every claim. A restarted process is another worker.
+    worker: Uuid,
 }
 
 impl PostgresClusterQueue {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            worker: generate_uuid_v7(),
+        }
     }
 
     /// The deleted deployments whose cluster still holds resources at its
@@ -178,7 +187,7 @@ async fn resolve(
 impl ClusterQueue for PostgresClusterQueue {
     async fn claim(&self, lease: Duration, limit: u32) -> Result<Vec<ClaimedCluster>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            let claims = PostgresClusterClaims::new(&tx);
+            let claims = PostgresClusterClaims::of_worker(&tx, self.worker);
             let ids = claims
                 .claim_provisioning(lease.as_secs_f64(), i64::from(limit))
                 .await?;
@@ -204,9 +213,13 @@ impl ClusterQueue for PostgresClusterQueue {
         .await
     }
 
-    async fn renew_claim(&self, id: &DataPlaneId, lease: Duration) -> Result<bool, CoreError> {
+    async fn renew_claim(
+        &self,
+        id: &DataPlaneId,
+        lease: Duration,
+    ) -> Result<ClaimRenewal, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .renew_provisioning(id, lease.as_secs_f64())
                 .await
         })
@@ -217,9 +230,9 @@ impl ClusterQueue for PostgresClusterQueue {
         &self,
         id: &DataPlaneId,
         lease: Duration,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<ClaimRenewal, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .renew_reshape(id, lease.as_secs_f64())
                 .await
         })
@@ -228,7 +241,7 @@ impl ClusterQueue for PostgresClusterQueue {
 
     async fn complete(&self, data_plane: &DataPlane) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .complete_provisioning(data_plane)
                 .await
         })
@@ -237,7 +250,7 @@ impl ClusterQueue for PostgresClusterQueue {
 
     async fn fail(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            let failed = PostgresClusterClaims::new(&tx)
+            let failed = PostgresClusterClaims::of_worker(&tx, self.worker)
                 .fail_provisioning(id, reason)
                 .await?;
             if failed {
@@ -254,7 +267,7 @@ impl ClusterQueue for PostgresClusterQueue {
             silent_for.as_secs() / 60
         );
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            let failed = PostgresClusterClaims::new(&tx)
+            let failed = PostgresClusterClaims::of_worker(&tx, self.worker)
                 .fail_silent(silent_for.as_secs_f64(), &reason)
                 .await?;
             for id in &failed {
@@ -278,7 +291,7 @@ impl ClusterQueue for PostgresClusterQueue {
         limit: u32,
     ) -> Result<Vec<DataPlane>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            let ids = PostgresClusterClaims::new(&tx)
+            let ids = PostgresClusterClaims::of_worker(&tx, self.worker)
                 .teardown_candidates(retry_after.as_secs_f64(), i64::from(limit))
                 .await?;
 
@@ -296,14 +309,16 @@ impl ClusterQueue for PostgresClusterQueue {
 
     async fn disable(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx).disable(id).await
+            PostgresClusterClaims::of_worker(&tx, self.worker)
+                .disable(id)
+                .await
         })
         .await
     }
 
     async fn awaiting_deletion(&self, limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .awaiting_deletion(i64::from(limit))
                 .await
         })
@@ -337,7 +352,7 @@ impl ClusterQueue for PostgresClusterQueue {
 
     async fn removable(&self, limit: u32) -> Result<Vec<DataPlaneId>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .removable(i64::from(limit))
                 .await
         })
@@ -346,7 +361,9 @@ impl ClusterQueue for PostgresClusterQueue {
 
     async fn remove_released(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx).remove_released(id).await
+            PostgresClusterClaims::of_worker(&tx, self.worker)
+                .remove_released(id)
+                .await
         })
         .await
     }
@@ -357,7 +374,7 @@ impl ClusterQueue for PostgresClusterQueue {
         limit: u32,
     ) -> Result<Vec<DataPlane>, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            let ids = PostgresClusterClaims::new(&tx)
+            let ids = PostgresClusterClaims::of_worker(&tx, self.worker)
                 .claim_reshapes(lease.as_secs_f64(), i64::from(limit))
                 .await?;
 
@@ -380,7 +397,7 @@ impl ClusterQueue for PostgresClusterQueue {
         capacity: &Capacity,
     ) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .complete_reshape(id, shape, capacity)
                 .await
         })
@@ -394,7 +411,7 @@ impl ClusterQueue for PostgresClusterQueue {
         retry_after: Duration,
     ) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .defer_reshape(id, reason, retry_after.as_secs_f64())
                 .await
         })
@@ -403,7 +420,7 @@ impl ClusterQueue for PostgresClusterQueue {
 
     async fn fail_reshape(&self, id: &DataPlaneId, reason: &str) -> Result<bool, CoreError> {
         with_tx(&self.pool, autharie_postgres::map_sqlx_error, async |tx| {
-            PostgresClusterClaims::new(&tx)
+            PostgresClusterClaims::of_worker(&tx, self.worker)
                 .fail_reshape(id, reason)
                 .await
         })

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET reshape_claimed_until = now() + make_interval(secs => $1),\n                claimed_by = $3,\n                reshape_failure = NULL,\n                updated_at = now()\n            WHERE id IN (\n                SELECT dp.id\n                FROM data_planes dp\n                WHERE dp.pending_shape IS NOT NULL\n                  AND dp.status IN ('active', 'draining')\n                  AND (dp.reshape_claimed_until IS NULL\n                       OR dp.reshape_claimed_until < now())\n                ORDER BY dp.created_at\n                LIMIT $2\n                FOR UPDATE OF dp SKIP LOCKED\n            )\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4b0bb2491c841f43ecad70be6e96fd1f04b323be7a43c5bdc32d115a60af7c42"
+}

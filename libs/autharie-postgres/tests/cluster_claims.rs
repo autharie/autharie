@@ -23,8 +23,8 @@ use autharie_domain::{
         ports::{DataPlaneRepository, Removal},
         shape::ClusterShape,
         value_objects::{
-            Capacity, DataPlaneAllocation, DataPlaneId, DataPlaneMode, DataPlaneStatus,
-            DeploymentResources, PlacementPolicy, PlacementRequest, Region,
+            Capacity, ClaimRenewal, DataPlaneAllocation, DataPlaneId, DataPlaneMode,
+            DataPlaneStatus, DeploymentResources, PlacementPolicy, PlacementRequest, Region,
         },
     },
     deployments::{
@@ -475,6 +475,116 @@ async fn renew(pool: &PgPool, plane: DataPlaneId, lease_seconds: f64) -> bool {
     })
     .await
     .expect("the renewal ran")
+        == ClaimRenewal::Held
+}
+
+async fn as_worker<T>(
+    pool: &PgPool,
+    worker: Uuid,
+    work: impl AsyncFnOnce(PostgresClusterClaims<'_>) -> Result<T, CoreError>,
+) -> T {
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        work(PostgresClusterClaims::of_worker(&tx, worker)).await
+    })
+    .await
+    .expect("the worker's query ran")
+}
+
+#[tokio::test]
+async fn a_worker_whose_build_was_taken_over_can_no_longer_write_to_the_plane() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let account = seed_account(&pool).await;
+    let (id, _) = seed_customer_plane(&pool, &account).await;
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut built = read(&pool, id).await;
+    built.herald = Some(HeraldBinding {
+        client_id: "herald-1".to_string(),
+        subject: "subject-1".to_string(),
+    });
+
+    as_worker(&pool, first, async |claims| {
+        assert_eq!(claims.claim_provisioning(0.0, 10).await?, vec![id]);
+        assert_eq!(
+            claims.renew_provisioning(&id, 0.0).await?,
+            ClaimRenewal::Held
+        );
+        Ok(())
+    })
+    .await;
+    as_worker(&pool, second, async |claims| {
+        assert_eq!(claims.claim_provisioning(3600.0, 10).await?, vec![id]);
+        Ok(())
+    })
+    .await;
+
+    as_worker(&pool, first, async |claims| {
+        assert_eq!(
+            claims.renew_provisioning(&id, 3600.0).await?,
+            ClaimRenewal::TakenOver
+        );
+        assert!(!claims.fail_provisioning(&id, "too late").await?);
+        assert!(!claims.complete_provisioning(&built).await?);
+        Ok(())
+    })
+    .await;
+    assert_eq!(read(&pool, id).await.status, DataPlaneStatus::Provisioning);
+
+    as_worker(&pool, second, async |claims| {
+        assert_eq!(
+            claims.renew_provisioning(&id, 3600.0).await?,
+            ClaimRenewal::Held
+        );
+        assert!(claims.complete_provisioning(&built).await?);
+        assert_eq!(
+            claims.renew_provisioning(&id, 3600.0).await?,
+            ClaimRenewal::Ended
+        );
+        Ok(())
+    })
+    .await;
+    wipe(&pool).await;
+}
+
+#[tokio::test]
+async fn a_worker_whose_reshape_was_taken_over_can_no_longer_write_to_the_plane() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let pending = shape_of("DEV1-L", 1, 3);
+    let id = seed_reshaping_plane(&pool, DataPlaneStatus::Active, Some(pending.clone())).await;
+    let capacity = Capacity::new(12_000, 24_576, 100).expect("a capacity");
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+
+    as_worker(&pool, first, async |claims| {
+        assert_eq!(claims.claim_reshapes(0.0, 10).await?, vec![id]);
+        Ok(())
+    })
+    .await;
+    as_worker(&pool, second, async |claims| {
+        assert_eq!(claims.claim_reshapes(3600.0, 10).await?, vec![id]);
+        Ok(())
+    })
+    .await;
+
+    as_worker(&pool, first, async |claims| {
+        assert_eq!(
+            claims.renew_reshape(&id, 3600.0).await?,
+            ClaimRenewal::TakenOver
+        );
+        assert!(!claims.fail_reshape(&id, "too late").await?);
+        assert!(!claims.defer_reshape(&id, "too late", 0.0).await?);
+        assert!(!claims.complete_reshape(&id, &pending, &capacity).await?);
+        Ok(())
+    })
+    .await;
+
+    as_worker(&pool, second, async |claims| {
+        assert_eq!(claims.renew_reshape(&id, 3600.0).await?, ClaimRenewal::Held);
+        assert!(claims.complete_reshape(&id, &pending, &capacity).await?);
+        Ok(())
+    })
+    .await;
+    wipe(&pool).await;
 }
 
 #[tokio::test]

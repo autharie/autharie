@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE data_planes\n            SET pending_shape = NULL,\n                reshape_failure = $2,\n                reshape_claimed_until = NULL,\n                updated_at = now()\n            WHERE id = $1\n              AND pending_shape IS NOT NULL\n              AND (claimed_by IS NULL OR claimed_by = $3)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50341f05f928a5983c5384f34ef176fe393b857baa438f5fb123db9274abe5a6"
+}
