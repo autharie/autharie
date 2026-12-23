@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use super::http_client;
 use reqwest::Client;
 use serde::Deserialize;
 use tokio::sync::RwLock;
@@ -63,7 +64,7 @@ impl ControlPlaneAuth {
         let issuer = issuer.as_ref().trim_end_matches('/');
 
         Self::ClientCredentials {
-            client: Client::new(),
+            client: http_client(),
             token_url: format!("{issuer}/protocol/openid-connect/token"),
             client_id: client_id.into(),
             client_secret: client_secret.into(),

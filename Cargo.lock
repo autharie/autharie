@@ -3013,6 +3013,7 @@ dependencies = [
  "autharie-crds",
  "autharie-iggy",
  "chrono",
+ "http 1.5.0",
  "k8s-openapi",
  "kube",
  "mockall",
@@ -3022,6 +3023,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-stream",
+ "tower",
  "tracing",
  "uuid",
 ]

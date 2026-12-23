@@ -88,6 +88,10 @@ where
     /// which costs one redundant write and nothing else.
     known_certificate_fingerprint: Mutex<Option<String>>,
 
+    /// Told each time a cycle moves on to its next piece of work, so that a
+    /// long cycle can be told apart from a stuck one.
+    on_progress: Arc<dyn Fn() + Send + Sync>,
+
     /// Which organisation owns which deployment, as of the last sync cycle
     /// -- refreshed alongside `reconcile_log_shipping` and read by the trace
     /// pipeline's IP-to-pod resolver, which has no other way to learn it
@@ -134,6 +138,7 @@ where
             webhook_deliveries: None,
             delivery_ledger: Mutex::new(DeliveryLedger::default()),
             known_certificate_fingerprint: Mutex::new(None),
+            on_progress: Arc::new(|| {}),
             deployment_registry: DeploymentRegistry::new(),
         }
     }
@@ -169,6 +174,12 @@ where
         source: Option<Arc<dyn WebhookDeliverySource>>,
     ) -> Self {
         self.webhook_deliveries = source;
+        self
+    }
+
+    #[must_use]
+    pub fn with_progress(mut self, on_progress: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_progress = on_progress;
         self
     }
 
@@ -240,6 +251,7 @@ where
         };
 
         for outcome in reports {
+            (self.on_progress)();
             let report = match outcome {
                 InboundOutcome::Report(report) => report,
                 InboundOutcome::Webhooks(outcome) => {
@@ -348,6 +360,7 @@ where
         ledger.retain(&owned.iter().map(|d| d.id.clone()).collect());
 
         for deployment in owned {
+            (self.on_progress)();
             let (Some(DeploymentKind::Ferriskey), Some(namespace)) =
                 (deployment.kind, deployment.namespace.as_deref())
             else {
@@ -433,6 +446,7 @@ where
         );
 
         for overdue in turn {
+            (self.on_progress)();
             if self.absence_unconfirmed(&overdue).await {
                 continue;
             }
@@ -682,6 +696,7 @@ where
         // this cycle lists deployments -- otherwise a deployment that is gone
         // is claimed once more for no reason.
         self.carry_outcomes().await;
+        (self.on_progress)();
 
         let deployments = self
             .control_plane
@@ -741,6 +756,7 @@ where
         let busy: HashSet<DeploymentId> = by_deployment.keys().flatten().cloned().collect();
 
         for (deployment_id, actions) in by_deployment {
+            (self.on_progress)();
             if let Err(err) = self.publish_and_ack(deployment_id.as_ref(), actions).await {
                 warn!(
                     deployment_id = ?deployment_id,
@@ -1746,6 +1762,64 @@ mod tests {
             .sync_all_deployments()
             .await
             .expect("the cycle continues past an undeliverable report");
+    }
+
+    /// A control plane that takes seconds to answer each report makes for a
+    /// cycle longer than the liveness bound, which is slow and not stuck.
+    #[tokio::test]
+    async fn a_cycle_says_it_moves_on_at_every_report_it_carries() {
+        let mut outcomes = MockOutcomeInboxRepository::new();
+        outcomes.expect_drain().returning(|_| {
+            let report = || DeploymentOutcomeReport {
+                version: None,
+                deployment_id: Uuid::new_v4(),
+                outcome: "running".to_string(),
+                duration_seconds: None,
+                reason: None,
+                restore_id: None,
+                upgrade_run_id: None,
+            };
+            Box::pin(async move { Ok((0..5).map(|_| report().into()).collect()) })
+        });
+
+        let steps = Arc::new(AtomicU64::new(0));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut control_plane = MockControlPlaneRepository::new();
+        control_plane
+            .expect_send_heartbeat()
+            .returning(|_, _| Box::pin(async { Ok(HeartbeatOutcome::default()) }));
+        control_plane.expect_report_outcome().returning({
+            let (steps, seen) = (steps.clone(), seen.clone());
+            move |_, _| {
+                seen.lock().unwrap().push(steps.load(Ordering::SeqCst));
+                Box::pin(async { Ok(()) })
+            }
+        });
+        control_plane
+            .expect_list_deployments()
+            .returning(|_| Box::pin(async { Ok(Vec::new()) }));
+        control_plane
+            .expect_claim_actions()
+            .returning(|_, _| Box::pin(async { Ok(Vec::new()) }));
+
+        HeraldServiceImpl::new(
+            Arc::new(control_plane),
+            Arc::new(MockMessageBusRepository::new()),
+            Arc::new(outcomes),
+            unused_usage_source(),
+            unused_pod_logs(),
+            unused_instances(),
+            DataPlaneId::new(Uuid::new_v4()),
+            ShardConfig::new(0, 1),
+        )
+        .with_progress(Arc::new(move || {
+            steps.fetch_add(1, Ordering::SeqCst);
+        }))
+        .sync_all_deployments()
+        .await
+        .expect("the cycle runs");
+
+        assert_eq!(*seen.lock().unwrap(), [1, 2, 3, 4, 5]);
     }
 
     /// An unreadable queue is the same class of problem, one layer earlier.

@@ -7,11 +7,11 @@ use autharie_crds::v1alpha::identity_instance::{
 };
 use autharie_crds::v1alpha::identity_instance_upgrade::IdentityInstanceUpgrade;
 use k8s_openapi::api::core::v1::Secret;
-use kube::runtime::watcher;
 use kube::runtime::watcher::Event;
+use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Api, Client};
 use std::collections::BTreeMap;
-use tokio_stream::StreamExt;
+use tokio_stream::{Stream, StreamExt};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -297,8 +297,7 @@ impl<
 
     /// Runs until the watch stream ends, which it does not do on its own.
     pub async fn run(&self) -> Result<(), GenesisError> {
-        let api: Api<IdentityInstance> = Api::all(self.client.clone());
-        let mut stream = Box::pin(watcher::watcher(api, watcher::Config::default()));
+        let mut stream = Box::pin(instance_events(self.client.clone()));
 
         // What was last reported, and when. Suppresses the republishing of the
         // whole cluster on every resync, without suppressing it for ever.
@@ -508,10 +507,52 @@ fn deployment_id_of(name: Option<&str>) -> Option<Uuid> {
         .and_then(|id| Uuid::parse_str(id).ok())
 }
 
+/// Waits longer and longer between two attempts while the API server does not
+/// answer: the watcher itself would ask again at once.
+///
+/// It also announces each attempt with an `Init`, which would count as an
+/// answer and start the wait over. Nothing here needs it.
+fn instance_events(
+    client: Client,
+) -> impl Stream<Item = watcher::Result<Event<IdentityInstance>>> + Send {
+    let api: Api<IdentityInstance> = Api::all(client);
+    watcher::watcher(api, watcher::Config::default())
+        .filter(|event| !matches!(event, Ok(Event::Init)))
+        .default_backoff()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use autharie_crds::common::types::Phase;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn an_api_server_that_is_down_is_asked_less_and_less_often() {
+        const ENOUGH: u32 = 50;
+        let asked = Arc::new(AtomicU32::new(0));
+        let api_server = tower::service_fn({
+            let asked = asked.clone();
+            move |_: http::Request<kube::client::Body>| {
+                let asked = asked.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if asked >= ENOUGH {
+                        std::future::pending::<()>().await;
+                    }
+                    Err::<http::Response<kube::client::Body>, _>(std::io::Error::other("down"))
+                }
+            }
+        });
+        let mut events = Box::pin(instance_events(Client::new(api_server, "default")));
+
+        let _ = tokio::time::timeout(Duration::from_secs(60), async {
+            while events.next().await.is_some() {}
+        })
+        .await;
+
+        let asked = asked.load(Ordering::SeqCst);
+        assert!((3..20).contains(&asked), "asked {asked} times in a minute");
+    }
 
     fn status(phase: Phase, ready: bool) -> IdentityInstanceStatus {
         IdentityInstanceStatus {
