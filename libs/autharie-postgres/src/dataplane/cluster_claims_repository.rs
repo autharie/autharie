@@ -442,7 +442,24 @@ impl<'tx> PostgresClusterClaims<'tx> {
         Ok(failed.into_iter().map(DataPlaneId).collect())
     }
 
-    pub async fn teardown_candidates(&self, limit: i64) -> Result<Vec<DataPlaneId>, CoreError> {
+    pub async fn begin_teardown(&self, id: &DataPlaneId) -> Result<(), CoreError> {
+        let mut tx = self.tx.lock().await;
+        sqlx::query!(
+            "UPDATE data_planes SET teardown_attempted_at = now() WHERE id = $1",
+            id.0
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("record a teardown attempt"))?;
+
+        Ok(())
+    }
+
+    pub async fn teardown_candidates(
+        &self,
+        retry_after_seconds: f64,
+        limit: i64,
+    ) -> Result<Vec<DataPlaneId>, CoreError> {
         let mut tx = self.tx.lock().await;
         let ids = sqlx::query_scalar!(
             r#"
@@ -481,9 +498,12 @@ impl<'tx> PostgresClusterClaims<'tx> {
                            AND ci.released_at IS NULL
                      ))
               )
-            ORDER BY dp.created_at
-            LIMIT $1
+              AND (dp.teardown_attempted_at IS NULL
+                   OR dp.teardown_attempted_at <= now() - make_interval(secs => $1))
+            ORDER BY dp.teardown_attempted_at NULLS FIRST, dp.created_at
+            LIMIT $2
             "#,
+            retry_after_seconds,
             limit
         )
         .fetch_all(&mut ***tx)

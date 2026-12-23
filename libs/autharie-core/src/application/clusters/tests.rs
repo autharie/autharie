@@ -145,6 +145,8 @@ struct QueueState {
     completed: Vec<DataPlane>,
     failed: Vec<(DataPlaneId, String)>,
     disabled: Vec<DataPlaneId>,
+    teardown_attempts: Vec<DataPlaneId>,
+    teardown_retries: Vec<Duration>,
     deleting: Vec<DataPlaneId>,
     confirmed: Vec<DataPlaneId>,
     confirmations_refused: u32,
@@ -266,6 +268,14 @@ impl FakeQueue {
         self.state.lock().expect("lock").disabled.clone()
     }
 
+    fn teardown_attempts(&self) -> Vec<DataPlaneId> {
+        self.state.lock().expect("lock").teardown_attempts.clone()
+    }
+
+    fn teardown_retries(&self) -> Vec<Duration> {
+        self.state.lock().expect("lock").teardown_retries.clone()
+    }
+
     fn renewals(&self) -> Vec<(DataPlaneId, Duration)> {
         self.state.lock().expect("lock").renewals.clone()
     }
@@ -347,16 +357,24 @@ impl ClusterQueue for FakeQueue {
         Ok(true)
     }
 
-    async fn teardown_candidates(&self, _limit: u32) -> Result<Vec<DataPlane>, CoreError> {
-        Ok(self
-            .state
-            .lock()
-            .expect("lock")
+    async fn teardown_candidates(
+        &self,
+        retry_after: Duration,
+        _limit: u32,
+    ) -> Result<Vec<DataPlane>, CoreError> {
+        let mut state = self.state.lock().expect("lock");
+        state.teardown_retries.push(retry_after);
+        Ok(state
             .planes
             .iter()
             .filter(|plane| plane.status != DataPlaneStatus::Disabled)
             .cloned()
             .collect())
+    }
+
+    async fn begin_teardown(&self, id: &DataPlaneId) -> Result<(), CoreError> {
+        self.state.lock().expect("lock").teardown_attempts.push(*id);
+        Ok(())
     }
 
     async fn disable(&self, id: &DataPlaneId) -> Result<bool, CoreError> {
@@ -610,6 +628,7 @@ fn settings() -> WorkerSettings {
         claim_lease: Duration::from_secs(900),
         batch: 4,
         heartbeat_deadline: Duration::from_secs(1800),
+        teardown_retry_after: Duration::from_secs(300),
     }
 }
 
@@ -958,6 +977,16 @@ async fn a_failing_teardown_keeps_the_plane_and_is_retried() {
         }
     );
     assert_eq!(queue.disabled(), vec![id]);
+    assert_eq!(
+        queue.teardown_attempts(),
+        vec![id, id],
+        "a failed attempt counts as much as a successful one"
+    );
+    assert_eq!(
+        queue.teardown_retries(),
+        vec![Duration::from_secs(300); 2],
+        "the listing leaves out the planes attempted since"
+    );
 }
 
 #[tokio::test]

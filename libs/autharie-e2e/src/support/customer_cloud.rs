@@ -711,7 +711,15 @@ impl ClusterQueue for Platform {
         Ok(true)
     }
 
-    async fn teardown_candidates(&self, limit: u32) -> Result<Vec<DataPlane>, CoreError> {
+    async fn begin_teardown(&self, _id: &DataPlaneId) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    async fn teardown_candidates(
+        &self,
+        _retry_after: Duration,
+        limit: u32,
+    ) -> Result<Vec<DataPlane>, CoreError> {
         let state = self.state();
         Ok(state
             .planes
