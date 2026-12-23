@@ -128,7 +128,7 @@ impl AutharieService {
             return Ok(acknowledged);
         };
 
-        if let Some(mut deployment) = deployment_repository.get_by_id(deployment_id).await? {
+        if let Some(mut deployment) = deployment_repository.get_for_update(deployment_id).await? {
             // Publishing failures win: a batch where some actions reached the
             // bus and some did not is not a deployment that is on its way.
             let changed = if hand_off_failed {

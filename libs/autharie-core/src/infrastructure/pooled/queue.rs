@@ -312,7 +312,7 @@ impl ClusterQueue for PostgresClusterQueue {
             };
 
             let deployments = PostgresDeploymentRepository::new(&tx);
-            let Some(mut deployment) = deployments.get_by_id(deployment_id).await? else {
+            let Some(mut deployment) = deployments.get_for_update(deployment_id).await? else {
                 return Ok(false);
             };
             if !deployment.confirm_deletion(Utc::now()) {

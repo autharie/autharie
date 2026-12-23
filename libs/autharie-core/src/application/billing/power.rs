@@ -51,7 +51,7 @@ where
         transition: impl FnOnce(&mut Deployment, DateTime<Utc>) -> bool + Send,
         action: &str,
     ) -> Result<bool, CoreError> {
-        let Some(mut deployment) = self.deployments.get_by_id(deployment_id).await? else {
+        let Some(mut deployment) = self.deployments.get_for_update(deployment_id).await? else {
             return Ok(false);
         };
 

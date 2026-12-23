@@ -84,7 +84,7 @@ where
             .await?;
         let actor = audit_actor(&identity, &self.users).await?;
 
-        let mut deployment = self
+        let deployment = self
             .deployments
             .get_by_id(deployment_id)
             .await?
@@ -108,13 +108,15 @@ where
 
         self.provisioner.resize(&plane.id, &target).await?;
 
-        deployment.distribution = Distribution::CustomerCloud {
+        let resized = Distribution::CustomerCloud {
             credential_id,
             profile: target.clone(),
         };
-        deployment.updated_at = Utc::now();
 
-        if let Err(cause) = self.record(&deployment, &current, &target, actor).await {
+        if let Err(cause) = self
+            .record(deployment_id, resized, &current, &target, actor)
+            .await
+        {
             error!(
                 deployment = %deployment_id,
                 %cause,
@@ -161,11 +163,21 @@ where
 
     async fn record(
         &self,
-        deployment: &Deployment,
+        deployment_id: DeploymentId,
+        resized: Distribution,
         before: &ClusterProfile,
         after: &ClusterProfile,
         actor: AuditActor,
     ) -> Result<(), CoreError> {
+        // Read again: the provider took a while, and the deployment may have
+        // changed meanwhile.
+        let mut deployment = self
+            .deployments
+            .get_for_update(deployment_id)
+            .await?
+            .ok_or_else(|| not_found(deployment_id))?;
+        deployment.distribution = resized;
+        deployment.updated_at = Utc::now();
         self.deployments.update(deployment.clone()).await?;
 
         let change = AuditChange::new(profile_json(before)?, profile_json(after)?)?;

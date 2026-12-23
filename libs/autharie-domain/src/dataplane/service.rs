@@ -511,7 +511,7 @@ where
 
         let Some(mut deployment) = self
             .deployment_repository
-            .get_by_id(command.deployment_id)
+            .get_for_update(command.deployment_id)
             .await?
         else {
             // Unknown rather than failed: a report can outlive the row it
@@ -1692,7 +1692,7 @@ mod tests {
 
         let mut deployment_repository = MockDeploymentRepository::new();
         deployment_repository
-            .expect_get_by_id()
+            .expect_get_for_update()
             .returning(move |_| {
                 let deployment = deployment.clone();
                 Box::pin(async move { Ok(deployment) })
@@ -1731,7 +1731,7 @@ mod tests {
 
         let mut deployment_repository = MockDeploymentRepository::new();
         deployment_repository
-            .expect_get_by_id()
+            .expect_get_for_update()
             .returning(move |_| {
                 let deployment = deployment.clone();
                 Box::pin(async move { Ok(deployment) })
@@ -2036,7 +2036,7 @@ mod tests {
         speaking_as(&mut dataplanes, deployment.dataplane_id);
         let stored = deployment.clone();
         let mut deployments = MockDeploymentRepository::new();
-        deployments.expect_get_by_id().returning(move |_| {
+        deployments.expect_get_for_update().returning(move |_| {
             let stored = stored.clone();
             Box::pin(async move { Ok(Some(stored)) })
         });

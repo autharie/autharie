@@ -203,6 +203,17 @@ pub trait DeploymentRepository: Send + Sync {
         deployment_id: DeploymentId,
     ) -> impl Future<Output = Result<Option<Deployment>, CoreError>> + Send;
 
+    /// Reads a deployment that is about to be written back with
+    /// [`Self::update`], and keeps everybody else from writing it until the
+    /// transaction ends. `update` writes every column, so a change made
+    /// between the read and the write would be undone.
+    fn get_for_update(
+        &self,
+        deployment_id: DeploymentId,
+    ) -> impl Future<Output = Result<Option<Deployment>, CoreError>> + Send {
+        self.get_by_id(deployment_id)
+    }
+
     fn list_by_organisation(
         &self,
         organisation_id: OrganisationId,

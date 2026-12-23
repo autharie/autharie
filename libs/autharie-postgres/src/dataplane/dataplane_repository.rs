@@ -200,6 +200,203 @@ impl<'tx> PostgresDataPlaneRepository<'tx> {
     }
 }
 
+impl PostgresDataPlaneRepository<'_> {
+    /// Keeps the load of a data plane from changing until the transaction ends:
+    /// whoever adds to it, or measures it before adding to it, takes this first.
+    async fn hold_load(&self, id: &DataPlaneId) -> Result<(), CoreError> {
+        {
+            let mut tx = self.tx.lock().await;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("data-plane-load:{}", id.0))
+                .execute(&mut ***tx)
+                .await
+        }
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to serialise the load of a data plane: {}", e),
+        })?;
+
+        Ok(())
+    }
+
+    async fn candidate(&self, request: &PlacementRequest) -> Result<Option<DataPlane>, CoreError> {
+        let mode = mode_to_row(request.mode);
+        let cpu = i64::from(request.resources.cpu_millis);
+        let memory = i64::from(request.resources.memory_mib);
+        let storage = i64::from(request.resources.storage_gib);
+        let organisation_id = request.organisation_id.0;
+        let blueprint = request.blueprint.map(ClusterBlueprint::as_str);
+        let provider = request.provider.as_ref().map(Provider::as_str);
+
+        // The ordering is the policy, expressed as a sign rather than as two
+        // near-identical queries: least-used first spreads, most-used first
+        // packs. sqlx checks the statement at compile time, so it cannot be
+        // interpolated.
+        let ordering = match request.policy {
+            PlacementPolicy::Spread => 1_i64,
+            PlacementPolicy::Pack => -1_i64,
+        };
+
+        let mut tx = self.tx.lock().await;
+
+        // Two statements rather than one with an optional predicate: the
+        // region filter changes the parameter positions, and sqlx checks each
+        // query against the schema at compile time.
+        let row = match &request.region {
+            Some(region) => {
+                sqlx::query_as!(
+                    DataPlaneRow,
+                    r#"
+                    SELECT dp.id,
+                           dp.mode,
+                           dp.organisation_id,
+                           dp.region,
+                           dp.status,
+                           dp.capacity_cpu_millis,
+                           dp.capacity_memory_mib,
+                           dp.capacity_storage_gib,
+                           dp.capacity_max_deployments,
+                           dp.last_seen_at,
+                           dp.created_at,
+                           dp.operator_version,
+                           dp.herald_client_id,
+                           dp.herald_subject,
+                           dp.gateway_address,
+                           dp.deployment_id,
+                           dp.credential_id,
+                           dp.failure_reason,
+                           dp.blueprint,
+                           dp.egress_address,
+                           dp.node_type,
+                           dp.min_nodes,
+                           dp.max_nodes,
+                           dp.volume_gib,
+                           dp.pending_shape,
+                           dp.reshape_failure,
+                           dp.provider
+                    FROM data_planes dp
+                    LEFT JOIN deployments d
+                      ON d.dataplane_id = dp.id
+                     AND d.deleted_at IS NULL
+                    WHERE dp.region = $1
+                      AND dp.mode = $6
+                      AND dp.status = 'active'
+                      AND dp.last_seen_at >= $5
+                      AND (dp.mode = 'shared' OR dp.organisation_id = $8)
+                      AND (dp.mode <> 'shared'
+                           OR NOT EXISTS (SELECT 1 FROM data_plane_organisations a
+                                          WHERE a.data_plane_id = dp.id)
+                           OR EXISTS (SELECT 1 FROM data_plane_organisations a
+                                      WHERE a.data_plane_id = dp.id
+                                        AND a.organisation_id = $8))
+                      AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $9::text)
+                      AND ($10::text IS NULL OR dp.provider = $10)
+                    GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
+                             dp.capacity_cpu_millis, dp.capacity_memory_mib,
+                             dp.capacity_storage_gib, dp.capacity_max_deployments,
+                             dp.last_seen_at, dp.created_at, dp.operator_version
+                    HAVING dp.capacity_cpu_millis - COALESCE(SUM(d.cpu_millis), 0) >= $2
+                       AND dp.capacity_memory_mib - COALESCE(SUM(d.memory_mib), 0) >= $3
+                       AND dp.capacity_storage_gib - COALESCE(SUM(d.storage_gib), 0) >= $4
+                       AND (dp.capacity_max_deployments IS NULL
+                            OR dp.capacity_max_deployments - COUNT(d.id) >= 1)
+                    ORDER BY COALESCE(SUM(d.storage_gib), 0) * $7 ASC
+                    LIMIT 1
+                    "#,
+                    region.as_str(),
+                    cpu,
+                    memory,
+                    storage,
+                    request.seen_since,
+                    mode,
+                    ordering,
+                    organisation_id,
+                    blueprint,
+                    provider
+                )
+                .fetch_optional(&mut ***tx)
+                .await
+            }
+            None => {
+                sqlx::query_as!(
+                    DataPlaneRow,
+                    r#"
+                    SELECT dp.id,
+                           dp.mode,
+                           dp.organisation_id,
+                           dp.region,
+                           dp.status,
+                           dp.capacity_cpu_millis,
+                           dp.capacity_memory_mib,
+                           dp.capacity_storage_gib,
+                           dp.capacity_max_deployments,
+                           dp.last_seen_at,
+                           dp.created_at,
+                           dp.operator_version,
+                           dp.herald_client_id,
+                           dp.herald_subject,
+                           dp.gateway_address,
+                           dp.deployment_id,
+                           dp.credential_id,
+                           dp.failure_reason,
+                           dp.blueprint,
+                           dp.egress_address,
+                           dp.node_type,
+                           dp.min_nodes,
+                           dp.max_nodes,
+                           dp.volume_gib,
+                           dp.pending_shape,
+                           dp.reshape_failure,
+                           dp.provider
+                    FROM data_planes dp
+                    LEFT JOIN deployments d
+                      ON d.dataplane_id = dp.id
+                     AND d.deleted_at IS NULL
+                    WHERE dp.mode = $5
+                      AND dp.status = 'active'
+                      AND dp.last_seen_at >= $4
+                      AND (dp.mode = 'shared' OR dp.organisation_id = $7)
+                      AND (dp.mode <> 'shared'
+                           OR NOT EXISTS (SELECT 1 FROM data_plane_organisations a
+                                          WHERE a.data_plane_id = dp.id)
+                           OR EXISTS (SELECT 1 FROM data_plane_organisations a
+                                      WHERE a.data_plane_id = dp.id
+                                        AND a.organisation_id = $7))
+                      AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $8::text)
+                      AND ($9::text IS NULL OR dp.provider = $9)
+                    GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
+                             dp.capacity_cpu_millis, dp.capacity_memory_mib,
+                             dp.capacity_storage_gib, dp.capacity_max_deployments,
+                             dp.last_seen_at, dp.created_at, dp.operator_version
+                    HAVING dp.capacity_cpu_millis - COALESCE(SUM(d.cpu_millis), 0) >= $1
+                       AND dp.capacity_memory_mib - COALESCE(SUM(d.memory_mib), 0) >= $2
+                       AND dp.capacity_storage_gib - COALESCE(SUM(d.storage_gib), 0) >= $3
+                       AND (dp.capacity_max_deployments IS NULL
+                            OR dp.capacity_max_deployments - COUNT(d.id) >= 1)
+                    ORDER BY COALESCE(SUM(d.storage_gib), 0) * $6 ASC
+                    LIMIT 1
+                    "#,
+                    cpu,
+                    memory,
+                    storage,
+                    request.seen_since,
+                    mode,
+                    ordering,
+                    organisation_id,
+                    blueprint,
+                    provider
+                )
+                .fetch_optional(&mut ***tx)
+                .await
+            }
+        }
+        .map_err(|e| CoreError::DatabaseError {
+            message: format!("Failed to find available data plane: {}", e),
+        })?;
+
+        row.map(|row| row.into_dataplane()).transpose()
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[traced_queries]
 impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
@@ -356,181 +553,21 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         &self,
         request: PlacementRequest,
     ) -> Result<Option<DataPlane>, CoreError> {
-        let mode = mode_to_row(request.mode);
-        let cpu = i64::from(request.resources.cpu_millis);
-        let memory = i64::from(request.resources.memory_mib);
-        let storage = i64::from(request.resources.storage_gib);
-        let organisation_id = request.organisation_id.0;
-        let blueprint = request.blueprint.map(ClusterBlueprint::as_str);
-        let provider = request.provider.as_ref().map(Provider::as_str);
+        let mut held = Vec::new();
 
-        // The ordering is the policy, expressed as a sign rather than as two
-        // near-identical queries: least-used first spreads, most-used first
-        // packs. sqlx checks the statement at compile time, so it cannot be
-        // interpolated.
-        let ordering = match request.policy {
-            PlacementPolicy::Spread => 1_i64,
-            PlacementPolicy::Pack => -1_i64,
-        };
-
-        let mut tx = self.tx.lock().await;
-
-        // Two statements rather than one with an optional predicate: the
-        // region filter changes the parameter positions, and sqlx checks each
-        // query against the schema at compile time.
-        let row = match request.region {
-            Some(region) => {
-                sqlx::query_as!(
-                    DataPlaneRow,
-                    r#"
-                    SELECT dp.id,
-                           dp.mode,
-                           dp.organisation_id,
-                           dp.region,
-                           dp.status,
-                           dp.capacity_cpu_millis,
-                           dp.capacity_memory_mib,
-                           dp.capacity_storage_gib,
-                           dp.capacity_max_deployments,
-                           dp.last_seen_at,
-                           dp.created_at,
-                           dp.operator_version,
-                           dp.herald_client_id,
-                           dp.herald_subject,
-                           dp.gateway_address,
-                           dp.deployment_id,
-                           dp.credential_id,
-                           dp.failure_reason,
-                           dp.blueprint,
-                           dp.egress_address,
-                           dp.node_type,
-                           dp.min_nodes,
-                           dp.max_nodes,
-                           dp.volume_gib,
-                           dp.pending_shape,
-                           dp.reshape_failure,
-                           dp.provider
-                    FROM data_planes dp
-                    LEFT JOIN deployments d
-                      ON d.dataplane_id = dp.id
-                     AND d.deleted_at IS NULL
-                    WHERE dp.region = $1
-                      AND dp.mode = $6
-                      AND dp.status = 'active'
-                      AND dp.last_seen_at >= $5
-                      AND (dp.mode = 'shared' OR dp.organisation_id = $8)
-                      AND (dp.mode <> 'shared'
-                           OR NOT EXISTS (SELECT 1 FROM data_plane_organisations a
-                                          WHERE a.data_plane_id = dp.id)
-                           OR EXISTS (SELECT 1 FROM data_plane_organisations a
-                                      WHERE a.data_plane_id = dp.id
-                                        AND a.organisation_id = $8))
-                      AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $9::text)
-                      AND ($10::text IS NULL OR dp.provider = $10)
-                    GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
-                             dp.capacity_cpu_millis, dp.capacity_memory_mib,
-                             dp.capacity_storage_gib, dp.capacity_max_deployments,
-                             dp.last_seen_at, dp.created_at, dp.operator_version
-                    HAVING dp.capacity_cpu_millis - COALESCE(SUM(d.cpu_millis), 0) >= $2
-                       AND dp.capacity_memory_mib - COALESCE(SUM(d.memory_mib), 0) >= $3
-                       AND dp.capacity_storage_gib - COALESCE(SUM(d.storage_gib), 0) >= $4
-                       AND (dp.capacity_max_deployments IS NULL
-                            OR dp.capacity_max_deployments - COUNT(d.id) >= 1)
-                    ORDER BY COALESCE(SUM(d.storage_gib), 0) * $7 ASC
-                    LIMIT 1
-                    "#,
-                    region.as_str(),
-                    cpu,
-                    memory,
-                    storage,
-                    request.seen_since,
-                    mode,
-                    ordering,
-                    organisation_id,
-                    blueprint,
-                    provider
-                )
-                .fetch_optional(&mut ***tx)
-                .await
+        // Somebody else may take the last place between the search and the
+        // lock, so a plane is only answered once it is still the one found
+        // while it is held.
+        loop {
+            let Some(dataplane) = self.candidate(&request).await? else {
+                return Ok(None);
+            };
+            if held.contains(&dataplane.id) {
+                return Ok(Some(dataplane));
             }
-            None => {
-                sqlx::query_as!(
-                    DataPlaneRow,
-                    r#"
-                    SELECT dp.id,
-                           dp.mode,
-                           dp.organisation_id,
-                           dp.region,
-                           dp.status,
-                           dp.capacity_cpu_millis,
-                           dp.capacity_memory_mib,
-                           dp.capacity_storage_gib,
-                           dp.capacity_max_deployments,
-                           dp.last_seen_at,
-                           dp.created_at,
-                           dp.operator_version,
-                           dp.herald_client_id,
-                           dp.herald_subject,
-                           dp.gateway_address,
-                           dp.deployment_id,
-                           dp.credential_id,
-                           dp.failure_reason,
-                           dp.blueprint,
-                           dp.egress_address,
-                           dp.node_type,
-                           dp.min_nodes,
-                           dp.max_nodes,
-                           dp.volume_gib,
-                           dp.pending_shape,
-                           dp.reshape_failure,
-                           dp.provider
-                    FROM data_planes dp
-                    LEFT JOIN deployments d
-                      ON d.dataplane_id = dp.id
-                     AND d.deleted_at IS NULL
-                    WHERE dp.mode = $5
-                      AND dp.status = 'active'
-                      AND dp.last_seen_at >= $4
-                      AND (dp.mode = 'shared' OR dp.organisation_id = $7)
-                      AND (dp.mode <> 'shared'
-                           OR NOT EXISTS (SELECT 1 FROM data_plane_organisations a
-                                          WHERE a.data_plane_id = dp.id)
-                           OR EXISTS (SELECT 1 FROM data_plane_organisations a
-                                      WHERE a.data_plane_id = dp.id
-                                        AND a.organisation_id = $7))
-                      AND (dp.mode <> 'shared' OR dp.blueprint IS NOT DISTINCT FROM $8::text)
-                      AND ($9::text IS NULL OR dp.provider = $9)
-                    GROUP BY dp.id, dp.mode, dp.organisation_id, dp.region, dp.status,
-                             dp.capacity_cpu_millis, dp.capacity_memory_mib,
-                             dp.capacity_storage_gib, dp.capacity_max_deployments,
-                             dp.last_seen_at, dp.created_at, dp.operator_version
-                    HAVING dp.capacity_cpu_millis - COALESCE(SUM(d.cpu_millis), 0) >= $1
-                       AND dp.capacity_memory_mib - COALESCE(SUM(d.memory_mib), 0) >= $2
-                       AND dp.capacity_storage_gib - COALESCE(SUM(d.storage_gib), 0) >= $3
-                       AND (dp.capacity_max_deployments IS NULL
-                            OR dp.capacity_max_deployments - COUNT(d.id) >= 1)
-                    ORDER BY COALESCE(SUM(d.storage_gib), 0) * $6 ASC
-                    LIMIT 1
-                    "#,
-                    cpu,
-                    memory,
-                    storage,
-                    request.seen_since,
-                    mode,
-                    ordering,
-                    organisation_id,
-                    blueprint,
-                    provider
-                )
-                .fetch_optional(&mut ***tx)
-                .await
-            }
+            self.hold_load(&dataplane.id).await?;
+            held.push(dataplane.id);
         }
-        .map_err(|e| CoreError::DatabaseError {
-            message: format!("Failed to find available data plane: {}", e),
-        })?;
-
-        row.map(|row| row.into_dataplane()).transpose()
     }
 
     async fn list_all(&self) -> Result<Vec<DataPlane>, CoreError> {
@@ -609,16 +646,7 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
         id: &DataPlaneId,
         excluding: &DeploymentId,
     ) -> Result<Option<PlaneLoad>, CoreError> {
-        {
-            let mut tx = self.tx.lock().await;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(format!("data-plane-load:{}", id.0))
-                .execute(&mut ***tx)
-                .await
-        }
-        .map_err(|e| CoreError::DatabaseError {
-            message: format!("Failed to serialise the load of a data plane: {}", e),
-        })?;
+        self.hold_load(id).await?;
 
         let row = {
             let mut tx = self.tx.lock().await;

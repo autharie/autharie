@@ -629,6 +629,21 @@ where
     }
 }
 
+/// A deployment belonging to another organisation answers exactly like one
+/// that does not exist -- distinguishing the two would confirm its existence to
+/// someone who has no business asking.
+fn owned_by(
+    deployment: Option<Deployment>,
+    organisation_id: OrganisationId,
+    deployment_id: DeploymentId,
+) -> Result<Deployment, CoreError> {
+    deployment
+        .filter(|deployment| deployment.organisation_id == organisation_id)
+        .ok_or(CoreError::DeploymentNotFound {
+            id: deployment_id.0,
+        })
+}
+
 impl<D, U, DP, O, P, Q, F> DeploymentService for DeploymentServiceImpl<D, U, DP, O, P, Q, F>
 where
     D: DeploymentRepository,
@@ -671,24 +686,9 @@ where
             .can_view_deployments(identity, organisation_id)
             .await?;
 
-        let deployment = self
-            .deployment_repository
-            .get_by_id(deployment_id)
-            .await?
-            .ok_or(CoreError::DeploymentNotFound {
-                id: deployment_id.0,
-            })?;
+        let deployment = self.deployment_repository.get_by_id(deployment_id).await?;
 
-        // A deployment belonging to another organisation answers exactly like
-        // one that does not exist -- distinguishing the two would confirm its
-        // existence to someone who has no business asking.
-        if deployment.organisation_id != organisation_id {
-            return Err(CoreError::DeploymentNotFound {
-                id: deployment_id.0,
-            });
-        }
-
-        Ok(deployment)
+        owned_by(deployment, organisation_id, deployment_id)
     }
 
     async fn get_provisioning_for_organisation(
@@ -736,7 +736,7 @@ where
 
         let mut deployment = self
             .deployment_repository
-            .get_by_id(deployment_id)
+            .get_for_update(deployment_id)
             .await?
             .ok_or(CoreError::DeploymentNotFound {
                 id: deployment_id.0,
@@ -810,7 +810,7 @@ where
         // the deletion rather than the one being deleted.
         let deployment = self
             .deployment_repository
-            .get_by_id(deployment_id)
+            .get_for_update(deployment_id)
             .await?
             .ok_or(CoreError::DeploymentNotFound {
                 id: deployment_id.0,
@@ -833,9 +833,14 @@ where
             .can_delete_deployments(identity.clone(), organisation_id)
             .await?;
 
-        let deployment = self
-            .get_deployment_for_organisation(identity, organisation_id, deployment_id)
+        self.policy
+            .can_view_deployments(identity, organisation_id)
             .await?;
+        let deployment = self
+            .deployment_repository
+            .get_for_update(deployment_id)
+            .await?;
+        let deployment = owned_by(deployment, organisation_id, deployment_id)?;
 
         refuse_if_busy(&deployment, "deleted")?;
 
@@ -1465,10 +1470,13 @@ mod tests {
         let deployment = sample_deployment(deployment_id, organisation_id);
         let before = deployment.clone();
 
-        mock_repo.expect_get_by_id().times(1).returning(move |_| {
-            let deployment = deployment.clone();
-            Box::pin(async move { Ok(Some(deployment)) })
-        });
+        mock_repo
+            .expect_get_for_update()
+            .times(1)
+            .returning(move |_| {
+                let deployment = deployment.clone();
+                Box::pin(async move { Ok(Some(deployment)) })
+            });
 
         mock_repo
             .expect_update()
@@ -1523,10 +1531,13 @@ mod tests {
         let deployment = sample_deployment(deployment_id, organisation_id);
         assert!(!deployment.log_shipping_enabled);
 
-        mock_repo.expect_get_by_id().times(1).returning(move |_| {
-            let deployment = deployment.clone();
-            Box::pin(async move { Ok(Some(deployment)) })
-        });
+        mock_repo
+            .expect_get_for_update()
+            .times(1)
+            .returning(move |_| {
+                let deployment = deployment.clone();
+                Box::pin(async move { Ok(Some(deployment)) })
+            });
 
         mock_repo
             .expect_update()
@@ -3041,7 +3052,7 @@ mod tests {
     async fn a_deployment_being_upgraded_refuses_a_delete() {
         let mut mock_repo = no_live_deployments();
         mock_repo
-            .expect_get_by_id()
+            .expect_get_for_update()
             .returning(|_| Box::pin(async { Ok(Some(upgrading_deployment())) }));
         mock_repo.expect_delete().times(0);
 
@@ -3076,7 +3087,7 @@ mod tests {
         let deployment_id = deployment.id;
 
         let mut mock_repo = no_live_deployments();
-        mock_repo.expect_get_by_id().returning(move |_| {
+        mock_repo.expect_get_for_update().returning(move |_| {
             let deployment = deployment.clone();
             Box::pin(async move { Ok(Some(deployment)) })
         });
@@ -3107,7 +3118,7 @@ mod tests {
     async fn a_deployment_being_upgraded_refuses_a_change() {
         let mut mock_repo = no_live_deployments();
         mock_repo
-            .expect_get_by_id()
+            .expect_get_for_update()
             .returning(|_| Box::pin(async { Ok(Some(upgrading_deployment())) }));
         mock_repo.expect_update().times(0);
 
@@ -3147,7 +3158,7 @@ mod tests {
         ] {
             let mut mock_repo = no_live_deployments();
             let held = status.clone();
-            mock_repo.expect_get_by_id().returning(move |_| {
+            mock_repo.expect_get_for_update().returning(move |_| {
                 let mut deployment =
                     sample_deployment(DeploymentId(Uuid::new_v4()), OrganisationId(Uuid::new_v4()));
                 deployment.status = held.clone();

@@ -30,6 +30,19 @@ where
     policy: P,
 }
 
+fn live(
+    deployment: Option<Deployment>,
+    organisation_id: OrganisationId,
+    deployment_id: DeploymentId,
+) -> Result<Deployment, CoreError> {
+    deployment
+        .filter(|deployment| deployment.organisation_id == organisation_id)
+        .filter(|deployment| deployment.deleted_at.is_none())
+        .ok_or(CoreError::DeploymentNotFound {
+            id: deployment_id.0,
+        })
+}
+
 impl<D, A, S, P> IamSettingsServiceImpl<D, A, S, P>
 where
     A: ActionRepository,
@@ -72,21 +85,6 @@ where
     S: SubscriptionRepository,
     P: IamSettingsPolicy,
 {
-    async fn deployment(
-        &self,
-        organisation_id: OrganisationId,
-        deployment_id: DeploymentId,
-    ) -> Result<Deployment, CoreError> {
-        self.deployment_repository
-            .get_by_id(deployment_id)
-            .await?
-            .filter(|deployment| deployment.organisation_id == organisation_id)
-            .filter(|deployment| deployment.deleted_at.is_none())
-            .ok_or(CoreError::DeploymentNotFound {
-                id: deployment_id.0,
-            })
-    }
-
     async fn latest_request(
         &self,
         deployment_id: DeploymentId,
@@ -156,7 +154,8 @@ where
             .can_view_iam_settings(identity, organisation_id)
             .await?;
 
-        let deployment = self.deployment(organisation_id, deployment_id).await?;
+        let deployment = self.deployment_repository.get_by_id(deployment_id).await?;
+        let deployment = live(deployment, organisation_id, deployment_id)?;
 
         Ok(IamSettingsState {
             branding: deployment.iam_settings.branding,
@@ -175,7 +174,11 @@ where
             .can_change_iam_settings(identity, organisation_id)
             .await?;
 
-        let mut deployment = self.deployment(organisation_id, deployment_id).await?;
+        let deployment = self
+            .deployment_repository
+            .get_for_update(deployment_id)
+            .await?;
+        let mut deployment = live(deployment, organisation_id, deployment_id)?;
 
         if settings.branding.is_some() {
             self.require_branding(deployment.id).await?;
@@ -363,7 +366,12 @@ mod tests {
         fail_update: bool,
     ) -> MockDeploymentRepository {
         let mut mock = MockDeploymentRepository::new();
+        let read = found.clone();
         mock.expect_get_by_id().returning(move |_| {
+            let read = read.clone();
+            Box::pin(async move { Ok(read) })
+        });
+        mock.expect_get_for_update().returning(move |_| {
             let found = found.clone();
             Box::pin(async move { Ok(found) })
         });
