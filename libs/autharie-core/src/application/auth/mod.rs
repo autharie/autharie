@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use autharie_auth::{FerrisKeyRepository, Identity};
 
@@ -29,17 +29,26 @@ fn auth_issuer() -> Result<&'static str, CoreError> {
         .ok_or_else(|| CoreError::InternalError("Auth issuer not configured".to_string()))
 }
 
+/// One for the process: it holds the key set of the realm, which would be
+/// fetched for every request otherwise.
+static AUTH_REPOSITORY: OnceLock<Arc<FerrisKeyRepository>> = OnceLock::new();
+
+fn auth_repository() -> Result<Arc<FerrisKeyRepository>, CoreError> {
+    let issuer = auth_issuer()?;
+
+    Ok(Arc::clone(AUTH_REPOSITORY.get_or_init(|| {
+        Arc::new(
+            FerrisKeyRepository::new(issuer, AUTH_AUDIENCES.get().cloned().unwrap_or_default())
+                .with_token_issuers(AUTH_TOKEN_ISSUERS.get().cloned().unwrap_or_default()),
+        )
+    })))
+}
+
 impl AuthService for AutharieService {
     async fn get_identity(&self, token: &str) -> Result<Identity, CoreError> {
-        let issuer = auth_issuer()?;
-        let auth_repository = FerrisKeyRepository::new(
-            issuer.to_string(),
-            AUTH_AUDIENCES.get().cloned().unwrap_or_default(),
-        )
-        .with_token_issuers(AUTH_TOKEN_ISSUERS.get().cloned().unwrap_or_default());
-        let auth_service = AuthServiceImpl::new(std::sync::Arc::new(auth_repository));
-
-        auth_service.get_identity(token).await
+        AuthServiceImpl::new(auth_repository()?)
+            .get_identity(token)
+            .await
     }
 }
 
@@ -55,6 +64,16 @@ mod tests {
 
         let issuer = auth_issuer().expect("issuer should be configured");
         assert!(!issuer.is_empty());
+    }
+
+    #[test]
+    fn every_request_shares_one_repository() {
+        set_auth_issuer("http://127.0.0.1:1/realms/autharie".to_string());
+
+        let first = auth_repository().expect("a repository");
+        let second = auth_repository().expect("a repository");
+
+        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[tokio::test]

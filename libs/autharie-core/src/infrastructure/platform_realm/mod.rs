@@ -14,7 +14,7 @@ use autharie_telemetry::{Peer, TracedSend};
 use reqwest::Client;
 use serde::Deserialize;
 
-use super::herald_identity::RealmAdmin;
+use super::herald_identity::{RealmAdmin, realm_client};
 
 pub enum PlatformRealmAdapter {
     FerrisKey(FerrisKeyPlatformRealm),
@@ -77,7 +77,7 @@ struct RealmUser {
 impl FerrisKeyPlatformRealm {
     pub fn new(realm: RealmAdmin) -> Self {
         Self {
-            http: Client::new(),
+            http: realm_client(),
             realm,
         }
     }
@@ -182,7 +182,6 @@ impl PlatformRealm for FerrisKeyPlatformRealm {
 }
 
 const OPERATOR_CACHE_TTL: Duration = Duration::from_secs(60);
-const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the realm last said about each subject, for a minute. A person who
 /// loses the operator role is refused within that minute.
@@ -249,10 +248,7 @@ struct RealmRole {
 impl FerrisKeyOperatorDirectory {
     pub fn new(realm: RealmAdmin, cache: OperatorRoleCache) -> Self {
         Self {
-            http: Client::builder()
-                .timeout(DIRECTORY_TIMEOUT)
-                .build()
-                .unwrap_or_default(),
+            http: realm_client(),
             realm,
             cache,
         }

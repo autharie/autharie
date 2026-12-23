@@ -13,7 +13,7 @@ use autharie_domain::{
 };
 use uuid::Uuid;
 
-use super::{FerrisKeyHeraldIdentities, RealmAdmin};
+use super::{FerrisKeyHeraldIdentities, REQUEST_TIMEOUT, RealmAdmin};
 
 struct Script {
     clients: (u16, String),
@@ -126,4 +126,21 @@ async fn a_failing_lookup_surfaces_as_an_error() {
     let outcome = identities(url).revoke(plane()).await;
 
     assert!(matches!(outcome, Err(CoreError::InternalError(_))));
+}
+
+/// The clock is simulated: only a time limit can end the call.
+#[tokio::test(start_paused = true)]
+async fn a_realm_that_never_answers_does_not_hold_the_caller() {
+    let silent = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let address = silent.local_addr().expect("an address");
+    let identities = identities(format!("http://{address}"));
+
+    let minted = tokio::time::timeout(
+        REQUEST_TIMEOUT * 2,
+        identities.mint(DataPlaneId(Uuid::new_v4())),
+    )
+    .await
+    .expect("the call ends by itself");
+
+    assert!(minted.is_err());
 }

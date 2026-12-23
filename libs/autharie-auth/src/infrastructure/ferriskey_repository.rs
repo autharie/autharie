@@ -6,7 +6,7 @@ use chrono::Utc;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, warn};
 
 use crate::{AuthError, Claims, Identity, domain::ports::AuthRepository};
@@ -39,9 +39,32 @@ pub fn realm_audience(issuer: &str) -> Option<String> {
 /// authenticated request down with it.
 const JWKS_TTL: Duration = Duration::from_secs(300);
 
+/// How long an old key set still serves when the provider cannot give a new
+/// one, so that a restart of the provider refuses nobody.
+const JWKS_MAX_STALE: Duration = Duration::from_secs(60 * 60);
+
+/// The least time between two fetches that were not due: after one that
+/// failed, and for tokens that name an unknown key. Without it every request
+/// would wait for a provider that is down, and anybody could make this API call
+/// it at will.
+const JWKS_PAUSE: Duration = Duration::from_secs(10);
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
 struct CachedJwks {
     jwks: Arc<Jwks>,
     fetched_at: Instant,
+}
+
+#[derive(Default)]
+struct Refreshes {
+    failed_at: Option<Instant>,
+    forced_at: Option<Instant>,
+}
+
+fn within(since: Option<Instant>, pause: Duration) -> bool {
+    since.is_some_and(|since| since.elapsed() < pause)
 }
 
 #[derive(Clone)]
@@ -58,6 +81,9 @@ pub struct FerrisKeyRepository {
     /// Shared across clones on purpose: the repository is cloned per request by
     /// the middleware, and a cache that is not shared is not a cache.
     jwks: Arc<RwLock<Option<CachedJwks>>>,
+    /// Held while a key set is fetched, so that one request fetches it for all.
+    /// It is not the lock above: requests keep reading the current set.
+    refreshes: Arc<Mutex<Refreshes>>,
 }
 
 impl FerrisKeyRepository {
@@ -74,11 +100,18 @@ impl FerrisKeyRepository {
         };
 
         Self {
-            http: Arc::new(Client::new()),
+            http: Arc::new(
+                Client::builder()
+                    .timeout(REQUEST_TIMEOUT)
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .build()
+                    .unwrap_or_default(),
+            ),
             token_issuers: vec![issuer.clone()],
             issuer,
             audiences,
             jwks: Arc::new(RwLock::new(None)),
+            refreshes: Arc::new(Mutex::new(Refreshes::default())),
         }
     }
 
@@ -107,32 +140,67 @@ impl FerrisKeyRepository {
     /// so a rotation costs one extra fetch rather than an outage until the TTL
     /// expires.
     async fn jwks(&self, force: bool) -> Result<Arc<Jwks>, AuthError> {
-        if !force
-            && let Some(cached) = self.jwks.read().await.as_ref()
-            && cached.fetched_at.elapsed() < JWKS_TTL
-        {
-            return Ok(Arc::clone(&cached.jwks));
+        if !force && let Some(jwks) = self.cached(JWKS_TTL).await {
+            return Ok(jwks);
         }
 
-        // Checked again under the write lock: several requests can arrive at an
-        // empty cache together, and without this each of them fetches.
-        let mut slot = self.jwks.write().await;
-        if !force
-            && let Some(cached) = slot.as_ref()
-            && cached.fetched_at.elapsed() < JWKS_TTL
-        {
-            return Ok(Arc::clone(&cached.jwks));
+        let asked_at = Instant::now();
+        let mut refreshes = match self.refreshes.try_lock() {
+            Ok(refreshes) => refreshes,
+            Err(_) => {
+                if !force && let Some(jwks) = self.cached(JWKS_MAX_STALE).await {
+                    return Ok(jwks);
+                }
+                self.refreshes.lock().await
+            }
+        };
+
+        // Another request may have fetched it while this one waited.
+        let recent = if force { asked_at.elapsed() } else { JWKS_TTL };
+        if let Some(jwks) = self.cached(recent).await {
+            return Ok(jwks);
         }
 
-        let jwks = Arc::new(self.fetch_jwks().await?);
-        debug!("fetched jwks with {} keys", jwks.keys.len());
+        let paused = within(refreshes.failed_at, JWKS_PAUSE)
+            || (force && within(refreshes.forced_at, JWKS_PAUSE));
+        let fetched = if paused {
+            Err(AuthError::Network {
+                message: "the key set was asked for moments ago".to_string(),
+            })
+        } else {
+            if force {
+                refreshes.forced_at = Some(Instant::now());
+            }
+            self.fetch_jwks().await
+        };
 
-        *slot = Some(CachedJwks {
-            jwks: Arc::clone(&jwks),
-            fetched_at: Instant::now(),
-        });
+        match fetched {
+            Ok(jwks) => {
+                debug!("fetched jwks with {} keys", jwks.keys.len());
+                let jwks = Arc::new(jwks);
+                *self.jwks.write().await = Some(CachedJwks {
+                    jwks: Arc::clone(&jwks),
+                    fetched_at: Instant::now(),
+                });
+                refreshes.failed_at = None;
+                Ok(jwks)
+            }
+            Err(error) => {
+                if !paused {
+                    refreshes.failed_at = Some(Instant::now());
+                }
+                self.cached(JWKS_MAX_STALE).await.ok_or(error)
+            }
+        }
+    }
 
-        Ok(jwks)
+    async fn cached(&self, max_age: Duration) -> Option<Arc<Jwks>> {
+        self.jwks
+            .read()
+            .await
+            .as_ref()
+            .filter(|cached| cached.fetched_at.elapsed() < max_age)
+            .map(|cached| Arc::clone(&cached.jwks))
     }
 
     async fn fetch_jwks(&self) -> Result<Jwks, AuthError> {
@@ -253,6 +321,7 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
         thread,
+        time::{Duration, Instant},
     };
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -261,7 +330,9 @@ mod tests {
 
     use crate::{Audience, AuthError, Claims, Subject, domain::ports::AuthRepository};
 
-    use super::{FerrisKeyRepository, realm_audience};
+    use reqwest::Client;
+
+    use super::{FerrisKeyRepository, JWKS_MAX_STALE, JWKS_TTL, realm_audience};
 
     const TEST_PRIVATE_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
 MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDHF23PRKIxgKZC
@@ -407,6 +478,72 @@ HUim3t4M1KMtX1QmMKKCg4i4
             2,
             "cached set, then one refetch in case the keys rotated"
         );
+    }
+
+    impl FerrisKeyRepository {
+        async fn age_the_key_set(&self, by: Duration) {
+            let mut slot = self.jwks.write().await;
+            let cached = slot.as_mut().expect("a cached key set");
+            cached.fetched_at = cached.fetched_at.checked_sub(by).expect("an instant");
+        }
+    }
+
+    fn token_naming(kid: &str) -> String {
+        build_token_with_header(&format!(r#"{{"alg":"RS256","kid":"{kid}"}}"#))
+    }
+
+    #[tokio::test]
+    async fn tokens_with_unknown_keys_do_not_fetch_the_key_set_each_time() {
+        let jwks = build_jwks_json(TEST_KID, TEST_N, TEST_E);
+        let (url, hits) = start_counting_jwks_server(&jwks);
+        let repository = FerrisKeyRepository::new(url, vec![]);
+
+        for kid in 0..20 {
+            let refused = repository.identify(&token_naming(&kid.to_string())).await;
+            assert!(matches!(refused, Err(AuthError::KeyNotFound { .. })));
+        }
+
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn an_old_key_set_serves_while_the_provider_is_down() {
+        // It answers once, then refuses every connection.
+        let issuer =
+            start_server_with_response("200 OK", &build_jwks_json(TEST_KID, TEST_N, TEST_E));
+        let repository = repository_for(&issuer);
+        let token = token_from(&issuer, TEST_AUDIENCE, None);
+        repository.identify(&token).await.expect("identified");
+
+        repository.age_the_key_set(JWKS_TTL).await;
+        repository
+            .identify(&token)
+            .await
+            .expect("identified with the old key set");
+
+        repository.age_the_key_set(JWKS_MAX_STALE).await;
+        assert!(repository.identify(&token).await.is_err(), "too old");
+    }
+
+    #[tokio::test]
+    async fn requests_do_not_each_wait_for_a_provider_that_hangs() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let issuer = format!("http://{}", listener.local_addr().expect("an address"));
+        let mut repository = repository_for(&issuer);
+        repository.http = Arc::new(
+            Client::builder()
+                .timeout(Duration::from_millis(200))
+                .build()
+                .expect("a client"),
+        );
+        let token = token_from(&issuer, TEST_AUDIENCE, None);
+        let started = Instant::now();
+
+        for _ in 0..20 {
+            assert!(repository.identify(&token).await.is_err());
+        }
+
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     fn jwks_server() -> String {
