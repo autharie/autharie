@@ -11,6 +11,8 @@ pub struct ScalewayConfig {
     pub base_url: String,
     pub request_timeout: Duration,
     pub connect_timeout: Duration,
+    /// The pause before a request is sent again. It doubles each time.
+    pub retry_delay: Duration,
     pub poll_interval: Duration,
     pub poll_attempts: u32,
     pub zone_index: u8,
@@ -26,6 +28,7 @@ impl Default for ScalewayConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
             request_timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(5),
+            retry_delay: Duration::from_secs(1),
             poll_interval: Duration::from_secs(15),
             poll_attempts: 80,
             zone_index: 1,

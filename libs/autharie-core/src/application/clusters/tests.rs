@@ -164,6 +164,7 @@ struct QueueState {
     reshape_claims: Vec<DataPlane>,
     reshaped: Vec<(DataPlaneId, ClusterShape, Capacity)>,
     reshape_failed: Vec<(DataPlaneId, String)>,
+    reshape_deferred: Vec<(DataPlaneId, String, Duration)>,
 }
 
 #[derive(Clone)]
@@ -284,6 +285,10 @@ impl FakeQueue {
 
     fn reshaped(&self) -> Vec<(DataPlaneId, ClusterShape, Capacity)> {
         self.state.lock().expect("lock").reshaped.clone()
+    }
+
+    fn reshape_deferred(&self) -> Vec<(DataPlaneId, String, Duration)> {
+        self.state.lock().expect("lock").reshape_deferred.clone()
     }
 
     fn reshape_failed(&self) -> Vec<(DataPlaneId, String)> {
@@ -413,6 +418,20 @@ impl ClusterQueue for FakeQueue {
             .expect("lock")
             .reshaped
             .push((*id, shape.clone(), *capacity));
+        Ok(true)
+    }
+
+    async fn defer_reshape(
+        &self,
+        id: &DataPlaneId,
+        reason: &str,
+        retry_after: Duration,
+    ) -> Result<bool, CoreError> {
+        self.state.lock().expect("lock").reshape_deferred.push((
+            *id,
+            reason.to_string(),
+            retry_after,
+        ));
         Ok(true)
     }
 
@@ -1247,6 +1266,59 @@ async fn a_reshape_that_fails_clears_the_pending_shape_with_a_readable_reason() 
     assert_eq!(
         queue.reshape_failed(),
         vec![(id, "the node pool never became ready".to_string())]
+    );
+}
+
+/// @spec-shape-19
+#[tokio::test]
+async fn an_unfinished_reshape_keeps_its_pending_shape_for_another_attempt() {
+    let journal = journal();
+    let pending = ClusterShape::new("DEV1-L", 1, 3, 100).expect("a shape");
+    let plane = reshaped_plane(ClusterBlueprint::Launch, pending);
+    let id = plane.id;
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let provisioner =
+        FakeProvisioner::new(&journal).reshaping(Err(ProvisionError::ReshapeUnfinished {
+            reason: "the node pool never became ready".to_string(),
+        }
+        .into()));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    let report = worker.reshape_pending().await.expect("a pass");
+
+    assert_eq!(report.reshaped, 0);
+    assert!(queue.reshape_failed().is_empty());
+    assert_eq!(
+        queue.reshape_deferred(),
+        vec![(
+            id,
+            "the cluster is not fully reshaped yet: the node pool never became ready".to_string(),
+            Duration::from_secs(3600)
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_failing_credential_store_is_never_quoted() {
+    let journal = journal();
+    let plane = reshaped_plane(
+        ClusterBlueprint::Launch,
+        ClusterShape::new("DEV1-M", 1, 3, 100).expect("a shape"),
+    );
+    let queue = FakeQueue::new().with_reshape_claim(plane);
+    let provisioner = FakeProvisioner::new(&journal).reshaping(Err(CredentialError::Store(
+        "http://openbao.internal:8200 is sealed".to_string(),
+    )
+    .into()));
+    let identities = FakeIdentities::new(&journal);
+    let worker = ClusterWorker::new(queue.clone(), &provisioner, &identities, settings());
+
+    worker.reshape_pending().await.expect("a pass");
+
+    assert_eq!(
+        queue.reshape_failed()[0].1,
+        "the cluster could not be reshaped because of an internal error"
     );
 }
 

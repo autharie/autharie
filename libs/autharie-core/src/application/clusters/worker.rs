@@ -3,9 +3,10 @@ use std::{pin::pin, time::Duration};
 use autharie_domain::{
     CoreError,
     dataplane::{
+        credential::CredentialError,
         entities::DataPlane,
         ports::HeraldIdentityProvisioner,
-        provisioner::{ClusterProvisioner, ProvisionRequest},
+        provisioner::{ClusterProvisioner, ProvisionError, ProvisionRequest},
         value_objects::{DataPlaneId, DataPlaneStatus},
     },
 };
@@ -17,6 +18,10 @@ use super::ports::{ClaimedCluster, ClusterQueue};
 const GENERIC_FAILURE: &str = "the cluster could not be created because of an internal error";
 const GENERIC_RESHAPE_FAILURE: &str =
     "the cluster could not be reshaped because of an internal error";
+
+/// Each attempt may wait for the cluster as long as the provider's own timeout,
+/// and the builds wait behind it.
+const RESHAPE_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerSettings {
@@ -266,6 +271,17 @@ where
                     Outcome::Deferred
                 }
             },
+            Err(CoreError::Provision(error @ ProvisionError::ReshapeUnfinished { .. })) => {
+                warn!(data_plane_id = %id, %error, "a reshape is not finished, it is tried again later");
+                if let Err(failure) = self
+                    .queue
+                    .defer_reshape(&id, &error.to_string(), RESHAPE_RETRY_AFTER)
+                    .await
+                {
+                    error!(data_plane_id = %id, error = %failure, "an unfinished reshape could not be recorded, it is tried again when the claim expires");
+                }
+                Outcome::Deferred
+            }
             Err(error) => {
                 let reason = readable_reason(&error, GENERIC_RESHAPE_FAILURE);
                 warn!(data_plane_id = %id, %error, "reshaping a cluster failed");
@@ -380,6 +396,8 @@ where
 fn readable_reason(error: &CoreError, generic: &str) -> String {
     match error {
         CoreError::Provision(error) => error.to_string(),
+        // What the store says names our own infrastructure.
+        CoreError::Credential(CredentialError::Store(_)) => generic.to_string(),
         CoreError::Credential(error) => error.to_string(),
         CoreError::Profile(error) => error.to_string(),
         _ => generic.to_string(),

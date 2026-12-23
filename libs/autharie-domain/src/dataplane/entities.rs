@@ -117,6 +117,9 @@ impl DataPlane {
         }
     }
 
+    /// A pending shape is replaced only while it waits for another attempt
+    /// after a failed one, so that a shape that never settles is not a dead
+    /// end. The failure is cleared while an attempt runs.
     pub fn request_reshape(&mut self, shape: ClusterShape) -> Result<(), ReshapeError> {
         if self.blueprint.is_none() {
             return Err(ReshapeError::NotPlatformBuilt);
@@ -129,7 +132,7 @@ impl DataPlane {
                 status: self.status.to_string(),
             });
         }
-        if self.pending_shape.is_some() {
+        if self.pending_shape.is_some() && self.reshape_failure.is_none() {
             return Err(ReshapeError::AlreadyPending);
         }
 
@@ -510,6 +513,19 @@ mod tests {
 
         assert_eq!(refused, ReshapeError::AlreadyPending);
         assert_eq!(plane.pending_shape, Some(a_shape(1, 3)));
+    }
+
+    /// @spec-shape-20
+    #[test]
+    fn a_pending_shape_that_did_not_settle_can_be_replaced() {
+        let mut plane = built_plane(DataPlaneStatus::Active);
+        plane.request_reshape(a_shape(1, 3)).expect("accepted");
+        plane.reshape_failure = Some("the old node pool is still there".to_string());
+
+        plane.request_reshape(a_shape(2, 3)).expect("replaced");
+
+        assert_eq!(plane.pending_shape, Some(a_shape(2, 3)));
+        assert_eq!(plane.reshape_failure, None);
     }
 
     #[test]

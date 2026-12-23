@@ -99,6 +99,7 @@ impl<'tx> PostgresClusterClaims<'tx> {
             r#"
             UPDATE data_planes
             SET reshape_claimed_until = now() + make_interval(secs => $1),
+                reshape_failure = NULL,
                 updated_at = now()
             WHERE id IN (
                 SELECT dp.id
@@ -163,6 +164,34 @@ impl<'tx> PostgresClusterClaims<'tx> {
         .execute(&mut ***tx)
         .await
         .map_err(database_error("record a reshaped cluster"))?
+        .rows_affected();
+
+        Ok(affected > 0)
+    }
+
+    pub async fn defer_reshape(
+        &self,
+        id: &DataPlaneId,
+        reason: &str,
+        retry_after_seconds: f64,
+    ) -> Result<bool, CoreError> {
+        let mut tx = self.tx.lock().await;
+        let affected = sqlx::query!(
+            r#"
+            UPDATE data_planes
+            SET reshape_failure = $2,
+                reshape_claimed_until = now() + make_interval(secs => $3),
+                updated_at = now()
+            WHERE id = $1
+              AND pending_shape IS NOT NULL
+            "#,
+            id.0,
+            reason,
+            retry_after_seconds
+        )
+        .execute(&mut ***tx)
+        .await
+        .map_err(database_error("defer a reshape"))?
         .rows_affected();
 
         Ok(affected > 0)

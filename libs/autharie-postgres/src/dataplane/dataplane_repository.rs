@@ -764,7 +764,13 @@ impl DataPlaneRepository for PostgresDataPlaneRepository<'_> {
                 credential_id = $16,
                 failure_reason = $17,
                 pending_shape = $24,
-                reshape_failure = $25
+                reshape_failure = $25,
+                -- A new shape requested over one that is waiting for its next
+                -- attempt does not wait for that attempt.
+                reshape_claimed_until = CASE
+                    WHEN data_planes.reshape_failure IS NOT NULL AND $25::text IS NULL THEN NULL
+                    ELSE data_planes.reshape_claimed_until
+                END
             "#,
                 dataplane.id.0,
                 mode,

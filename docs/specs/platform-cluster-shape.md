@@ -63,7 +63,7 @@ Decisions taken on 2026-12-12:
 - `DataPlane::request_reshape(shape)` is refused with these errors:
   - `ReshapeError::NotPlatformBuilt` for a plane without a blueprint;
   - `ReshapeError::NotActive` unless the plane is `active` or `draining`;
-  - `ReshapeError::AlreadyPending`.
+  - `ReshapeError::AlreadyPending`, unless the pending shape waits for another attempt after an unfinished one: `reshape_failure` is then set, and the new shape replaces it.
 
   Otherwise it sets `pending_shape` and clears `reshape_failure`.
 - `ReshapeError::TooSmall` when the capacity of the new shape cannot hold the resources already placed on the plane (`PlaneLoad`).
@@ -94,7 +94,8 @@ Cluster worker:
 - `ClusterQueue::claim_reshapes(lease, limit)` claims planes with a pending shape and no live claim.
 - For each claim, the worker calls `provisioner.reshape`.
   - On success, `complete_reshape(id, shape, capacity)` makes the pending shape the applied one, sets the capacity and clears the pending shape.
-  - On failure, `fail_reshape(id, reason)` clears the pending shape and stores the readable reason. The plane keeps its status, its applied shape and its capacity.
+  - When the provider took the shape but the cluster did not finish moving to it (`ProvisionError::ReshapeUnfinished`), `defer_reshape(id, reason, retry_after)` keeps the pending shape, stores the reason and lets the plane be claimed again an hour later. A claim clears the reason while the attempt runs.
+  - On any other failure, `fail_reshape(id, reason)` clears the pending shape and stores the readable reason. The plane keeps its status, its applied shape and its capacity.
 - `teardown_candidates` also returns a shared plane with a blueprint that meets three conditions: it is `disabled`, no deployment with `deleted_at IS NULL` is on it, and it has unreleased resources.
 
 `ScalewayProvisioner::reshape` (platform account only):
@@ -105,6 +106,8 @@ Cluster worker:
   2. Wait until it is `ready`.
   3. Delete the old pool, wait until it is gone, and mark it released.
   4. If the new pool never becomes ready, delete it and keep the old one.
+- Every other pool of the plane is deleted at the end, once the wanted one is `ready`.
+- The reshape is unfinished, not failed, when the provider does not answer, when a pool that took the `PATCH` is not `ready` in time, and when a pool that has to go cannot be deleted.
 - Return the capacity of the new shape: node resources times `max_nodes`, and the larger of `volume_gib` and the volume already placed.
 
 API:
@@ -185,3 +188,8 @@ Removal:
 Configuration:
 
 - `@spec-shape-18` Scenario: the Launch default has `max_nodes: 10` and the limit is 3. Then the control plane refuses to start, naming the value.
+
+## Unfinished reshapes
+
+- `@spec-shape-19` Scenario: the provider took the new size but the pool is not ready in time, or the old pool cannot be deleted. Then the pending shape stays, `reshape_failure` holds the reason, and the worker applies the same shape again an hour later.
+- `@spec-shape-20` Scenario: an operator requests another shape while an unfinished one waits for its next attempt. Then the new shape replaces it and is applied at the next pass.

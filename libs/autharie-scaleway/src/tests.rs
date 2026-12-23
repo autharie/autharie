@@ -44,6 +44,7 @@ use crate::{
 };
 
 mod adoption;
+mod resilience;
 
 const SECRET_KEY: &str = "SECRETKEYVALUE-0f3a";
 const KUBECONFIG: &str = "apiVersion: v1\ntoken: KUBECONFIGTOKEN-77b1\n";
@@ -64,6 +65,7 @@ fn config(server: &MockServer) -> ScalewayConfig {
         base_url: server.base_url(),
         poll_interval: Duration::ZERO,
         poll_attempts: 3,
+        retry_delay: Duration::ZERO,
         ..ScalewayConfig::default()
     }
 }
@@ -2528,7 +2530,7 @@ async fn a_pool_already_gone_from_an_earlier_reshape_is_released_and_skipped() {
 }
 
 #[tokio::test]
-async fn a_second_live_pool_left_by_an_earlier_reshape_is_removed_before_the_reshape() {
+async fn a_second_live_pool_left_by_an_earlier_reshape_is_removed_after_the_reshape() {
     let server = mock_server().await;
     mock_reshape_cluster(&server);
     server.mock(|when, then| {

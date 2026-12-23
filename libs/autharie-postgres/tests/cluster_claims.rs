@@ -1776,6 +1776,82 @@ async fn a_failed_reshape_clears_the_pending_shape_and_keeps_the_plane_as_it_was
     wipe(&pool).await;
 }
 
+/// @spec-shape-19
+#[tokio::test]
+async fn an_unfinished_reshape_is_claimed_again_after_its_pause() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let pending = shape_of("DEV1-L", 1, 3);
+    let plane = seed_reshaping_plane(&pool, DataPlaneStatus::Active, Some(pending.clone())).await;
+    claim_reshapes(&pool, 3600.0).await;
+
+    defer_reshape(&pool, plane, 3600.0).await;
+
+    let stored = read(&pool, plane).await;
+    assert_eq!(stored.pending_shape, Some(pending.clone()));
+    assert_eq!(stored.reshape_failure.as_deref(), Some("not ready yet"));
+    assert!(claim_reshapes(&pool, 3600.0).await.is_empty());
+
+    defer_reshape(&pool, plane, 0.0).await;
+
+    assert_eq!(claim_reshapes(&pool, 3600.0).await, vec![plane]);
+    let stored = read(&pool, plane).await;
+    assert_eq!(stored.pending_shape, Some(pending));
+    assert_eq!(stored.reshape_failure, None, "an attempt is running");
+    wipe(&pool).await;
+}
+
+/// @spec-shape-20
+#[tokio::test]
+async fn a_new_shape_does_not_wait_for_the_pause_of_the_one_it_replaces() {
+    let _serial = COMMITTED.lock().await;
+    let Some(pool) = pool().await else { return };
+    let plane = seed_reshaping_plane(
+        &pool,
+        DataPlaneStatus::Active,
+        Some(shape_of("DEV1-L", 1, 3)),
+    )
+    .await;
+    claim_reshapes(&pool, 3600.0).await;
+    defer_reshape(&pool, plane, 3600.0).await;
+
+    save_again(&pool, plane, None).await;
+    assert!(claim_reshapes(&pool, 3600.0).await.is_empty());
+
+    save_again(&pool, plane, Some(shape_of("DEV1-M", 1, 3))).await;
+    assert_eq!(claim_reshapes(&pool, 3600.0).await, vec![plane]);
+
+    save_again(&pool, plane, None).await;
+    assert!(
+        claim_reshapes(&pool, 3600.0).await.is_empty(),
+        "saving the plane during an attempt keeps the claim"
+    );
+    wipe(&pool).await;
+}
+
+async fn defer_reshape(pool: &PgPool, id: DataPlaneId, retry_after_seconds: f64) {
+    let recorded = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresClusterClaims::new(&tx)
+            .defer_reshape(&id, "not ready yet", retry_after_seconds)
+            .await
+    })
+    .await
+    .expect("the deferral ran");
+    assert!(recorded);
+}
+
+async fn save_again(pool: &PgPool, id: DataPlaneId, shape: Option<ClusterShape>) {
+    let mut plane = read(pool, id).await;
+    if let Some(shape) = shape {
+        plane.request_reshape(shape).expect("the shape is replaced");
+    }
+    with_tx(pool, db_error, async |tx: SharedTx<'_>| {
+        PostgresDataPlaneRepository::new(&tx).save(&plane).await
+    })
+    .await
+    .expect("the plane was saved");
+}
+
 async fn removable(pool: &PgPool) -> Vec<DataPlaneId> {
     let listed = with_tx(pool, db_error, async |tx: SharedTx<'_>| {
         PostgresClusterClaims::new(&tx).removable(1000).await

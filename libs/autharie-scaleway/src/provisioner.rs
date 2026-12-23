@@ -1,4 +1,4 @@
-use std::{borrow::Cow, net::IpAddr};
+use std::{borrow::Cow, collections::HashMap, net::IpAddr};
 
 use autharie_domain::{
     CoreError,
@@ -33,7 +33,7 @@ use crate::{
     listing::{Listing, plane_tag},
     models::{
         Cluster, ClusterTypeList, Gateway, GatewayIp, GatewayNetwork, GatewayTypeList, Pool,
-        PrivateNetwork, SecurityGroup, SecurityGroupRuleList, ServerTypeList, Status, VersionList,
+        PrivateNetwork, SecurityGroup, SecurityGroupRuleList, ServerType, Status, VersionList,
     },
 };
 
@@ -114,6 +114,15 @@ struct PlatformSpec<'a> {
     gateway_type: &'a str,
     control_plane: &'a str,
     shape: &'a ClusterShape,
+}
+
+struct LivePools {
+    /// The pool to work from: the one that already has the wanted node type if
+    /// there is one.
+    resource: ProvisionedResource,
+    pool: Pool,
+    /// Removed once the wanted pool is ready, never before.
+    others: Vec<ProvisionedResource>,
 }
 
 struct PoolHome<'a> {
@@ -202,22 +211,11 @@ where
         nodes: u32,
         storage_gib: u32,
     ) -> Result<Capacity, CoreError> {
-        let servers: ServerTypeList = session
-            .get(&layout.server_types(), &[])
+        let servers = session
+            .server_types(&layout.server_types())
             .await
             .map_err(|error| failure("read node types", error))?;
-        let node =
-            servers
-                .servers
-                .get(node_type)
-                .ok_or_else(|| ProfileError::NodeTypeUnavailable {
-                    node_type: node_type.to_string(),
-                })?;
-        let cpu_millis = node.ncpus.saturating_mul(1000).saturating_mul(nodes);
-        let memory_mib = u32::try_from(node.ram / MIB)
-            .unwrap_or(u32::MAX)
-            .saturating_mul(nodes);
-        Capacity::new(cpu_millis, memory_mib, storage_gib.max(1))
+        capacity_of(&servers, node_type, nodes, storage_gib)
     }
 
     async fn record_created(
@@ -876,8 +874,10 @@ where
         let _: Pool = session
             .patch(&layout.pool(&pool.id), &body)
             .await
-            .map_err(|error| failure("resize the node pool", error))?;
-        self.wait_ready(session, layout, cluster_id, &pool.id).await
+            .map_err(|error| interrupted("resize the node pool", error))?;
+        self.wait_ready(session, layout, cluster_id, &pool.id)
+            .await
+            .map_err(|error| unfinished("wait for the resized node pool", &error))
     }
 
     async fn replace_platform_pool(
@@ -886,7 +886,6 @@ where
         layout: &Layout,
         id: &DataPlaneId,
         home: &PoolHome<'_>,
-        old: &ProvisionedResource,
         shape: &ClusterShape,
     ) -> Result<(), CoreError> {
         let token = generate_uuid_v7().simple().to_string();
@@ -935,19 +934,10 @@ where
             .await
         {
             warn!(data_plane_id = %id, %error, "the replacement node pool is not ready, removing it");
-            if let Err(cleanup) = self.teardown(session, layout, id, vec![new]).await {
-                warn!(data_plane_id = %id, error = %cleanup, "the replacement node pool could not be removed");
-            }
+            self.teardown(session, layout, id, vec![new])
+                .await
+                .map_err(|cleanup| unfinished("remove the replacement node pool", &cleanup))?;
             return Err(error);
-        }
-
-        match self.teardown(session, layout, id, vec![old.clone()]).await {
-            Ok(()) => info!(data_plane_id = %id, "old node pool released"),
-            Err(error) => warn!(
-                data_plane_id = %id,
-                %error,
-                "the old node pool could not be released, the next reshape or the teardown releases it"
-            ),
         }
         Ok(())
     }
@@ -960,7 +950,7 @@ where
         cluster_id: &str,
         resources: &[ProvisionedResource],
         shape: &ClusterShape,
-    ) -> Result<(ProvisionedResource, Pool), CoreError> {
+    ) -> Result<LivePools, CoreError> {
         let mut live = Vec::new();
         for resource in resources
             .iter()
@@ -975,7 +965,7 @@ where
                 Err(error) if error.is_not_found() => {
                     self.inventory.mark_released(id, resource).await?;
                 }
-                Err(error) => return Err(failure("read the node pool", error)),
+                Err(error) => return Err(interrupted("read the node pool", error)),
             }
         }
         let keep = live
@@ -987,10 +977,10 @@ where
                 "data plane {id} has no live node pool to reshape"
             )));
         }
-        let kept = live.swap_remove(keep);
-        let mut leftovers: Vec<ProvisionedResource> =
+        let (resource, pool) = live.swap_remove(keep);
+        let mut others: Vec<ProvisionedResource> =
             live.into_iter().map(|(resource, _)| resource).collect();
-        leftovers.extend(
+        others.extend(
             self.record_strays(
                 session,
                 id,
@@ -998,13 +988,14 @@ where
                 &Listing::pools(layout, cluster_id, id),
                 resources,
             )
-            .await?,
+            .await
+            .map_err(|error| unfinished("look for unrecorded node pools", &error))?,
         );
-        if !leftovers.is_empty() {
-            warn!(data_plane_id = %id, count = leftovers.len(), "releasing node pools left by an earlier reshape");
-            self.teardown(session, layout, id, leftovers).await?;
-        }
-        Ok(kept)
+        Ok(LivePools {
+            resource,
+            pool,
+            others,
+        })
     }
 
     /// Records the resources of one kind that carry the tag of this data plane
@@ -1469,17 +1460,22 @@ where
 
         let session = Session::platform(&self.http, &self.platform()?.account)?;
         let layout = Layout::new(&self.config, region.as_str());
-        let capacity = self
-            .capacity(
-                &session,
-                &layout,
-                &shape.node_type,
-                shape.max_nodes,
-                shape.volume_gib,
-            )
-            .await?;
+        let servers = session
+            .server_types(&layout.server_types())
+            .await
+            .map_err(|error| interrupted("read node types", error))?;
+        let capacity = capacity_of(
+            &servers,
+            &shape.node_type,
+            shape.max_nodes,
+            shape.volume_gib,
+        )?;
 
-        let (old, pool) = self
+        let LivePools {
+            resource,
+            pool,
+            others: mut leftovers,
+        } = self
             .live_pool(
                 &session,
                 &layout,
@@ -1501,10 +1497,52 @@ where
                 cluster_id: &cluster.provider_id,
                 security_group,
             };
-            self.replace_platform_pool(&session, &layout, id, &home, &old, shape)
+            self.replace_platform_pool(&session, &layout, id, &home, shape)
                 .await?;
+            leftovers.push(resource);
         }
+        self.teardown(&session, &layout, id, leftovers)
+            .await
+            .map_err(|error| unfinished("remove the old node pool", &error))?;
         Ok(capacity)
+    }
+}
+
+fn capacity_of(
+    servers: &HashMap<String, ServerType>,
+    node_type: &str,
+    nodes: u32,
+    storage_gib: u32,
+) -> Result<Capacity, CoreError> {
+    let node = servers
+        .get(node_type)
+        .ok_or_else(|| ProfileError::NodeTypeUnavailable {
+            node_type: node_type.to_string(),
+        })?;
+    let cpu_millis = node.ncpus.saturating_mul(1000).saturating_mul(nodes);
+    let memory_mib = u32::try_from(node.ram / MIB)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(nodes);
+    Capacity::new(cpu_millis, memory_mib, storage_gib.max(1))
+}
+
+/// A step of a reshape that has to be tried again: the cluster is, or may be,
+/// between two shapes.
+fn unfinished(step: &str, error: &CoreError) -> CoreError {
+    warn!(%error, step, "a reshape stopped before its end");
+    let reason = match error {
+        CoreError::Provision(error) => error.to_string(),
+        _ => format!("scaleway could not {step}"),
+    };
+    ProvisionError::ReshapeUnfinished { reason }.into()
+}
+
+/// A provider that does not answer has not refused the shape.
+fn interrupted(step: &str, error: ApiError) -> CoreError {
+    if error.is_transient() {
+        unfinished(step, &failure(step, error))
+    } else {
+        failure(step, error)
     }
 }
 

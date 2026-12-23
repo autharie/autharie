@@ -27,10 +27,16 @@ impl ApiError {
 
     pub(crate) fn is_transient(&self) -> bool {
         match self {
-            Self::Status { status, .. } => *status >= 500,
+            Self::Status { status, .. } => *status >= 500 || matches!(status, 408 | 429),
             Self::Transport(_) => true,
             Self::Decode(_) => false,
         }
+    }
+
+    /// Turned away before the provider looked at the request, so sending it
+    /// again cannot do the work twice.
+    pub(crate) fn is_throttled(&self) -> bool {
+        matches!(self, Self::Status { status: 429, .. })
     }
 
     pub(crate) fn is_denied(&self) -> bool {
