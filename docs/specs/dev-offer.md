@@ -100,6 +100,8 @@ Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBluep
 - `@spec-devoff-12` Scenario: bootstrap values of a Dev build. Then `agents.enabled` is true; a Launch or customer cloud build does not set `agents` (Starter sets it since `ovh-starter-offer.md`).
 - `@spec-devoff-13` Scenario: a Dev build. Then the bootstrap values set `operator.ferriskeyApiResources` to requests of 500m and 128 MiB, the chart passes them to the operator as `AUTHARIE_FERRISKEY_API_RESOURCES`, and the operator puts them on the FerrisKey API container only; a Launch build sets none and its API containers stay BestEffort (Starter sets its own since `ovh-starter-offer.md`). A value that does not parse stops the operator.
 - `@spec-devoff-14` Scenario: a Dev build. Then the bootstrap values set `gateway.tokenRateLimit.requestsPerSecond` to 5 and the chart renders a `BackendTrafficPolicy` on the Gateway limiting the token endpoint per client address; a Starter build renders none.
+- `@spec-devoff-15` Scenario: an instance with one replica on a data plane that sets `operator.ferriskeyApiResources`. Then its FerrisKey API Deployment uses `Recreate`; with two replicas, or with no API resources, it keeps the rolling update.
+- `@spec-devoff-16` Scenario: a Dev deployment inside its maintenance window. Then no restore drill is asked for, and no `drill overdue` signal opens for it.
 
 ## Risks
 
@@ -110,6 +112,8 @@ Console: not in this change. `make openapi` adds `dev` to `Offer`, `ClusterBluep
 | The token rate limit counts per client address: if Cilium's `hostPort` hides it, every client shares 5 requests per second. Check the source address in Envoy's access log after the next Dev build. | Nathael |
 | `hostPort` depends on the Kapsule CNI supporting it. Check that port 80 answers on the node IP after the first build. | Nathael |
 | One node: a node replacement or an upgrade is downtime. | accepted (no SLA) |
+| One API replica and no room for a second: a FerrisKey version change, or any other change of the API pod, stops the API until the new pod is ready. | accepted (no SLA) |
+| No restore drill: a Dev archive is never proven by a restore, and `last_verified_restore_at` stays empty. | open |
 | Egress has no fixed IP: allow lists on the customer side cannot name it. | accepted |
 
 ## Verify (exit)
@@ -124,3 +128,5 @@ helm template charts/autharie-dataplane --set gateway.hostPorts=true --set heral
 ```
 
 Amended: 2026-12-18 acceptance 9, 12 and 13 name Launch instead of Starter: Starter builds now set agents, the shared database and API requests (`ovh-starter-offer.md`).
+
+Amended: 2026-12-22 acceptance 15 and 16: the node has no room for a second API pod or for the throwaway instance of a drill.

@@ -680,18 +680,20 @@ fn closing(deployment_id: DeploymentId, dedup_key_prefix: String) -> BackupSigna
 /// within the expected interval (one week), or ever. A fresh schedule with no
 /// drill yet is given a grace period anchored on the schedule's creation time,
 /// the same way backups are: otherwise every brand new deployment would signal
-/// immediately as overdue, before its first drill window had even arrived.
+/// immediately as overdue, before its first drill window had even arrived. A
+/// deployment whose cluster has no room for a drill is never overdue for one.
 fn determine_drill_signal(
     deployment_id: DeploymentId,
     schedule: &BackupSchedule,
     deployment: Option<&Deployment>,
     now: DateTime<Utc>,
 ) -> BackupSignalUpdate {
-    use crate::backups::drill_schedule::DRILL_INTERVAL;
+    use crate::backups::drill_schedule::{DRILL_INTERVAL, has_room};
 
     let dedup_key_drill_overdue = format!("drill-overdue-{}", deployment_id.0);
 
-    let Some(deployment) = still_running(deployment) else {
+    let Some(deployment) = still_running(deployment).filter(|deployment| has_room(deployment))
+    else {
         return closing(deployment_id, dedup_key_drill_overdue);
     };
 
@@ -1807,6 +1809,23 @@ mod tests {
             let signal = update.signal_to_open.expect("overdue with no drill ever");
             assert_eq!(signal.kind, SignalKind::DrillOverdue);
             assert!(!update.should_close);
+        }
+
+        /// @spec-devoff-16
+        #[test]
+        fn a_dev_deployment_never_drilled_is_not_overdue() {
+            let now = Utc.with_ymd_and_hms(2026, 9, 12, 12, 0, 0).unwrap();
+            let schedule = schedule_created_at(now - Duration::days(8));
+            let deployment = Deployment {
+                offer: Some(crate::offers::Offer::Dev),
+                ..deployment_with_last_drill(None)
+            };
+
+            let update =
+                determine_drill_signal(schedule.deployment_id, &schedule, Some(&deployment), now);
+
+            assert!(update.signal_to_open.is_none());
+            assert!(update.should_close);
         }
 
         #[test]
