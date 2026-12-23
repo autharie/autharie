@@ -32,6 +32,11 @@ pub trait TierRepository: Send + Sync {
         &self,
         code: &TierCode,
     ) -> impl Future<Output = Result<usize, CoreError>> + Send;
+
+    fn count_past_subscriptions(
+        &self,
+        code: &TierCode,
+    ) -> impl Future<Output = Result<usize, CoreError>> + Send;
 }
 
 #[cfg_attr(test, mockall::automock)]

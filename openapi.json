@@ -18163,7 +18163,7 @@
             }
           },
           "409": {
-            "description": "Subscriptions still use the offer, or it is a legacy offer",
+            "description": "A subscription, open or past, refers to the offer, or it is a legacy offer",
             "content": {
               "application/json": {
                 "schema": {

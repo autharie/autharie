@@ -253,6 +253,25 @@ impl TierRepository for PostgresTierRepository<'_> {
 
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
+
+    async fn count_past_subscriptions(&self, code: &TierCode) -> Result<usize, CoreError> {
+        let count = {
+            let mut tx = self.tx.lock().await;
+            sqlx::query_scalar!(
+                r#"
+                SELECT count(*) AS "count!"
+                FROM billing_subscriptions
+                WHERE tier_code = $1 AND ends_at IS NOT NULL
+                "#,
+                code.as_str()
+            )
+            .fetch_one(&mut ***tx)
+            .await
+        }
+        .map_err(failed("count the past subscriptions of the tier"))?;
+
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+    }
 }
 
 struct Columns {
