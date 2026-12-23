@@ -10,13 +10,13 @@ use autharie_core::{
     user::{commands::CreateUserCommand, ports::UserService},
 };
 use axum::{
-    Json, Router,
+    Json,
     extract::{Request, State},
     http::{HeaderValue, StatusCode, header::AUTHORIZATION},
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
 use crate::errors::{ApiError, ApiErrorResponse};
 
@@ -48,6 +48,7 @@ pub mod quickwit;
 pub mod response;
 pub mod retention;
 pub mod router;
+pub mod shutdown;
 pub mod signal_notifier;
 pub mod signal_notifier_worker;
 pub mod state;
@@ -118,15 +119,6 @@ pub async fn get_addr(host: &str, port: u16) -> Result<SocketAddr, ApiError> {
     };
 
     Ok(socket)
-}
-
-pub async fn run_server(addr: SocketAddr, router: Router) {
-    info!("listening on {addr}");
-
-    axum_server::bind(addr)
-        .serve(router.into_make_service())
-        .await
-        .expect("error when start server")
 }
 
 const API_TOKEN_PREFIX: &str = autharie_core::api_tokens::TOKEN_PREFIX;

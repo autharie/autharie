@@ -6,18 +6,16 @@ use tokio::time::interval;
 use tracing::{error, info, instrument};
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::{shutdown::Passes, state::AppState};
 
 const EVERY: Duration = Duration::from_secs(30);
 
 pub async fn run_action_stuck_signal_probe(state: AppState) {
     info!("starting action stuck signal probe");
 
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         probe_stuck_actions_once(&state).await;
     }
 }

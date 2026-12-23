@@ -5,7 +5,7 @@ use autharie_s3::S3ObjectStore;
 use tokio::time::interval;
 use tracing::{error, info, instrument};
 
-use crate::state::AppState;
+use crate::{shutdown::Passes, state::AppState};
 
 /// How often the purge runs. The retention window is measured in days, so the
 /// exact moment a row goes does not matter -- only that it eventually does.
@@ -39,11 +39,9 @@ pub async fn purge_deleted_deployments(state: AppState, archives: Option<S3Objec
         "purging reachability checks"
     );
 
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         purge_deleted_deployments_once(
             &state,
             archives.as_ref(),
@@ -102,11 +100,9 @@ async fn purge_deleted_deployments_once(
 const CREDENTIALS_EVERY: Duration = Duration::from_secs(60);
 
 pub async fn purge_expired_agent_credentials(state: AppState) {
-    let mut ticker = interval(CREDENTIALS_EVERY);
+    let mut passes = Passes::new(interval(CREDENTIALS_EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         purge_expired_agent_credentials_once(&state).await;
     }
 }

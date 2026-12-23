@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use tokio::time::interval;
 use tracing::{error, info, instrument, warn};
 
-use crate::{state::AppState, support::SupportRuntime};
+use crate::{shutdown::Passes, state::AppState, support::SupportRuntime};
 
 const EVERY: Duration = Duration::from_secs(15);
 
@@ -18,11 +18,9 @@ pub async fn run_support_outbox(state: AppState) {
         return;
     }
 
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         deliver_support_events_once(&state).await;
     }
 }

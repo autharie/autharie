@@ -25,7 +25,7 @@ use autharie_ovh::OvhDnsProvider;
 use tokio::time::interval;
 use tracing::{error, info, instrument, warn};
 
-use crate::state::AppState;
+use crate::{shutdown::Passes, state::AppState};
 
 /// How often the sweep catches up records placement could not write yet.
 ///
@@ -112,11 +112,9 @@ pub async fn reconcile_dns_records(state: AppState) {
 
     info!(zone = provider.zone(), "reconciling DNS records");
 
-    let mut ticker = interval(SWEEP_EVERY);
+    let mut passes = Passes::new(interval(SWEEP_EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         reconcile_dns_records_once(&state, &provider).await;
     }
 }

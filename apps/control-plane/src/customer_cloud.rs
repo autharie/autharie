@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use autharie_api::{args::Args, state::AppState};
+use autharie_api::{args::Args, shutdown::Passes, state::AppState};
 use autharie_core::{
     FerrisKeyHeraldIdentities, HelmBootstrapper, HelmConfig, PooledCredentialStore,
     PooledDataPlanes, PooledInventory, PostgresClusterQueue, ScalewayProvisioner,
@@ -52,31 +52,25 @@ fn ticker(every: Duration) -> tokio::time::Interval {
 }
 
 async fn provision_loop(worker: &Worker, every: Duration) {
-    let mut ticker = ticker(every);
+    let mut passes = Passes::new(ticker(every));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         provision_customer_clusters_once(worker).await;
     }
 }
 
 async fn reshape_loop(worker: &Worker, every: Duration) {
-    let mut ticker = ticker(every);
+    let mut passes = Passes::new(ticker(every));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         reshape_platform_clusters_once(worker).await;
     }
 }
 
 async fn teardown_loop(worker: &Worker, every: Duration) {
-    let mut ticker = ticker(every);
+    let mut passes = Passes::new(ticker(every));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         release_customer_clusters_once(worker).await;
     }
 }
@@ -84,11 +78,9 @@ async fn teardown_loop(worker: &Worker, every: Duration) {
 const OVERDUE_EVERY: Duration = Duration::from_secs(60);
 
 async fn overdue_teardown_loop(queue: &PostgresClusterQueue, state: &AppState) {
-    let mut ticker = ticker(OVERDUE_EVERY);
+    let mut passes = Passes::new(ticker(OVERDUE_EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         signal_overdue_teardowns_once(queue, state).await;
     }
 }

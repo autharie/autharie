@@ -19,7 +19,7 @@ use tokio::time::interval;
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::{shutdown::Passes, state::AppState};
 
 const EVERY: Duration = Duration::from_secs(PROBE_INTERVAL_SECONDS as u64);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -199,11 +199,9 @@ async fn check_deployment_reachable(client: &Client, url: &str) -> bool {
 pub async fn run_deployment_reachability_probe(state: AppState, settings: ProbeSettings) {
     info!(via = ?settings.via, "starting deployment reachability probe");
 
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         probe_deployments_once(&state, &settings).await;
     }
 }

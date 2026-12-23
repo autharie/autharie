@@ -8,16 +8,14 @@ use chrono::{DateTime, Utc};
 use tokio::time::interval;
 use tracing::{error, info, instrument, warn};
 
-use crate::{signal_notifier::DiscordNotifier, state::AppState};
+use crate::{shutdown::Passes, signal_notifier::DiscordNotifier, state::AppState};
 
 const EVERY: Duration = Duration::from_secs(15);
 
 pub async fn run_signal_notifications(state: AppState, notifier: Arc<DiscordNotifier>) {
-    let mut ticker = interval(EVERY);
+    let mut passes = Passes::new(interval(EVERY));
 
-    loop {
-        ticker.tick().await;
-
+    while passes.next().await {
         deliver_signal_notifications_once(&state, &notifier).await;
     }
 }
