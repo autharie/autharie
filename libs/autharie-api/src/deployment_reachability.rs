@@ -86,6 +86,7 @@ impl ProbeVia {
     }
 }
 
+#[derive(Clone)]
 pub struct ProbeSettings {
     pub via: Option<ProbeVia>,
     pub ca: Option<Certificate>,

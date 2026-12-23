@@ -113,7 +113,7 @@ pub struct SetBackupScheduleRequest {
 
     /// And everything younger than this, however many that is. The two are a
     /// union of what is kept, never an intersection.
-    #[schema(example = 30)]
+    #[schema(example = 30, minimum = 0, maximum = 3650)]
     pub keep_for_days: i64,
 
     pub enabled: bool,
@@ -519,5 +519,15 @@ mod tests {
         };
 
         assert!(command(backwards).is_err());
+    }
+
+    #[test]
+    fn a_window_longer_than_ten_years_is_refused() {
+        let endless = SetBackupScheduleRequest {
+            keep_for_days: 100_000_000,
+            ..daily()
+        };
+
+        assert!(command(endless).is_err());
     }
 }

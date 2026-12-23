@@ -96,10 +96,21 @@ pub struct Retention {
 }
 
 impl Retention {
+    /// Ten years. The same bound is a constraint on `backup_schedules`.
+    pub const MAX_KEEP_FOR_DAYS: i64 = 3650;
+
     pub fn new(keep_last: NonZeroU32, keep_for_days: i64) -> Result<Self, CoreError> {
         if keep_for_days < 0 {
             return Err(CoreError::InvalidRetention {
                 reason: format!("a window of {keep_for_days} days runs backwards"),
+            });
+        }
+        if keep_for_days > Self::MAX_KEEP_FOR_DAYS {
+            return Err(CoreError::InvalidRetention {
+                reason: format!(
+                    "a window of {keep_for_days} days is longer than {}",
+                    Self::MAX_KEEP_FOR_DAYS
+                ),
             });
         }
 
@@ -124,10 +135,15 @@ impl Retention {
     /// Sorts rather than trusting the caller's order: a repository that changes
     /// its `ORDER BY` should not silently change which archives get deleted.
     pub fn expired<'a>(&self, backups: &'a [Backup], now: DateTime<Utc>) -> Vec<&'a Backup> {
+        // A window that reaches past the calendar keeps everything.
+        let Some(floor) = Duration::try_days(self.keep_for_days)
+            .and_then(|window| now.checked_sub_signed(window))
+        else {
+            return Vec::new();
+        };
+
         let mut newest_first: Vec<&Backup> = backups.iter().collect();
         newest_first.sort_by_key(|backup| Reverse(backup.finished_at));
-
-        let floor = now - Duration::days(self.keep_for_days);
         let keep_last = self.keep_last.get() as usize;
 
         newest_first
@@ -256,6 +272,36 @@ mod tests {
         // Five archives against a policy keeping the last one, but every one of
         // them is inside the window.
         assert!(retention(1, 30).expired(&backups, now()).is_empty());
+    }
+
+    #[test]
+    fn a_window_is_at_most_ten_years() {
+        let one = NonZeroU32::MIN;
+
+        assert!(Retention::new(one, 3650).is_ok());
+        for days in [3651, 100_000_000, i64::MAX] {
+            assert!(
+                matches!(
+                    Retention::new(one, days),
+                    Err(CoreError::InvalidRetention { .. })
+                ),
+                "{days}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_longer_than_the_calendar_expires_nothing() {
+        let backups = aged(&[0, 60]);
+
+        for keep_for_days in [100_000_000, i64::MAX] {
+            let endless = Retention {
+                keep_last: NonZeroU32::MIN,
+                keep_for_days,
+            };
+
+            assert!(endless.expired(&backups, now()).is_empty());
+        }
     }
 
     #[test]
