@@ -154,6 +154,17 @@ pub enum BillingError {
     #[error("invoice {invoice} is not recorded yet, the event will be retried")]
     InvoiceNotRecordedYet { invoice: String },
 
+    /// Amounts are in minor units, `None` when the provider gave none.
+    #[error(
+        "invoice {invoice} does not match its statement: it amounts to {}, the statement to {expected}",
+        found.map_or("an unknown sum".to_string(), |found| found.to_string())
+    )]
+    InvoiceMismatch {
+        invoice: String,
+        expected: i64,
+        found: Option<i64>,
+    },
+
     #[error("payment provider failure: {reason}")]
     Provider { reason: String },
 

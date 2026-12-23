@@ -39,9 +39,11 @@ use crate::{
 };
 
 pub(crate) mod announce;
+mod mismatch;
 mod power;
 mod resize;
 
+use mismatch::InvoiceMismatch;
 use power::DeploymentSwitch;
 use resize::TierResize;
 
@@ -557,12 +559,24 @@ impl AutharieService {
         for statement in self.unsent_statements().await? {
             let id = statement.id();
 
+            let mismatch = InvoiceMismatch::of(&statement);
+
             match self.send_statement(provider, statement, now).await {
-                Ok(sent) if sent.status() == StatementStatus::Sent => run.sent += 1,
+                Ok(sent) if sent.status() == StatementStatus::Sent => {
+                    run.sent += 1;
+                    if let Err(error) = self.close_signal(&mismatch.dedup_key(), now).await {
+                        error!(statement = %id, %error, "could not close the signal of a sent statement");
+                    }
+                }
                 Ok(_) => {}
                 Err(error) => {
                     run.failed += 1;
                     error!(statement = %id, %error, "could not send a statement");
+                    if let Some(signal) = mismatch.signal(&error, now)
+                        && let Err(error) = self.write_signal(signal).await
+                    {
+                        error!(statement = %id, %error, "could not signal an invoice that does not match its statement");
+                    }
                 }
             }
         }

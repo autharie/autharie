@@ -66,12 +66,16 @@ pub enum SignalKind {
     /// long after its teardown should have finished.
     #[serde(rename = "teardown.overdue")]
     TeardownOverdue,
+    /// The invoice the provider holds for a statement does not have the amount
+    /// of that statement.
+    #[serde(rename = "invoice.mismatch")]
+    InvoiceMismatch,
 }
 
 impl SignalKind {
     /// Every kind there is. Walking this ensures a new variant is handled
     /// everywhere it is needed.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::DataplaneHeartbeatStale,
         Self::DeploymentUnreachable,
         Self::BackupMissing,
@@ -80,6 +84,7 @@ impl SignalKind {
         Self::ActionStuck,
         Self::ArchivingFailing,
         Self::TeardownOverdue,
+        Self::InvoiceMismatch,
     ];
 
     /// Whether opening a signal of this kind should wake somebody up. Only an
@@ -92,7 +97,8 @@ impl SignalKind {
             | Self::DrillOverdue
             | Self::ActionStuck
             | Self::ArchivingFailing
-            | Self::TeardownOverdue => false,
+            | Self::TeardownOverdue
+            | Self::InvoiceMismatch => false,
         }
     }
 
@@ -107,6 +113,7 @@ impl SignalKind {
             Self::ActionStuck => "action.stuck",
             Self::ArchivingFailing => "deployment.archiving_failing",
             Self::TeardownOverdue => "teardown.overdue",
+            Self::InvoiceMismatch => "invoice.mismatch",
         }
     }
 }
@@ -130,6 +137,7 @@ impl std::str::FromStr for SignalKind {
             "action.stuck" => Ok(Self::ActionStuck),
             "deployment.archiving_failing" => Ok(Self::ArchivingFailing),
             "teardown.overdue" => Ok(Self::TeardownOverdue),
+            "invoice.mismatch" => Ok(Self::InvoiceMismatch),
             other => Err(CoreError::InternalError(format!(
                 "unknown signal kind '{other}'"
             ))),

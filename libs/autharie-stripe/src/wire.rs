@@ -44,6 +44,27 @@ pub(crate) struct Found {
     pub(crate) id: String,
     pub(crate) status: Option<InvoiceStatus>,
     pub(crate) hosted_invoice_url: Option<String>,
+    /// The sum of the items, before a discount set on the customer.
+    pub(crate) subtotal: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Subtotal {
+    pub(crate) subtotal: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Item {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) metadata: std::collections::HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ItemList {
+    pub(crate) data: Vec<Item>,
+    #[serde(default)]
+    pub(crate) has_more: bool,
 }
 
 #[derive(Deserialize)]

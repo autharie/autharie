@@ -35170,7 +35170,8 @@
           "drill.overdue",
           "action.stuck",
           "deployment.archiving_failing",
-          "teardown.overdue"
+          "teardown.overdue",
+          "invoice.mismatch"
         ]
       },
       "SignalSubject": {

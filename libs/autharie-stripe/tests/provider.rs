@@ -508,7 +508,7 @@ async fn an_invoice_is_built_item_by_item_then_finalized_under_stable_keys() {
             .x_www_form_urlencoded_tuple("customer", "cus_123")
             .x_www_form_urlencoded_tuple("collection_method", "charge_automatically")
             .x_www_form_urlencoded_tuple("currency", "eur")
-            .x_www_form_urlencoded_tuple("auto_advance", "true")
+            .x_www_form_urlencoded_tuple("auto_advance", "false")
             .x_www_form_urlencoded_tuple("pending_invoice_items_behavior", "exclude")
             .x_www_form_urlencoded_tuple("metadata[statement_id]", sid.to_string())
             .x_www_form_urlencoded_tuple("metadata[period]", "2026-11")
@@ -748,6 +748,7 @@ async fn the_lookup_query_travels_url_encoded() {
         let body = search_result(json!([{
             "id": "in_9",
             "status": "paid",
+            "subtotal": 4900,
             "hosted_invoice_url": "https://invoice.stripe.test/i/in_9"
         }]))
         .to_string();
@@ -781,43 +782,70 @@ async fn the_lookup_query_travels_url_encoded() {
     );
 }
 
-#[tokio::test]
-async fn a_draft_invoice_found_gets_the_missing_items_then_is_finalized() {
-    let server = MockServer::start();
-    let sid = statement_id();
-    let search = found_invoices(
-        &server,
+fn draft_found(server: &MockServer) {
+    found_invoices(
+        server,
         json!([{"id": "in_88", "status": "draft", "hosted_invoice_url": null}]),
     );
-    let created = server.mock(|when, then| {
-        when.method(POST).path("/v1/invoices");
-        then.status(200).json_body(json!({"id": "in_other"}));
+}
+
+fn draft_items<'a>(server: &'a MockServer, items: Value) -> httpmock::Mock<'a> {
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/invoiceitems")
+            .query_param("invoice", "in_88");
+        then.status(200)
+            .json_body(json!({"object": "list", "data": items, "has_more": false}));
+    })
+}
+
+fn draft_subtotal(server: &MockServer, subtotal: i64) {
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/invoices/in_88");
+        then.status(200)
+            .json_body(json!({"id": "in_88", "status": "draft", "subtotal": subtotal}));
     });
-    let first_item = server.mock(|when, then| {
+}
+
+fn item_of<'a>(server: &'a MockServer, line: usize, amount: &str) -> httpmock::Mock<'a> {
+    let key = format!("statement:{}:line:{line}", statement_id());
+    server.mock(|when, then| {
         when.method(POST)
             .path("/v1/invoiceitems")
-            .header("Idempotency-Key", format!("statement:{sid}:line:0"))
+            .header("Idempotency-Key", key)
             .x_www_form_urlencoded_tuple("invoice", "in_88")
-            .x_www_form_urlencoded_tuple("amount", "4900");
-        then.status(200).json_body(json!({"id": "ii_1"}));
-    });
-    let second_item = server.mock(|when, then| {
-        when.method(POST)
-            .path("/v1/invoiceitems")
-            .header("Idempotency-Key", format!("statement:{sid}:line:1"))
-            .x_www_form_urlencoded_tuple("invoice", "in_88")
-            .x_www_form_urlencoded_tuple("amount", "1234");
-        then.status(200).json_body(json!({"id": "ii_2"}));
-    });
-    let finalize = server.mock(|when, then| {
+            .x_www_form_urlencoded_tuple("metadata[line]", line.to_string())
+            .x_www_form_urlencoded_tuple("amount", amount);
+        then.status(200).json_body(json!({"id": "ii_9"}));
+    })
+}
+
+fn finalized_draft(server: &MockServer) -> httpmock::Mock<'_> {
+    let key = format!("statement:{}:finalize", statement_id());
+    server.mock(|when, then| {
         when.method(POST)
             .path("/v1/invoices/in_88/finalize")
-            .header("Idempotency-Key", format!("statement:{sid}:finalize"));
+            .header("Idempotency-Key", key);
         then.status(200).json_body(json!({
             "id": "in_88",
             "hosted_invoice_url": "https://invoice.stripe.test/i/in_88"
         }));
+    })
+}
+
+#[tokio::test]
+async fn a_draft_invoice_found_gets_only_the_missing_items_then_is_finalized() {
+    let server = MockServer::start();
+    draft_found(&server);
+    let present = draft_items(&server, json!([{"id": "ii_1", "metadata": {"line": "0"}}]));
+    draft_subtotal(&server, 6134);
+    let created = server.mock(|when, then| {
+        when.method(POST).path("/v1/invoices");
+        then.status(200).json_body(json!({"id": "in_other"}));
     });
+    let first_item = item_of(&server, 0, "4900");
+    let second_item = item_of(&server, 1, "1234");
+    let finalize = finalized_draft(&server);
 
     let issued = provider(&server)
         .issue_invoice(
@@ -829,11 +857,106 @@ async fn a_draft_invoice_found_gets_the_missing_items_then_is_finalized() {
 
     assert_eq!(issued.id, ProviderInvoiceId::parse("in_88").unwrap());
     assert_eq!(issued.hosted_url, "https://invoice.stripe.test/i/in_88");
-    search.assert();
+    present.assert();
     created.assert_hits(0);
-    first_item.assert();
+    first_item.assert_hits(0);
     second_item.assert();
     finalize.assert();
+}
+
+#[tokio::test]
+async fn the_items_of_a_draft_are_read_to_the_last_page() {
+    let server = MockServer::start();
+    draft_found(&server);
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/invoiceitems")
+            .query_param("starting_after", "ii_1");
+        then.status(200).json_body(
+            json!({"data": [{"id": "ii_2", "metadata": {"line": "1"}}], "has_more": false}),
+        );
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/invoiceitems");
+        then.status(200).json_body(
+            json!({"data": [{"id": "ii_1", "metadata": {"line": "0"}}], "has_more": true}),
+        );
+    });
+    draft_subtotal(&server, 6134);
+    let added = server.mock(|when, then| {
+        when.method(POST).path("/v1/invoiceitems");
+        then.status(200).json_body(json!({"id": "ii_9"}));
+    });
+    let finalize = finalized_draft(&server);
+
+    provider(&server)
+        .issue_invoice(
+            &customer(),
+            &statement(vec![line(0xd1, 0x51, 4900), line(0xd2, 0x52, 1234)]),
+        )
+        .await
+        .unwrap();
+
+    added.assert_hits(0);
+    finalize.assert();
+}
+
+#[tokio::test]
+async fn a_draft_with_another_amount_is_not_finalized() {
+    let server = MockServer::start();
+    draft_found(&server);
+    draft_items(&server, json!([{"id": "ii_1", "metadata": {}}]));
+    draft_subtotal(&server, 9800);
+    item_of(&server, 0, "4900");
+    let finalize = finalized_draft(&server);
+
+    let error = provider(&server)
+        .issue_invoice(&customer(), &statement(vec![line(0xd1, 0x51, 4900)]))
+        .await
+        .unwrap_err();
+
+    assert_eq!(mismatch(error), ("in_88".to_string(), 4900, Some(9800)));
+    finalize.assert_hits(0);
+}
+
+fn mismatch(error: CoreError) -> (String, i64, Option<i64>) {
+    match error {
+        CoreError::Billing(BillingError::InvoiceMismatch {
+            invoice,
+            expected,
+            found,
+        }) => (invoice, expected, found),
+        other => panic!("expected a mismatch, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_invoice_already_sent_with_another_amount_is_refused() {
+    for status in ["open", "paid", "uncollectible"] {
+        for subtotal in [json!(0), json!(1234), json!(null)] {
+            let server = MockServer::start();
+            found_invoices(
+                &server,
+                json!([{
+                    "id": "in_99",
+                    "status": status,
+                    "subtotal": subtotal,
+                    "hosted_invoice_url": "https://invoice.stripe.test/i/in_99"
+                }]),
+            );
+
+            let error = provider(&server)
+                .issue_invoice(&customer(), &statement(vec![line(0xd1, 0x51, 4900)]))
+                .await
+                .unwrap_err();
+
+            assert_eq!(
+                mismatch(error),
+                ("in_99".to_string(), 4900, subtotal.as_i64()),
+                "{status}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -845,6 +968,7 @@ async fn an_invoice_already_open_paid_or_uncollectible_is_returned_without_creat
             json!([{
                 "id": "in_99",
                 "status": status,
+                "subtotal": 4900,
                 "hosted_invoice_url": "https://invoice.stripe.test/i/in_99"
             }]),
         );
@@ -882,7 +1006,7 @@ async fn an_invoice_found_without_a_usable_hosted_url_is_a_provider_failure() {
         let server = MockServer::start();
         found_invoices(
             &server,
-            json!([{"id": "in_99", "status": "open", "hosted_invoice_url": hosted}]),
+            json!([{"id": "in_99", "status": "open", "subtotal": 4900, "hosted_invoice_url": hosted}]),
         );
         let anything = server.mock(|when, then| {
             when.method(POST);

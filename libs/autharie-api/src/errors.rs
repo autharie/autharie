@@ -672,7 +672,9 @@ impl From<CoreError> for ApiError {
                     reason: "the payment provider did not answer as expected".to_string(),
                 }
             }
-            CoreError::Billing(BillingError::Provider { .. }) => {
+            CoreError::Billing(
+                BillingError::Provider { .. } | BillingError::InvoiceMismatch { .. },
+            ) => {
                 tracing::error!(error = %value, "the payment provider failed");
 
                 ApiError::BadGateway {

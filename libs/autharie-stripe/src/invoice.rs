@@ -2,7 +2,7 @@ use autharie_domain::billing::{
     BillingError, BillingUnit, ProviderCustomerId, ProviderInvoice, ProviderInvoiceId, Statement,
     StatementLine,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use reqwest::Method;
 
@@ -10,10 +10,11 @@ use crate::{
     CURRENCY,
     client::{Client, failure, https_url, malformed},
     form::Form,
-    wire::{Created, Finalized, Found, InvoiceStatus, ProductSearch, Search},
+    wire::{Created, Finalized, Found, InvoiceStatus, ItemList, ProductSearch, Search, Subtotal},
 };
 
 const INVOICES: &str = "/v1/invoices";
+const INVOICE: &str = "/v1/invoices/{invoice}";
 const INVOICE_SEARCH: &str = "/v1/invoices/search";
 const INVOICE_ITEMS: &str = "/v1/invoiceitems";
 const PRODUCT_SEARCH: &str = "/v1/products/search";
@@ -23,7 +24,7 @@ async fn add_item(
     client: &Client,
     customer: &ProviderCustomerId,
     invoice: &ProviderInvoiceId,
-    line: &StatementLine,
+    (index, line): (usize, &StatementLine),
     product: Option<&CatalogueProduct>,
     key: &str,
 ) -> Result<(), BillingError> {
@@ -45,9 +46,12 @@ async fn add_item(
     let deployment = line.deployment_id.to_string();
     let subscription = line.subscription_id.to_string();
 
+    let index = index.to_string();
+
     let form = Form::new()
         .field("customer", customer.as_str())
         .field("invoice", invoice.as_str())
+        .field("metadata[line]", &index)
         .field("description", &description)
         .field("period[start]", &starts_at)
         .field("period[end]", &ends_at)
@@ -135,7 +139,9 @@ async fn create(
         .field("customer", customer.as_str())
         .field("collection_method", "charge_automatically")
         .field("currency", CURRENCY)
-        .field("auto_advance", "true")
+        // Stripe finalizes and charges by itself a draft that advances, whether
+        // or not it has all its lines.
+        .field("auto_advance", "false")
         .field("pending_invoice_items_behavior", "exclude")
         .field("metadata[statement_id]", statement_id)
         .field("metadata[period]", &period)
@@ -148,16 +154,66 @@ async fn create(
     ProviderInvoiceId::parse(&created.id).map_err(|_| malformed(&Method::POST, INVOICES))
 }
 
-async fn complete(
+/// The lines of the statement a draft already has. Stripe forgets an
+/// idempotency key after a day, so sending every line again could double one.
+async fn lines_of(
+    client: &Client,
+    invoice: &ProviderInvoiceId,
+) -> Result<HashSet<usize>, BillingError> {
+    let mut lines = HashSet::new();
+    let mut after: Option<String> = None;
+
+    loop {
+        let mut query = vec![("invoice", invoice.as_str()), ("limit", "100")];
+        if let Some(after) = after.as_deref() {
+            query.push(("starting_after", after));
+        }
+        let page: ItemList = client.get(INVOICE_ITEMS, &[], &query).await?;
+
+        lines.extend(
+            page.data
+                .iter()
+                .filter_map(|item| item.metadata.get("line")?.parse::<usize>().ok()),
+        );
+        after = page.data.into_iter().next_back().map(|item| item.id);
+        if !page.has_more || after.is_none() {
+            return Ok(lines);
+        }
+    }
+}
+
+fn check_amount(
+    invoice: &ProviderInvoiceId,
+    statement: &Statement,
+    found: Option<i64>,
+) -> Result<(), BillingError> {
+    let expected = statement.total().minor();
+    if found == Some(expected) {
+        return Ok(());
+    }
+
+    Err(BillingError::InvoiceMismatch {
+        invoice: invoice.as_str().to_string(),
+        expected,
+        found,
+    })
+}
+
+async fn add_lines(
     client: &Client,
     customer: &ProviderCustomerId,
     statement: &Statement,
-    statement_id: &str,
-    invoice: ProviderInvoiceId,
-) -> Result<ProviderInvoice, BillingError> {
+    invoice: &ProviderInvoiceId,
+    present: &HashSet<usize>,
+) -> Result<(), BillingError> {
+    let statement_id = statement.id();
     let mut products: HashMap<&str, Option<CatalogueProduct>> = HashMap::new();
 
     for (index, line) in statement.lines().iter().enumerate() {
+        if present.contains(&index) {
+            continue;
+        }
+
         let tier = line.tier.as_str();
         if !products.contains_key(tier) {
             products.insert(tier, product_of(client, tier).await?);
@@ -165,16 +221,24 @@ async fn complete(
 
         let key = format!("statement:{statement_id}:line:{index}");
         let product = products.get(tier).and_then(Option::as_ref);
-        add_item(client, customer, &invoice, line, product, &key).await?;
+        add_item(client, customer, invoice, (index, line), product, &key).await?;
     }
 
+    Ok(())
+}
+
+async fn finalize(
+    client: &Client,
+    statement: &Statement,
+    invoice: ProviderInvoiceId,
+) -> Result<ProviderInvoice, BillingError> {
     let form = Form::new().field("auto_advance", "true");
     let finalized: Finalized = client
         .post(
             FINALIZE,
             &[invoice.as_str()],
             &form,
-            &format!("statement:{statement_id}:finalize"),
+            &format!("statement:{}:finalize", statement.id()),
         )
         .await?;
     let hosted_url = https_url(&Method::POST, FINALIZE, finalized.hosted_invoice_url)?;
@@ -194,8 +258,9 @@ pub(crate) async fn issue(
 
     let Some(found) = find(client, &statement_id).await? else {
         let invoice = create(client, customer, statement, &statement_id).await?;
+        add_lines(client, customer, statement, &invoice, &HashSet::new()).await?;
 
-        return complete(client, customer, statement, &statement_id, invoice).await;
+        return finalize(client, statement, invoice).await;
     };
 
     let invoice =
@@ -203,9 +268,16 @@ pub(crate) async fn issue(
 
     match found.status {
         Some(InvoiceStatus::Draft) => {
-            complete(client, customer, statement, &statement_id, invoice).await
+            let present = lines_of(client, &invoice).await?;
+            add_lines(client, customer, statement, &invoice, &present).await?;
+
+            let completed: Subtotal = client.get(INVOICE, &[invoice.as_str()], &[]).await?;
+            check_amount(&invoice, statement, completed.subtotal)?;
+
+            finalize(client, statement, invoice).await
         }
         Some(InvoiceStatus::Open | InvoiceStatus::Paid | InvoiceStatus::Uncollectible) => {
+            check_amount(&invoice, statement, found.subtotal)?;
             let hosted_url = https_url(&Method::GET, INVOICE_SEARCH, found.hosted_invoice_url)?;
 
             Ok(ProviderInvoice {
