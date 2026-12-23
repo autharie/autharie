@@ -94,6 +94,20 @@ impl<
         }
     }
 
+    /// Sent once: there is no later event about an instance that is gone.
+    /// Herald reports a deletion the control plane is still waiting for, so a
+    /// report lost here arrives late rather than never.
+    async fn report_gone(&self, deployment_id: Uuid) {
+        info!(%deployment_id, "the instance is gone");
+        if let Err(err) = self
+            .outcomes
+            .publish(DeploymentOutcomeReport::deleted(deployment_id))
+            .await
+        {
+            warn!(%err, %deployment_id, "failed to publish a deletion");
+        }
+    }
+
     async fn report_dump_restore(&self, instance: &IdentityInstance, deployment_id: Uuid) {
         let (Some(name), Some(namespace)) = (
             instance.metadata.name.as_deref(),
@@ -322,10 +336,14 @@ impl<
             let instance = match event {
                 Ok(Event::Apply(instance)) => instance,
                 Ok(Event::InitApply(instance)) => instance,
-                // Deletion is already reported by the delete handler, which
-                // knows it removed the resource. Reporting it here as well
-                // would race with it for no benefit.
-                Ok(Event::Delete(_)) | Ok(Event::Init) | Ok(Event::InitDone) => continue,
+                Ok(Event::Delete(instance)) => {
+                    if let Some(id) = deployment_id_of(instance.metadata.name.as_deref()) {
+                        forget_unsettled(&mut reported, id);
+                        self.report_gone(id).await;
+                    }
+                    continue;
+                }
+                Ok(Event::Init) | Ok(Event::InitDone) => continue,
                 Err(err) => {
                     // The watcher reconnects on its own; failing the loop here
                     // would take Genesis down over a dropped connection.

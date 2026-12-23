@@ -35,7 +35,7 @@ use genesis_core::domain::entities::iam_settings_payload::{
     Branding as GenesisBranding, IamSettingsPayloadV1,
 };
 use genesis_core::domain::entities::identity_instance::{
-    DesiredIdentityInstance, IdentityInstanceRef,
+    DesiredIdentityInstance, IdentityInstanceRef, Removal,
 };
 use genesis_core::domain::error::GenesisError;
 use genesis_core::domain::ports::{BoxFuture, IdentityInstancePort};
@@ -418,8 +418,11 @@ impl IdentityInstancePort for SpyInstances {
         Box::pin(async { Ok(()) })
     }
 
-    fn delete<'a>(&'a self, _: &'a IdentityInstanceRef) -> BoxFuture<'a, Result<(), GenesisError>> {
-        Box::pin(async { Ok(()) })
+    fn delete<'a>(
+        &'a self,
+        _: &'a IdentityInstanceRef,
+    ) -> BoxFuture<'a, Result<Removal, GenesisError>> {
+        Box::pin(async { Ok(Removal::Gone) })
     }
 
     fn set_allowed_cidrs<'a>(

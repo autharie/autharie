@@ -4,7 +4,9 @@ use tracing::info;
 
 use crate::domain::entities::action_event::ActionEvent;
 use crate::domain::entities::deployment_payload::DeploymentPayloadV1;
-use crate::domain::entities::identity_instance::{DesiredIdentityInstance, IdentityInstanceRef};
+use crate::domain::entities::identity_instance::{
+    DesiredIdentityInstance, IdentityInstanceRef, Removal,
+};
 use crate::domain::entities::outcome::DeploymentOutcomeReport;
 use crate::domain::error::GenesisError;
 use crate::domain::ports::{BoxFuture, EventHandler, IdentityInstancePort, OutcomePublisher};
@@ -64,7 +66,7 @@ impl DeploymentEventHandler {
     }
 
     /// Delete is the only handler that reports back, because it is the only
-    /// one whose success is the whole story. An apply that succeeds means the
+    /// one that can find its work already done. An apply that succeeds means the
     /// `IdentityInstance` was accepted, not that the deployment is running --
     /// that is the operator's to observe, and nothing reports it yet.
     pub fn delete(
@@ -128,13 +130,15 @@ impl EventHandler for DeploymentEventHandler {
                         payload.deployment_id,
                         payload.namespace,
                     );
-                    self.identity_instances.delete(&reference).await?;
+                    let removal = self.identity_instances.delete(&reference).await?;
 
-                    // Reported only after the delete succeeded. Publishing
-                    // first would tell the control plane the resources are gone
-                    // while they are still there, and the control plane has no
-                    // way to check.
-                    if let Some(outcomes) = &self.outcomes {
+                    // Reported only once the instance is gone. Before that its
+                    // database may still be there, and the control plane has
+                    // no way to check. The status watcher sees an instance go
+                    // and reports it.
+                    if removal == Removal::Gone
+                        && let Some(outcomes) = &self.outcomes
+                    {
                         outcomes
                             .publish(DeploymentOutcomeReport::deleted(payload.deployment_id))
                             .await?;
@@ -167,6 +171,7 @@ mod tests {
         state: Mutex<HashMap<IdentityInstanceRef, DesiredIdentityInstance>>,
         apply_calls: Mutex<Vec<DesiredIdentityInstance>>,
         delete_calls: Mutex<Vec<IdentityInstanceRef>>,
+        still_releasing: bool,
     }
 
     impl IdentityInstancePort for FakeIdentityInstancePort {
@@ -210,12 +215,16 @@ mod tests {
         fn delete<'a>(
             &'a self,
             reference: &'a IdentityInstanceRef,
-        ) -> BoxFuture<'a, Result<(), GenesisError>> {
+        ) -> BoxFuture<'a, Result<Removal, GenesisError>> {
             Box::pin(async move {
                 // Idempotent: removing an absent key is still `Ok`.
                 self.state.lock().unwrap().remove(reference);
                 self.delete_calls.lock().unwrap().push(reference.clone());
-                Ok(())
+                Ok(if self.still_releasing {
+                    Removal::UnderWay
+                } else {
+                    Removal::Gone
+                })
             })
         }
 
@@ -558,6 +567,23 @@ mod tests {
         let published = outcomes.published.lock().unwrap();
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].outcome, "deleted");
+    }
+
+    #[tokio::test]
+    async fn a_delete_the_operator_has_yet_to_carry_out_reports_nothing() {
+        let port = Arc::new(FakeIdentityInstancePort {
+            still_releasing: true,
+            ..Default::default()
+        });
+        let outcomes = Arc::new(FakeOutcomePublisher::default());
+        let handler = DeploymentEventHandler::delete(port, outcomes.clone());
+
+        handler
+            .handle(deployment_event("deployment.delete", "keycloak", "25.0.0"))
+            .await
+            .expect("handled");
+
+        assert!(outcomes.published.lock().unwrap().is_empty());
     }
 
     /// An apply reports nothing. Its success means the `IdentityInstance` was

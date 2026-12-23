@@ -11,33 +11,35 @@ use autharie_crds::v1alpha::identity_instance_backup::{
     IdentityInstanceBackupSpec,
 };
 use autharie_crds::v1alpha::identity_instance_upgrade::IdentityInstanceRef as CrdIdentityInstanceRef;
+use chrono::Utc;
 use k8s_openapi::api::core::v1::{Namespace, Secret};
 use k8s_openapi::api::networking::v1::{
     NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicySpec,
 };
 use k8s_openapi::api::rbac::v1::{RoleBinding, RoleRef, Subject};
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, OwnerReference};
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams};
 use kube::core::ObjectMeta;
-use kube::{Api, Client};
+use kube::{Api, Client, Resource};
 use tracing::{error, info};
 
 use crate::domain::entities::deployment_payload::DatabasePlacement;
 use crate::domain::entities::dump_restore::DumpRestoreRequest;
 use crate::domain::entities::iam_settings_payload::Branding;
 use crate::domain::entities::identity_instance::{
-    DesiredArchive, DesiredIdentityInstance, IdentityInstanceProvider, IdentityInstanceRef,
+    DesiredArchive, DesiredIdentityInstance, IdentityInstanceProvider, IdentityInstanceRef, Removal,
 };
 use crate::domain::error::GenesisError;
 use crate::domain::ports::{BoxFuture, IdentityInstancePort};
+use crate::infrastructure::kubernetes::vacated_namespaces;
 
 /// The field manager genesis identifies itself as when server-side-applying resources.
 /// Using a stable manager name (rather than a blind create) is what makes redelivering
 /// the same `deployment.*` event safe: the second apply simply re-asserts the same
 /// fields instead of conflicting with a prior create.
-const FIELD_MANAGER: &str = "genesis";
+pub(super) const FIELD_MANAGER: &str = "genesis";
 
-const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+pub(super) const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
 
 const NAMESPACE_NAME_LABEL: &str = "kubernetes.io/metadata.name";
 
@@ -185,6 +187,7 @@ impl KubeIdentityInstancePort {
         &self,
         reference: &IdentityInstanceRef,
         archive: &DesiredArchive,
+        owner: Option<OwnerReference>,
     ) -> Result<(), GenesisError> {
         let api: Api<IdentityInstanceBackupSchedule> =
             Api::namespaced(self.client.clone(), &reference.namespace);
@@ -195,7 +198,7 @@ impl KubeIdentityInstancePort {
             "applying IdentityInstanceBackupSchedule"
         );
 
-        let resource = to_archive_schedule(reference, archive);
+        let resource = to_archive_schedule(reference, archive, owner);
 
         api.patch(
             &reference.name,
@@ -368,7 +371,8 @@ impl IdentityInstancePort for KubeIdentityInstancePort {
                 "applying IdentityInstance"
             );
 
-            api.patch(&desired.reference.name, &params, &Patch::Apply(&resource))
+            let applied = api
+                .patch(&desired.reference.name, &params, &Patch::Apply(&resource))
                 .await
                 .map_err(|error| GenesisError::Kubernetes {
                     message: error.to_string(),
@@ -379,8 +383,12 @@ impl IdentityInstancePort for KubeIdentityInstancePort {
             // operator retries until the instance appears, and the noise makes
             // a real failure hard to find.
             if let Some(archive) = scheduled_archive(desired) {
-                self.apply_archive_schedule(&desired.reference, archive)
-                    .await?;
+                self.apply_archive_schedule(
+                    &desired.reference,
+                    archive,
+                    applied.controller_owner_ref(&()),
+                )
+                .await?;
             }
 
             Ok(())
@@ -390,7 +398,7 @@ impl IdentityInstancePort for KubeIdentityInstancePort {
     fn delete<'a>(
         &'a self,
         reference: &'a IdentityInstanceRef,
-    ) -> BoxFuture<'a, Result<(), GenesisError>> {
+    ) -> BoxFuture<'a, Result<Removal, GenesisError>> {
         Box::pin(async move {
             let api: Api<IdentityInstance> =
                 Api::namespaced(self.client.clone(), &reference.namespace);
@@ -401,15 +409,17 @@ impl IdentityInstancePort for KubeIdentityInstancePort {
                 "deleting IdentityInstance"
             );
 
-            if let Err(error) = api.delete(&reference.name, &DeleteParams::default()).await
-                && !is_not_found(&error)
-            {
-                return Err(GenesisError::Kubernetes {
-                    message: error.to_string(),
-                });
-            }
+            vacated_namespaces::mark(&self.client, &reference.namespace, Utc::now()).await?;
 
-            Ok(())
+            match api.delete(&reference.name, &DeleteParams::default()).await {
+                // The object itself comes back while a finalizer holds it.
+                Ok(answer) if answer.is_left() => Ok(Removal::UnderWay),
+                Ok(_) => Ok(Removal::Gone),
+                Err(error) if is_not_found(&error) => Ok(Removal::Gone),
+                Err(error) => Err(GenesisError::Kubernetes {
+                    message: error.to_string(),
+                }),
+            }
         })
     }
 
@@ -633,7 +643,7 @@ impl IdentityInstancePort for KubeIdentityInstancePort {
         Box::pin(async move {
             let api: Api<Namespace> = Api::all(self.client.clone());
 
-            info!(namespace = %namespace, "deleting drill namespace");
+            info!(namespace = %namespace, "deleting namespace");
 
             if let Err(error) = api.delete(namespace, &DeleteParams::default()).await
                 && !is_not_found(&error)
@@ -732,7 +742,7 @@ fn to_operator_binding(
     }
 }
 
-fn created_by_genesis(namespace: &Namespace) -> bool {
+pub(super) fn created_by_genesis(namespace: &Namespace) -> bool {
     namespace
         .metadata
         .labels
@@ -750,7 +760,7 @@ fn admit(name: &str, existing: Option<&Namespace>) -> Result<(), GenesisError> {
     }
 }
 
-fn is_not_found(error: &kube::Error) -> bool {
+pub(super) fn is_not_found(error: &kube::Error) -> bool {
     matches!(error, kube::Error::Api(api_error) if api_error.code == 404)
 }
 
@@ -781,11 +791,15 @@ fn to_archive(reference: &IdentityInstanceRef, name: &str) -> IdentityInstanceBa
 fn to_archive_schedule(
     reference: &IdentityInstanceRef,
     archive: &DesiredArchive,
+    owner: Option<OwnerReference>,
 ) -> IdentityInstanceBackupSchedule {
     IdentityInstanceBackupSchedule {
         metadata: ObjectMeta {
             name: Some(reference.name.clone()),
             namespace: Some(reference.namespace.clone()),
+            // Without an owner it outlives the instance, and keeps asking for
+            // archives of a cluster that is gone.
+            owner_references: owner.map(|owner| vec![owner]),
             ..Default::default()
         },
         spec: IdentityInstanceBackupScheduleSpec {
@@ -1336,7 +1350,11 @@ mod tests {
     #[test]
     fn the_schedule_is_named_after_the_instance_it_belongs_to() {
         let instance = archiving();
-        let schedule = to_archive_schedule(&instance.reference, instance.archive.as_ref().unwrap());
+        let schedule = to_archive_schedule(
+            &instance.reference,
+            instance.archive.as_ref().unwrap(),
+            None,
+        );
 
         // Named after the instance rather than generated: a second name would
         // be a second answer to when this is backed up, and every apply would
@@ -1360,7 +1378,11 @@ mod tests {
     #[test]
     fn the_schedule_travels_local_with_its_zone_beside_it() {
         let instance = archiving();
-        let schedule = to_archive_schedule(&instance.reference, instance.archive.as_ref().unwrap());
+        let schedule = to_archive_schedule(
+            &instance.reference,
+            instance.archive.as_ref().unwrap(),
+            None,
+        );
 
         assert_eq!(schedule.spec.schedule, "0 30 2 * * *");
         assert_eq!(schedule.spec.schedule.split_whitespace().count(), 6);

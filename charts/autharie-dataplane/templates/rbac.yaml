@@ -23,10 +23,11 @@ rules:
   # `patch` is what server-side apply needs; `create` is what it falls back to
   # when the namespace does not exist yet. `delete` is new for #185: a drill
   # builds its own throwaway namespace and removes the whole thing when it is
-  # done, rather than deleting resources one at a time.
+  # done, rather than deleting resources one at a time. A deleted deployment's
+  # namespace goes the same way, and `list` is how Genesis finds those.
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "create", "patch", "delete"]
+    verbs: ["get", "list", "create", "patch", "delete"]
   {{- if .Values.tenantIsolation.enabled }}
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]

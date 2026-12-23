@@ -9,5 +9,6 @@ pub mod identity_instance_upgrade;
 pub mod smtp;
 pub mod smtp_status;
 pub mod status_watcher;
+pub mod vacated_namespaces;
 pub mod webhook_status;
 pub mod webhooks;

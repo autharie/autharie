@@ -14,6 +14,15 @@ pub struct IdentityInstanceRef {
     pub namespace: String,
 }
 
+/// What a deletion came to by the time it was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// Nothing is left of the instance.
+    Gone,
+    /// The operator still has to release what the instance holds.
+    UnderWay,
+}
+
 impl IdentityInstanceRef {
     pub fn for_deployment(deployment_id: Uuid, namespace: impl Into<String>) -> Self {
         Self {
