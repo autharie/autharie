@@ -6,16 +6,18 @@ use autharie_auth::Identity;
 use autharie_domain::audit::service::AuditServiceImpl;
 use autharie_domain::{
     CoreError,
+    backups::keys::KeyError,
     dataplane::{
         cloud_provider::{Provider, ProviderOffers},
         cluster_profile::{ClusterProfile, CostEstimate},
-        credential::{CloudCredential, CloudCredentialId, CredentialError, SecretString},
+        credential::{CloudCredential, CloudCredentialId, SecretString},
         value_objects::Region,
     },
     deployments::{DeploymentId, distribution::Distribution},
     organisation::OrganisationId,
 };
 use autharie_macros::transactional;
+use autharie_transit::TransitKeyProvider;
 
 pub use resize::ResizeCustomerCluster;
 pub use resizer::{ClusterResizers, RecordingResizer, ResizeOnly};
@@ -93,6 +95,17 @@ pub trait CloudProviderService: Send + Sync {
     ) -> impl Future<Output = Result<ClusterProfile, CoreError>> + Send;
 }
 
+impl AutharieService {
+    fn required_credential_keys(&self) -> Result<&TransitKeyProvider, CoreError> {
+        self.credential_keys().ok_or_else(|| {
+            KeyError::ProviderUnavailable {
+                reason: "no key manager is configured on this installation".to_string(),
+            }
+            .into()
+        })
+    }
+}
+
 impl CloudProviderService for AutharieService {
     async fn list_cloud_providers(&self, _identity: Identity) -> Result<Vec<Provider>, CoreError> {
         Ok(self.cloud_providers().providers())
@@ -107,9 +120,7 @@ impl CloudProviderService for AutharieService {
         label: String,
         secret: SecretString,
     ) -> Result<CloudCredential, CoreError> {
-        let keys = self.credential_keys().ok_or_else(|| {
-            CredentialError::Store("no key manager is configured on this installation".to_string())
-        })?;
+        let keys = self.required_credential_keys()?;
 
         RegisterCloudCredential::new(
             EnvelopeCredentialStore::new(sealed_secret_repository, keys)?,
@@ -139,9 +150,7 @@ impl CloudProviderService for AutharieService {
         organisation_id: OrganisationId,
         id: CloudCredentialId,
     ) -> Result<(), CoreError> {
-        let keys = self.credential_keys().ok_or_else(|| {
-            CredentialError::Store("no key manager is configured on this installation".to_string())
-        })?;
+        let keys = self.required_credential_keys()?;
 
         DeleteCloudCredential::new(
             EnvelopeCredentialStore::new(sealed_secret_repository, keys)?,

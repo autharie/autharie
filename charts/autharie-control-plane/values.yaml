@@ -196,10 +196,11 @@ quickwit:
     limits:
       memory: 1Gi
 
-# Where wrapping keys for backup archives come from. Left at its
-# `KEY_MANAGER_KEY` default of empty by not setting existingSecret means
-# archives are written unwrapped -- a decision the control plane logs rather
-# than an error, but a real installation sets this.
+# The key manager that seals the secrets customers hand over: SMTP passwords,
+# webhook header values and signing secrets, cloud credentials. Anything
+# speaking the Transit API, such as OpenBao or Vault. With an empty address
+# there is none, whatever `key` says: the control plane logs it and answers
+# 503 to a request that would store such a secret.
 keyManager:
   address: ""
   mount: transit

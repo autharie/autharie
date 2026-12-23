@@ -375,6 +375,21 @@ jobs:
             exit 1
           fi
 
+      # Without KEY_MANAGER_KEY the binary uses the key manager of
+      # docker-compose, so no address has to render an empty key.
+      - name: declare a key manager only with its address
+        run: |
+          key_manager() {
+            helm template autharie charts/autharie-control-plane \
+              -f charts/autharie-control-plane/values-production.yaml \
+              -s templates/control-plane-deployment.yaml \
+              --set "keyManager.address=$1" | grep -A1 "name: KEY_MANAGER_"
+          }
+          test "$(key_manager "" | grep -c "name: KEY_MANAGER_")" = 1
+          key_manager "" | grep -A1 "name: KEY_MANAGER_KEY" | grep -q 'value: ""'
+          key_manager http://openbao:8200 | grep -q "value: \"http://openbao:8200\""
+          key_manager http://openbao:8200 | grep -q 'value: "autharie-backups"'
+
       - name: lint the control plane chart
         run: helm lint charts/autharie-control-plane -f charts/autharie-control-plane/values-production.yaml
 
