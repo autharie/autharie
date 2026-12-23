@@ -25,13 +25,32 @@ pub(crate) struct GatewayNetwork {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct SecurityGroupEnvelope {
-    pub security_group: SecurityGroup,
+pub(crate) struct SecurityGroup {
+    pub id: String,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct SecurityGroup {
-    pub id: String,
+pub(crate) struct SecurityGroupRuleList {
+    #[serde(default)]
+    pub rules: Vec<SecurityGroupRule>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SecurityGroupRule {
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub dest_port_from: Option<u32>,
+}
+
+impl SecurityGroupRule {
+    pub(crate) fn opens(&self, port: u16) -> bool {
+        self.direction == "inbound"
+            && self.action == "accept"
+            && self.dest_port_from == Some(u32::from(port))
+    }
 }
 
 #[derive(Deserialize)]

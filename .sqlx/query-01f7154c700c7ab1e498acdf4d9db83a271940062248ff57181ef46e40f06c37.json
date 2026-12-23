@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO cluster_inventory (data_plane_id, kind, provider_id, recorded_at)\n            VALUES ($1, $2, $3, $4)\n            ON CONFLICT (data_plane_id, kind, provider_id) DO UPDATE SET released_at = NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "01f7154c700c7ab1e498acdf4d9db83a271940062248ff57181ef46e40f06c37"
+}

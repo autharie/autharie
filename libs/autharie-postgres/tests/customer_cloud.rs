@@ -593,6 +593,33 @@ async fn the_inventory_records_each_resource_once_and_releases_it() {
 }
 
 #[tokio::test]
+async fn a_released_resource_found_again_is_unreleased() {
+    let Some(result) = run(async |tx| {
+        let (_, organisation) = seed_organisation(&tx).await?;
+        let credential = seed_credential(&tx, organisation).await?;
+        let plane = customer_plane(organisation, DeploymentId(Uuid::new_v4()), credential);
+        PostgresDataPlaneRepository::new(&tx).save(&plane).await?;
+        let inventory = PostgresClusterInventory::new(&tx);
+
+        let cluster = resource(ResourceKind::Cluster, "cl-1");
+        inventory.record(&plane.id, &cluster).await?;
+        inventory.mark_released(&plane.id, &cluster).await?;
+        inventory.record(&plane.id, &cluster).await?;
+
+        inventory.unreleased(&plane.id).await
+    })
+    .await
+    else {
+        return;
+    };
+
+    assert_eq!(
+        result.expect("the transaction ran"),
+        vec![resource(ResourceKind::Cluster, "cl-1")]
+    );
+}
+
+#[tokio::test]
 async fn the_same_provider_id_of_another_kind_is_another_resource() {
     let Some(result) = run(async |tx| {
         let (_, organisation) = seed_organisation(&tx).await?;

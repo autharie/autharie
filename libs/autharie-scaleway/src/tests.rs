@@ -43,12 +43,20 @@ use crate::{
     fakes::{FakeBootstrapper, FakeInventory, FakeRepository, FakeStore},
 };
 
+mod adoption;
+
 const SECRET_KEY: &str = "SECRETKEYVALUE-0f3a";
 const KUBECONFIG: &str = "apiVersion: v1\ntoken: KUBECONFIGTOKEN-77b1\n";
 const GIB: u64 = 1024 * 1024 * 1024;
 
 fn secret_json() -> String {
     format!(r#"{{"access_key":"SCWACCESSKEY","secret_key":"{SECRET_KEY}","project_id":"proj-1"}}"#)
+}
+
+/// The verifier has to name the key in the path it reads. Its tests use another
+/// one, because the log capture is shared by every test of this file.
+fn verified_json() -> String {
+    secret_json().replace("SCWACCESSKEY", "SCWVERIFIEDKEY")
 }
 
 fn config(server: &MockServer) -> ScalewayConfig {
@@ -986,7 +994,7 @@ async fn catalog_maps_a_rejected_key_and_an_unknown_region() {
 fn mock_iam(server: &MockServer, permission_sets: &[&str]) {
     server.mock(|when, then| {
         when.method(GET)
-            .path("/iam/v1alpha1/api-keys/SCWACCESSKEY")
+            .path("/iam/v1alpha1/api-keys/SCWVERIFIEDKEY")
             .header("x-auth-token", SECRET_KEY);
         then.status(200)
             .json_body(serde_json::json!({"application_id": "app-1"}));
@@ -1029,7 +1037,7 @@ const MINIMAL: [&str; 5] = [
 async fn verify(server: &MockServer) -> Result<(), CredentialError> {
     ScalewayVerifier::new(&config(server))
         .expect("verifier")
-        .verify(Provider::Scaleway, &SecretString::new(secret_json()))
+        .verify(Provider::Scaleway, &SecretString::new(verified_json()))
         .await
         .map(|_| ())
 }
@@ -1045,7 +1053,7 @@ async fn verifier_accepts_the_minimal_permission_sets() {
 async fn verified(server: &MockServer) -> Result<ScopeCheck, CredentialError> {
     ScalewayVerifier::new(&config(server))
         .expect("verifier")
-        .verify(Provider::Scaleway, &SecretString::new(secret_json()))
+        .verify(Provider::Scaleway, &SecretString::new(verified_json()))
         .await
 }
 
@@ -1112,7 +1120,8 @@ async fn verifier_accepts_a_key_whose_application_cannot_be_read() {
 async fn verifier_gives_no_name_to_a_key_that_belongs_to_a_person() {
     let server = mock_server().await;
     server.mock(|when, then| {
-        when.method(GET).path("/iam/v1alpha1/api-keys/SCWACCESSKEY");
+        when.method(GET)
+            .path("/iam/v1alpha1/api-keys/SCWVERIFIEDKEY");
         then.status(200)
             .json_body(serde_json::json!({"user_id": "user-1"}));
     });
@@ -1152,7 +1161,7 @@ async fn verify_with_organization(
     organization_id: &str,
 ) -> Result<(), CredentialError> {
     let secret = format!(
-        r#"{{"access_key":"SCWACCESSKEY","secret_key":"{SECRET_KEY}","project_id":"proj-1","organization_id":"{organization_id}"}}"#
+        r#"{{"access_key":"SCWVERIFIEDKEY","secret_key":"{SECRET_KEY}","project_id":"proj-1","organization_id":"{organization_id}"}}"#
     );
     ScalewayVerifier::new(&config(server))
         .expect("verifier")
@@ -1228,7 +1237,8 @@ async fn verifier_lists_what_is_excess() {
 async fn verifier_rejects_an_unauthenticated_key_and_a_malformed_payload() {
     let server = mock_server().await;
     server.mock(|when, then| {
-        when.method(GET).path("/iam/v1alpha1/api-keys/SCWACCESSKEY");
+        when.method(GET)
+            .path("/iam/v1alpha1/api-keys/SCWVERIFIEDKEY");
         then.status(401)
             .json_body(serde_json::json!({"type": "denied_authentication", "message": "bad key"}));
     });
@@ -1248,7 +1258,8 @@ async fn verifier_rejects_an_unauthenticated_key_and_a_malformed_payload() {
 async fn verifier_asks_for_iam_read_when_the_key_cannot_be_inspected() {
     let server = mock_server().await;
     server.mock(|when, then| {
-        when.method(GET).path("/iam/v1alpha1/api-keys/SCWACCESSKEY");
+        when.method(GET)
+            .path("/iam/v1alpha1/api-keys/SCWVERIFIEDKEY");
         then.status(403).json_body(
             serde_json::json!({"type": "permissions_denied", "message": "no iam access"}),
         );
@@ -1459,7 +1470,66 @@ fn mock_platform_creation<'a>(
 
 static DELETIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+const LISTINGS: [(&str, &str); 6] = [
+    (
+        "/vpc/v2/regions/fr-par/private-networks",
+        "private_networks",
+    ),
+    ("/vpc-gw/v2/zones/fr-par-1/ips", "ips"),
+    ("/vpc-gw/v2/zones/fr-par-1/gateways", "gateways"),
+    (
+        "/vpc-gw/v2/zones/fr-par-1/gateway-networks",
+        "gateway_networks",
+    ),
+    (
+        "/instance/v1/zones/fr-par-1/security_groups",
+        "security_groups",
+    ),
+    ("/k8s/v1/regions/fr-par/clusters", "clusters"),
+];
+
+/// A server whose account holds no resource yet.
 async fn mock_server() -> MockServer {
+    let server = account_server().await;
+    mock_empty_listings(&server, &[]);
+    server
+}
+
+fn mock_empty_listings(server: &MockServer, except: &[&str]) {
+    for (path, key) in LISTINGS {
+        if !except.contains(&key) {
+            mock_listing(server, path, key, serde_json::json!([]));
+        }
+    }
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/instance/v1/zones/fr-par-1/security_groups/sg-1/rules");
+        then.status(200).json_body(serde_json::json!({"rules": []}));
+    });
+    if !except.contains(&"pools") {
+        mock_listing(
+            server,
+            "/k8s/v1/regions/fr-par/clusters/cl-1/pools",
+            "pools",
+            serde_json::json!([]),
+        );
+    }
+}
+
+fn mock_listing<'a>(
+    server: &'a MockServer,
+    path: &str,
+    key: &str,
+    items: serde_json::Value,
+) -> httpmock::Mock<'a> {
+    server.mock(|when, then| {
+        when.method(GET).path(path);
+        then.status(200)
+            .json_body(serde_json::json!({ key: items }));
+    })
+}
+
+async fn account_server() -> MockServer {
     let server = MockServer::start_async().await;
     let port = format!(":{}", server.address().port());
     DELETIONS

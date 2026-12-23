@@ -52,7 +52,7 @@ impl ClusterInventory for PostgresClusterInventory<'_> {
                 r#"
             INSERT INTO cluster_inventory (data_plane_id, kind, provider_id, recorded_at)
             VALUES ($1, $2, $3, $4)
-            ON CONFLICT (data_plane_id, kind, provider_id) DO NOTHING
+            ON CONFLICT (data_plane_id, kind, provider_id) DO UPDATE SET released_at = NULL
             "#,
                 data_plane_id.0,
                 resource.kind.as_str(),

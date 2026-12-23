@@ -3,6 +3,7 @@ mod config;
 mod error;
 mod http;
 mod layout;
+mod listing;
 mod models;
 mod provisioner;
 mod verifier;
