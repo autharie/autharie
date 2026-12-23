@@ -12,10 +12,19 @@ metadata:
     argocd.argoproj.io/sync-wave: "-2"
 spec:
   instances: {{ .Values.postgresql.instances }}
+  {{- if eq (int .Values.postgresql.instances) 1 }}
+  # The budget keeps one instance available, which a single instance can only
+  # do by refusing every drain of its node.
+  enablePDB: false
+  {{- end }}
   {{- with .Values.postgresql.imageName }}
   imageName: {{ . }}
   {{- end }}
   enableSuperuserAccess: false
+  {{- with .Values.postgresql.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   bootstrap:
     initdb:
       database: {{ .Values.database.name }}

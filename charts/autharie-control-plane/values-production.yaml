@@ -50,6 +50,12 @@ postgresql:
   instances: 1
   storage:
     size: 10Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 512Mi
 
 objectStore:
   bucket: autharie-backups

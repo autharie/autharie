@@ -410,6 +410,28 @@ jobs:
             > /tmp/rendered-control-plane.yaml
           test -s /tmp/rendered-control-plane.yaml
 
+      # Postgres without resources is evicted before everything else on its
+      # node, and a single instance behind a disruption budget blocks a drain.
+      # A floating store image changes version whenever its pod restarts.
+      - name: keep the database and the object store stable
+        run: |
+          render() {
+            helm template autharie charts/autharie-control-plane \
+              -f charts/autharie-control-plane/values-production.yaml "$@"
+          }
+          render -s templates/postgresql-cluster.yaml > /tmp/one-instance.yaml
+          grep -A6 "^  resources:" /tmp/one-instance.yaml | grep -q "memory:"
+          grep -q "^  enablePDB: false" /tmp/one-instance.yaml
+          render -s templates/postgresql-cluster.yaml \
+            --set postgresql.instances=3 > /tmp/three-instances.yaml
+          if grep -q "enablePDB" /tmp/three-instances.yaml; then
+            echo "::error::a replicated database rendered without its disruption budget"
+            exit 1
+          fi
+          render -s templates/rustfs-deployment.yaml > /tmp/rustfs.yaml
+          grep -Eq "image: .*@sha256:[0-9a-f]{64}" /tmp/rustfs.yaml
+          grep -q "readinessProbe:" /tmp/rustfs.yaml
+
   # Only on a real release tag, never on an ordinary push to main: a chart
   # published on every commit would be exactly the floating version #274 was
   # opened to get rid of. Waits on release so the herald/genesis/operator

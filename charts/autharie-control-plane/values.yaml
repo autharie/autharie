@@ -118,6 +118,10 @@ postgresql:
     storageClass: ""
   # CloudNativePG's own default image is used when this is empty.
   imageName: ""
+  # Set these for anything but a local experiment, with the memory request
+  # equal to the limit: without them Postgres is the first pod evicted when its
+  # node runs short of memory. Changing them restarts the database.
+  resources: {}
 
 # Where backup archives are written.
 #
@@ -152,7 +156,10 @@ rustfs:
   enabled: true
   image:
     repository: rustfs/rustfs
-    tag: latest
+    # The digest is what is pulled, the version is there to be read. Change
+    # both together, after reading the release notes: the archives on the
+    # volume are only as readable as the version that opens it.
+    tag: 1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
   # The image runs as uid/gid 10001, and a freshly provisioned volume belongs
   # to root: without fsGroup the server exits at startup with "Permission
   # denied" on /data. Storage that is already writable by anyone, such as a
