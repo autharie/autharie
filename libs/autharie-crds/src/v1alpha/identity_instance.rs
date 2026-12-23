@@ -4,7 +4,7 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::common::constants::CONDITION_ARCHIVING_HEALTHY;
+use crate::common::constants::{CONDITION_ARCHIVING_HEALTHY, CONDITION_STARTED};
 use crate::common::types::{Condition, ConditionStatus, Phase, ResourceRequirements};
 
 #[derive(CustomResource, Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -975,6 +975,17 @@ impl IdentityInstanceStatus {
             Some(Phase::Failed) => Some(Settled::Failed),
             _ => None,
         }
+    }
+
+    /// Why the instance failed to start, in words its owner can read.
+    pub fn start_failure(&self) -> Option<&str> {
+        self.conditions
+            .iter()
+            .find(|condition| {
+                condition.condition_type == CONDITION_STARTED
+                    && condition.status == ConditionStatus::False
+            })
+            .and_then(|condition| condition.message.as_deref())
     }
 
     /// The `WalArchiving` condition while it says archiving fails.

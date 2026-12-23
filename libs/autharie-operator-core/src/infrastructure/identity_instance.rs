@@ -362,6 +362,29 @@ impl IdentityInstanceDeployer for KubeIdentityInstanceDeployer {
         }))
     }
 
+    async fn migration_failed(&self, instance: &IdentityInstance) -> Result<bool, OperatorError> {
+        if instance.spec.provider != IdentityProvider::Ferriskey {
+            return Ok(false);
+        }
+        let namespace =
+            instance
+                .metadata
+                .namespace
+                .clone()
+                .ok_or_else(|| OperatorError::MissingNamespace {
+                    name: instance.metadata.name.clone().unwrap_or_default(),
+                })?;
+        let jobs: Api<Job> = Api::namespaced(self.client.clone(), &namespace);
+        let job = jobs
+            .get_opt(&ferriskey_migration_job_name(instance))
+            .await
+            .map_err(|error| OperatorError::Kube {
+                message: error.to_string(),
+            })?;
+
+        Ok(job.as_ref().is_some_and(migration_failed))
+    }
+
     async fn wal_archiving(
         &self,
         instance: &IdentityInstance,

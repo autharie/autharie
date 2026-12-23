@@ -6,6 +6,7 @@ use autharie_crds::v1alpha::identity_instance::{
     IdentityInstance, IdentityInstanceStatus, IdentityProvider,
 };
 
+use crate::domain::identity_instance::first_start::{self, Obstacle};
 use crate::domain::identity_instance::theme::{
     ThemeDecision, decide, default_theme_config, differs, marker, outcome_status, theme_config,
 };
@@ -129,17 +130,25 @@ where
         instance: IdentityInstance,
     ) -> Result<ReconcileOutcome, OperatorError> {
         if let Err(error) = self.ensure_instance(&instance).await {
-            if let OperatorError::SharedDatabase(cause) = &error {
-                let status = shared_database_failure_status(
-                    &instance.status.clone().unwrap_or_default(),
-                    cause,
-                    chrono::Utc::now().to_rfc3339(),
-                );
-                if instance.status.as_ref() != Some(&status)
-                    && let Err(patch_error) = self.repository.patch_status(&instance, status).await
-                {
-                    tracing::warn!(error = %patch_error, "could not report the shared database failure");
+            let now = chrono::Utc::now();
+            let current = instance.status.clone().unwrap_or_default();
+            let mut status = match &error {
+                OperatorError::SharedDatabase(cause) => {
+                    shared_database_failure_status(&current, cause, now.to_rfc3339())
                 }
+                _ => current.clone(),
+            };
+            first_start::track(
+                &instance.spec,
+                &current,
+                &mut status,
+                Some(Obstacle::Resources),
+                now,
+            );
+            if current != status
+                && let Err(patch_error) = self.repository.patch_status(&instance, status).await
+            {
+                tracing::warn!(error = %patch_error, "could not report why the instance is not deployed");
             }
             return Err(error);
         }
@@ -157,6 +166,26 @@ where
         );
         self.report_wal_archiving(&instance, &mut desired_status)
             .await;
+        if first_start::is_pending(&current_status) {
+            let obstacle = if !database_ready {
+                Some(Obstacle::Database)
+            } else if !provider_ready && self.deployer.migration_failed(&instance).await? {
+                Some(Obstacle::MigrationFailed)
+            } else if !provider_ready {
+                Some(Obstacle::Workloads)
+            } else if !edge_ready {
+                Some(Obstacle::Route)
+            } else {
+                None
+            };
+            first_start::track(
+                &instance.spec,
+                &current_status,
+                &mut desired_status,
+                obstacle,
+                chrono::Utc::now(),
+            );
+        }
 
         if desired_status != current_status {
             self.repository
@@ -1123,6 +1152,9 @@ mod tests {
             .expect_edge_ready()
             .returning(|_| Box::pin(async { Ok(true) }));
         deployer
+            .expect_migration_failed()
+            .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
             .expect_upgrade_in_progress()
             .returning(|_| Box::pin(async { Ok(false) }));
         deployer
@@ -1226,5 +1258,232 @@ mod tests {
         let status = service.build_desired_status(&instance, true, true, true, false);
 
         assert_eq!(status.dump_restore, Some(restore));
+    }
+
+    /// What one pass leaves on the resource, given what it observes.
+    #[derive(Clone, Copy)]
+    struct Observed {
+        ensured: bool,
+        database: bool,
+        provider: bool,
+        edge: bool,
+        migration_failed: bool,
+    }
+
+    const WAITING_FOR_PODS: Observed = Observed {
+        ensured: true,
+        database: true,
+        provider: false,
+        edge: false,
+        migration_failed: false,
+    };
+
+    async fn pass(instance: &IdentityInstance, observed: Observed) -> IdentityInstanceStatus {
+        let written = Arc::new(std::sync::Mutex::new(
+            instance.status.clone().unwrap_or_default(),
+        ));
+        let mut repository = MockIdentityInstanceRepository::new();
+        let sink = written.clone();
+        repository
+            .expect_patch_status()
+            .returning(move |instance, status| {
+                *sink.lock().expect("status lock") = status;
+                let instance = instance.clone();
+                Box::pin(async move { Ok(instance) })
+            });
+        let mut deployer = MockIdentityInstanceDeployer::new();
+        deployer
+            .expect_ensure_provider_resources()
+            .returning(move |_| {
+                Box::pin(async move {
+                    if observed.ensured {
+                        Ok(())
+                    } else {
+                        Err(OperatorError::Internal {
+                            message: "quota exceeded".to_string(),
+                        })
+                    }
+                })
+            });
+        deployer
+            .expect_database_ready()
+            .returning(move |_| Box::pin(async move { Ok(observed.database) }));
+        deployer
+            .expect_provider_ready()
+            .returning(move |_| Box::pin(async move { Ok(observed.provider) }));
+        deployer
+            .expect_edge_ready()
+            .returning(move |_| Box::pin(async move { Ok(observed.edge) }));
+        deployer
+            .expect_migration_failed()
+            .returning(move |_| Box::pin(async move { Ok(observed.migration_failed) }));
+        deployer
+            .expect_upgrade_in_progress()
+            .returning(|_| Box::pin(async { Ok(false) }));
+        deployer
+            .expect_wal_archiving()
+            .returning(|_| Box::pin(async { Ok(None) }));
+
+        let _ = reconciled_with(instance.clone(), repository, deployer).await;
+
+        written.lock().expect("status lock").clone()
+    }
+
+    /// The instance as it is `minutes` after `status` was written.
+    fn later(minutes: i64, mut status: IdentityInstanceStatus) -> IdentityInstance {
+        for condition in &mut status.conditions {
+            let at = chrono::DateTime::parse_from_rfc3339(&condition.last_transition_time)
+                .expect("a timestamp");
+            condition.last_transition_time = (at - chrono::Duration::minutes(minutes)).to_rfc3339();
+        }
+        instance_with_status(Some(status))
+    }
+
+    #[tokio::test]
+    async fn an_instance_that_never_starts_fails_after_the_deadline_with_a_reason() {
+        for (observed, reason) in [
+            (
+                WAITING_FOR_PODS,
+                "the instance was not ready within 30 minutes",
+            ),
+            (
+                Observed {
+                    database: false,
+                    ..WAITING_FOR_PODS
+                },
+                "its database was not ready within 30 minutes",
+            ),
+            (
+                Observed {
+                    provider: true,
+                    ..WAITING_FOR_PODS
+                },
+                "its address was not served within 30 minutes",
+            ),
+            (
+                Observed {
+                    ensured: false,
+                    ..WAITING_FOR_PODS
+                },
+                "its resources could not be created within 30 minutes",
+            ),
+        ] {
+            let first = pass(&instance_with_status(None), observed).await;
+            assert_ne!(first.phase, Some(Phase::Failed), "{reason}");
+            assert_eq!(first.start_failure(), None);
+
+            let before = pass(&later(29, first.clone()), observed).await;
+            assert_ne!(before.phase, Some(Phase::Failed), "{reason}");
+
+            let after = pass(&later(31, first), observed).await;
+            assert_eq!(after.phase, Some(Phase::Failed), "{reason}");
+            assert!(!after.ready);
+            assert_eq!(after.start_failure(), Some(reason));
+            assert_eq!(after.error.as_deref(), Some(reason));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_migration_fails_the_first_start_at_once() {
+        let status = pass(
+            &instance_with_status(None),
+            Observed {
+                migration_failed: true,
+                ..WAITING_FOR_PODS
+            },
+        )
+        .await;
+
+        assert_eq!(status.phase, Some(Phase::Failed));
+        assert!(
+            status
+                .start_failure()
+                .is_some_and(|reason| reason.starts_with("the database migrations of version"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_already_reported_writes_nothing_more() {
+        let first = pass(&instance_with_status(None), WAITING_FOR_PODS).await;
+        let failed = pass(&later(31, first), WAITING_FOR_PODS).await;
+
+        let again = pass(
+            &instance_with_status(Some(failed.clone())),
+            WAITING_FOR_PODS,
+        )
+        .await;
+
+        assert_eq!(again, failed);
+    }
+
+    #[tokio::test]
+    async fn an_instance_that_starts_late_runs_and_forgets_the_failure() {
+        let first = pass(&instance_with_status(None), WAITING_FOR_PODS).await;
+        let failed = pass(&later(31, first), WAITING_FOR_PODS).await;
+
+        let running = pass(
+            &instance_with_status(Some(failed)),
+            Observed {
+                provider: true,
+                edge: true,
+                ..WAITING_FOR_PODS
+            },
+        )
+        .await;
+
+        assert_eq!(running.phase, Some(Phase::Running));
+        assert!(running.ready);
+        assert_eq!(running.error, None);
+        assert!(running.conditions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_instance_that_has_served_is_never_declared_failed() {
+        let down = pass(
+            &instance_with_status(Some(running_status(None))),
+            WAITING_FOR_PODS,
+        )
+        .await;
+        assert_eq!(down.phase, Some(Phase::Deploying));
+
+        let still_down = pass(&later(600, down), WAITING_FOR_PODS).await;
+
+        assert_eq!(still_down.phase, Some(Phase::Deploying));
+        assert!(still_down.conditions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restore_gets_more_time_to_start() {
+        let first = pass(&instance_with_status(None), WAITING_FOR_PODS).await;
+        let mut restoring = later(31, first.clone());
+        restoring.spec.dump_restore = Some(
+            autharie_crds::v1alpha::identity_instance::DumpRestoreRequest {
+                id: "restore-1".to_string(),
+                key: "dumps/one".to_string(),
+                requested_at: "2026-12-22T09:00:00Z".to_string(),
+            },
+        );
+        let mut overdue = later(6 * 60 + 1, first);
+        overdue.spec.dump_restore = restoring.spec.dump_restore.clone();
+
+        let waiting = pass(&restoring, WAITING_FOR_PODS).await;
+        let failed = pass(&overdue, WAITING_FOR_PODS).await;
+
+        assert_eq!(waiting.phase, Some(Phase::Deploying));
+        assert_eq!(failed.phase, Some(Phase::Failed));
+    }
+
+    #[tokio::test]
+    async fn a_start_after_a_stop_gets_its_own_deadline() {
+        let first = pass(&instance_with_status(None), WAITING_FOR_PODS).await;
+        let mut stopped = later(31, first);
+        stopped.spec.stopped = true;
+        let stopped = pass(&stopped, WAITING_FOR_PODS).await;
+        assert_eq!(stopped.phase, Some(Phase::Stopped));
+
+        let started = pass(&instance_with_status(Some(stopped)), WAITING_FOR_PODS).await;
+
+        assert_eq!(started.phase, Some(Phase::Deploying));
+        assert_eq!(started.start_failure(), None);
     }
 }

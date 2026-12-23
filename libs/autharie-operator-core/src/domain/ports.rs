@@ -72,6 +72,12 @@ pub trait IdentityInstanceDeployer: Send + Sync {
         instance: &IdentityInstance,
     ) -> impl Future<Output = Result<bool, OperatorError>> + Send;
 
+    /// Whether the migrations of the version it asks for have failed for good.
+    fn migration_failed(
+        &self,
+        instance: &IdentityInstance,
+    ) -> impl Future<Output = Result<bool, OperatorError>> + Send;
+
     /// Why the instance's own database cannot archive its WAL, if it cannot.
     /// `None` for an instance that archives nowhere or shares its database.
     fn wal_archiving(
