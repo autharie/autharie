@@ -22,6 +22,7 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-ve
 k8s-openapi = { version = "0.26.0", features = ["latest"] }
 kube = { version = "2.0.1", features = ["runtime"] }
 serde_json = "1.0.149"
+semver = "1.0"
 thiserror = "2.0.17"
 tokio = { version = "1", features = ["time"] }
 futures = "0.3.31"
@@ -41,5 +42,6 @@ autharie-egress = { path = "../autharie-egress", features = ["test-support"] }
 axum = "0.8.8"
 mcp-gateway = { git = "https://github.com/autharie/mcp", rev = "275c07a10ede37fecf5aa61e496dee049299785f" }
 mockall = "0.14.0"
+tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 http = "1"
