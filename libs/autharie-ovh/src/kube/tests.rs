@@ -474,6 +474,30 @@ async fn a_launch_blueprint_is_refused_without_a_call() {
     anything.assert_hits(0);
 }
 
+/// @spec-dparch-7
+#[tokio::test]
+async fn a_build_the_bootstrapper_refuses_never_reaches_the_provider() {
+    let server = MockServer::start();
+    let anything = server.mock(|when, then| {
+        when.any_request();
+        then.status(200);
+    });
+    let provisioner = OvhKubeProvisioner::new(
+        config(&server),
+        FakeInventory::default(),
+        FakeBootstrapper::refusing(),
+    )
+    .expect("provisioner");
+
+    let error = provisioner
+        .provision(dev_request(new_id(), ClusterBlueprint::Dev))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("refused"), "{error}");
+    anything.assert_hits(0);
+}
+
 #[tokio::test]
 async fn a_customer_target_is_refused_without_a_call() {
     let server = MockServer::start();

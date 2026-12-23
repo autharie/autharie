@@ -393,6 +393,24 @@ jobs:
       - name: lint the control plane chart
         run: helm lint charts/autharie-control-plane -f charts/autharie-control-plane/values-production.yaml
 
+      # A cluster the platform builds copies this endpoint and archives to it
+      # from another network. RustFS keeps its own credentials meanwhile.
+      - name: archive to the external object store even while RustFS runs
+        run: |
+          endpoint() {
+            helm template autharie charts/autharie-control-plane \
+              -f charts/autharie-control-plane/values-production.yaml "$@" \
+              > /tmp/object-store.yaml
+            grep -A1 "name: OBJECT_STORE_ENDPOINT" /tmp/object-store.yaml | grep -o "http[^\"]*"
+          }
+          external=https://s3.fr-par.scw.cloud
+          test "$(endpoint)" = http://autharie-rustfs.default.svc.cluster.local:9000
+          test "$(endpoint --set rustfs.enabled=false --set objectStore.endpoint=$external)" = $external
+          test "$(endpoint --set rustfs.enabled=true --set objectStore.endpoint=$external \
+            --set objectStore.existingSecret=external --set rustfs.existingSecret=in-chart)" = $external
+          grep -A4 "name: OBJECT_STORE_ACCESS_KEY" /tmp/object-store.yaml | grep -q "name: external$"
+          grep -A4 "name: RUSTFS_ACCESS_KEY" /tmp/object-store.yaml | grep -q "name: in-chart$"
+
       - name: render the control plane chart with the production values
         run: |
           helm template autharie charts/autharie-control-plane \

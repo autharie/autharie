@@ -121,9 +121,15 @@ postgresql:
 
 # Where backup archives are written.
 #
-# `rustfs.enabled` (below) runs one in-cluster and this section is derived
-# from it. Set `rustfs.enabled: false` and fill in `endpoint` /
-# `existingSecret` to point at a real bucket (Scaleway, S3, ...) instead.
+# `rustfs.enabled` (below) runs one in-cluster, which is used while `endpoint`
+# is empty. Fill in `endpoint` / `existingSecret` to point at a real bucket
+# (Scaleway, S3, ...): it wins, whether or not RustFS still runs. To keep
+# RustFS up during the move, give it the previous secret in
+# `rustfs.existingSecret`.
+#
+# The in-cluster one only serves this cluster. The control plane refuses to
+# build a platform cluster (Dev, Starter, Launch) while it is the one in use:
+# the built cluster could not reach it to archive.
 objectStore:
   endpoint: ""
   region: us-east-1
@@ -150,6 +156,8 @@ objectStore:
 
 rustfs:
   enabled: true
+  # The Secret RustFS itself runs with. Empty means the one of objectStore.
+  existingSecret: ""
   image:
     repository: rustfs/rustfs
     tag: latest

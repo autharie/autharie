@@ -1002,6 +1002,7 @@ where
                 blueprint: *blueprint,
             },
         };
+        self.bootstrapper.check(bootstrap_target)?;
         let build = Build::new(&data_plane_id, &region, owner, bootstrap_target);
 
         match target {

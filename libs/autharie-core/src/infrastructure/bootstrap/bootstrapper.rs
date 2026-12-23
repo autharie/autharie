@@ -366,7 +366,15 @@ fn redact(outcome: &HelmOutcome, secrets: &[&str]) -> String {
 impl<I: HeraldIdentityProvisioner, B: HeraldBindingStore, R: HelmRunner> ClusterBootstrapper
     for HelmBootstrapper<I, B, R>
 {
+    fn check(&self, target: BootstrapTarget) -> Result<(), CoreError> {
+        if let Some(archives) = archives_for(&self.config, target) {
+            archives.reachable_from_a_built_cluster()?;
+        }
+        Ok(())
+    }
+
     async fn bootstrap(&self, request: BootstrapRequest) -> Result<HeraldBinding, CoreError> {
+        self.check(request.target)?;
         let minted = self.identities.mint(request.data_plane_id).await?;
 
         if let Err(error) = self

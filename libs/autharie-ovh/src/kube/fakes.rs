@@ -132,15 +132,30 @@ impl ClusterInventory for FakeInventory {
 #[derive(Clone, Default)]
 pub(super) struct FakeBootstrapper {
     calls: Arc<Mutex<Vec<(BootstrapTarget, String)>>>,
+    refusing: bool,
 }
 
 impl FakeBootstrapper {
+    pub(super) fn refusing() -> Self {
+        Self {
+            refusing: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn calls(&self) -> Vec<(BootstrapTarget, String)> {
         self.calls.lock().expect("bootstrapper lock").clone()
     }
 }
 
 impl ClusterBootstrapper for FakeBootstrapper {
+    fn check(&self, _: BootstrapTarget) -> Result<(), CoreError> {
+        if self.refusing {
+            return Err(CoreError::InternalError("refused".to_string()));
+        }
+        Ok(())
+    }
+
     async fn bootstrap(&self, request: BootstrapRequest) -> Result<HeraldBinding, CoreError> {
         self.calls
             .lock()
