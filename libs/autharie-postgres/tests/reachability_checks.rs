@@ -210,9 +210,13 @@ async fn daily_counts_group_by_utc_day_and_leave_out_empty_days() {
         let inserted = [
             check(mine, at(9, 23, 59), false),
             check(mine, at(10, 0, 0), true),
+            check(mine, at(10, 8, 0), false),
+            check(mine, at(10, 8, 4), false),
+            check(mine, at(10, 8, 5), true),
             check(mine, at(10, 23, 59), false),
             check(mine, at(10, 12, 0), false),
             check(mine, at(12, 0, 0), true),
+            check(mine, at(12, 9, 0), false),
             check(other, at(10, 5, 0), false),
         ];
         for check in inserted {
@@ -220,7 +224,11 @@ async fn daily_counts_group_by_utc_day_and_leave_out_empty_days() {
         }
 
         let counts = repository
-            .daily_check_counts(mine, first.and_time(chrono::NaiveTime::MIN).and_utc())
+            .daily_check_counts(
+                mine,
+                first.and_time(chrono::NaiveTime::MIN).and_utc(),
+                at(12, 9, 2),
+            )
             .await?;
 
         assert_eq!(
@@ -228,13 +236,15 @@ async fn daily_counts_group_by_utc_day_and_leave_out_empty_days() {
             vec![
                 DailyCheckCount {
                     day: first,
-                    checks: 3,
-                    failed: 2,
+                    checks: 6,
+                    failed: 4,
+                    down_seconds: 5 * 60,
                 },
                 DailyCheckCount {
                     day: first + Duration::days(2),
-                    checks: 1,
-                    failed: 0,
+                    checks: 2,
+                    failed: 1,
+                    down_seconds: 2 * 60,
                 },
             ]
         );

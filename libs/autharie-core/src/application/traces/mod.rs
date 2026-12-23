@@ -5,7 +5,7 @@ use autharie_domain::{
         TraceDetail, TraceSearchResult,
         commands::{ReadTraceCommand, SearchTracesCommand},
         ports::TraceSearchIndex,
-        service::TraceSearchServiceImpl,
+        service::{AcceptedTraceRead, AcceptedTraceSearch, TraceSearchServiceImpl},
     },
 };
 use autharie_macros::transactional;
@@ -14,11 +14,8 @@ use crate::{AutharieService, infrastructure::role::permissions_in, policy::Autha
 
 impl AutharieService {
     /// Runs a trace search, gated the same way [`super::logs::search_logs`]
-    /// gates a log search: permission first, tenant ownership of any
-    /// deployment filter second, both before `search_index` -- the caller's
-    /// own Quickwit adapter, held outside this crate for the same reason the
-    /// logs one is -- is ever asked anything.
-    #[transactional(deployment, audit, user)]
+    /// gates a log search, and like it asks `search_index` -- the caller's own
+    /// Quickwit adapter -- once the transaction is over.
     pub async fn search_traces<S>(
         &self,
         identity: Identity,
@@ -28,19 +25,13 @@ impl AutharieService {
     where
         S: TraceSearchIndex,
     {
-        TraceSearchServiceImpl::new(
-            deployment_repository,
-            audit_repository,
-            user_repository,
-            AuthariePolicy::new(permissions_in(&tx)),
-            search_index,
-        )
-        .search(identity, command)
-        .await
+        self.accept_trace_search(identity, command)
+            .await?
+            .run(&search_index)
+            .await
     }
 
     /// Every span of one trace, for the waterfall view.
-    #[transactional(deployment, audit, user)]
     pub async fn get_trace<S>(
         &self,
         identity: Identity,
@@ -50,14 +41,41 @@ impl AutharieService {
     where
         S: TraceSearchIndex,
     {
+        self.accept_trace_read(identity, command)
+            .await?
+            .run(&search_index)
+            .await
+    }
+
+    #[transactional(deployment, audit, user)]
+    async fn accept_trace_search(
+        &self,
+        identity: Identity,
+        command: SearchTracesCommand,
+    ) -> Result<AcceptedTraceSearch, CoreError> {
         TraceSearchServiceImpl::new(
             deployment_repository,
             audit_repository,
             user_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            search_index,
         )
-        .trace(identity, command)
+        .accept_search(identity, command)
+        .await
+    }
+
+    #[transactional(deployment, audit, user)]
+    async fn accept_trace_read(
+        &self,
+        identity: Identity,
+        command: ReadTraceCommand,
+    ) -> Result<AcceptedTraceRead, CoreError> {
+        TraceSearchServiceImpl::new(
+            deployment_repository,
+            audit_repository,
+            user_repository,
+            AuthariePolicy::new(permissions_in(&tx)),
+        )
+        .accept_read(identity, command)
         .await
     }
 }

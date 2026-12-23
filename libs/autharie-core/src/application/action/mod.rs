@@ -1,6 +1,6 @@
 use autharie_auth::Identity;
 use autharie_domain::action::{
-    Action, ActionScope,
+    Action, ActionId, ActionScope,
     commands::{AckActionsCommand, ClaimActionsCommand},
 };
 use autharie_domain::dataplane::herald_identity::{hosting, speaking_for};
@@ -63,8 +63,39 @@ impl AutharieService {
             .await
     }
 
-    #[transactional(action, data_plane, deployment)]
     pub async fn ack_actions(
+        &self,
+        identity: Identity,
+        command: AckActionsCommand,
+    ) -> Result<usize, CoreError> {
+        let settled: Vec<ActionId> = command
+            .published
+            .iter()
+            .copied()
+            .chain(command.failed.iter().map(|failure| failure.action_id))
+            .collect();
+        let acknowledged = self.record_ack(identity, command).await?;
+
+        // An action is no longer stuck once it has been acked, published or
+        // failed. Each signal is closed in a transaction of its own, so this
+        // waits until the ack has given its connection back.
+        let now = Utc::now();
+        for action_id in settled {
+            let dedup_key = format!("action-stuck-{}", action_id.0);
+            if let Err(err) = self.close_signal(&dedup_key, now).await {
+                tracing::warn!(
+                    action_id = %action_id.0,
+                    %err,
+                    "failed to close action stuck signal"
+                );
+            }
+        }
+
+        Ok(acknowledged)
+    }
+
+    #[transactional(action, data_plane, deployment)]
+    async fn record_ack(
         &self,
         identity: Identity,
         command: AckActionsCommand,
@@ -85,30 +116,6 @@ impl AutharieService {
             .await?;
 
         let now = Utc::now();
-
-        // Close stuck action signals for all actions that just got acknowledged.
-        // An action is no longer stuck once it's been acked (published or failed).
-        for action_id in &command.published {
-            let dedup_key = format!("action-stuck-{}", action_id.0);
-            if let Err(err) = self.close_signal(&dedup_key, now).await {
-                tracing::warn!(
-                    action_id = %action_id.0,
-                    %err,
-                    "failed to close action stuck signal"
-                );
-            }
-        }
-
-        for failure in &command.failed {
-            let dedup_key = format!("action-stuck-{}", failure.action_id.0);
-            if let Err(err) = self.close_signal(&dedup_key, now).await {
-                tracing::warn!(
-                    action_id = %failure.action_id.0,
-                    %err,
-                    "failed to close action stuck signal"
-                );
-            }
-        }
 
         // The ack is the only evidence the control plane ever gets that work
         // left it. Herald reports it, the actions move to `published`, and

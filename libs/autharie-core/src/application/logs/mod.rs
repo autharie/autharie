@@ -9,7 +9,10 @@ use autharie_domain::{
         LogGroupResult, LogSearchResult, LogSession,
         commands::{PushLogLinesCommand, ReadLogsCommand, SearchLogsCommand},
         ports::{LogRelay, LogSearchIndex, LogService},
-        service::{AcceptedLogRead, LogSearchServiceImpl, LogServiceImpl, log_request_payload},
+        service::{
+            AcceptedLogRead, AcceptedLogSearch, LogSearchServiceImpl, LogServiceImpl,
+            log_request_payload,
+        },
     },
 };
 use autharie_macros::transactional;
@@ -134,10 +137,12 @@ impl AutharieService {
 
     /// Runs a search, gated the same way [`accept_log_read`] gates a live
     /// read: permission first, tenant ownership of any deployment filter
-    /// second, both before `search_index` -- the caller's own Quickwit
-    /// adapter, held outside this crate because the control plane must not
-    /// depend on herald-core for it -- is ever asked anything.
-    #[transactional(deployment, audit, user)]
+    /// second. `search_index` is the caller's own Quickwit adapter, held
+    /// outside this crate because the control plane must not depend on
+    /// herald-core for it.
+    ///
+    /// It is asked once the transaction is over: a search takes seconds, and
+    /// would hold a database connection for as long.
     pub async fn search_logs<S>(
         &self,
         identity: Identity,
@@ -147,20 +152,14 @@ impl AutharieService {
     where
         S: LogSearchIndex,
     {
-        LogSearchServiceImpl::new(
-            deployment_repository,
-            audit_repository,
-            user_repository,
-            AuthariePolicy::new(permissions_in(&tx)),
-            search_index,
-        )
-        .search(identity, command)
-        .await
+        self.accept_log_search(identity, command)
+            .await?
+            .search(&search_index)
+            .await
     }
 
     /// Groups by fingerprint instead of returning hits -- see
-    /// [`LogSearchServiceImpl::group`] for how "new" is decided.
-    #[transactional(deployment, audit, user)]
+    /// [`AcceptedLogSearch::group`] for how "new" is decided.
     pub async fn group_logs<S>(
         &self,
         identity: Identity,
@@ -170,14 +169,41 @@ impl AutharieService {
     where
         S: LogSearchIndex,
     {
+        self.accept_log_group(identity, command)
+            .await?
+            .group(&search_index)
+            .await
+    }
+
+    #[transactional(deployment, audit, user)]
+    async fn accept_log_search(
+        &self,
+        identity: Identity,
+        command: SearchLogsCommand,
+    ) -> Result<AcceptedLogSearch, CoreError> {
         LogSearchServiceImpl::new(
             deployment_repository,
             audit_repository,
             user_repository,
             AuthariePolicy::new(permissions_in(&tx)),
-            search_index,
         )
-        .group(identity, command)
+        .accept_search(identity, command)
+        .await
+    }
+
+    #[transactional(deployment, audit, user)]
+    async fn accept_log_group(
+        &self,
+        identity: Identity,
+        command: SearchLogsCommand,
+    ) -> Result<AcceptedLogSearch, CoreError> {
+        LogSearchServiceImpl::new(
+            deployment_repository,
+            audit_repository,
+            user_repository,
+            AuthariePolicy::new(permissions_in(&tx)),
+        )
+        .accept_group(identity, command)
         .await
     }
 }
