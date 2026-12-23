@@ -196,10 +196,12 @@ pub trait DeploymentRepository: Send + Sync {
     ) -> impl Future<Output = Result<bool, CoreError>> + Send;
     fn insert(&self, deployment: Deployment) -> impl Future<Output = Result<(), CoreError>> + Send;
 
+    /// Records that a deployment has run, and keeps what an earlier call
+    /// recorded. No date means it is known to have run, not since when.
     fn record_first_run(
         &self,
         id: &DeploymentId,
-        at: DateTime<Utc>,
+        at: Option<DateTime<Utc>>,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
     fn get_by_id(
         &self,

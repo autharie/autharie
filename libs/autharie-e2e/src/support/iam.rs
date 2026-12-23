@@ -131,7 +131,7 @@ impl DeploymentRepository for InMemoryDeployments {
     async fn record_first_run(
         &self,
         _: &autharie_domain::deployments::DeploymentId,
-        _: chrono::DateTime<Utc>,
+        _: Option<chrono::DateTime<Utc>>,
     ) -> Result<(), CoreError> {
         Ok(())
     }
