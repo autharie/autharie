@@ -23,6 +23,7 @@ use tracing::{error, info, warn};
 
 use crate::domain::OperatorError;
 use crate::infrastructure::identity_instance;
+use crate::infrastructure::upgrade_backup::{BackupProgress, back_up};
 
 /// How long an upgrade may sit unhealthy before the controller stops retrying and marks it
 /// failed. Sized to cover a Keycloak/FerrisKey rolling restart plus a slow database migration
@@ -31,6 +32,11 @@ use crate::infrastructure::identity_instance;
 /// and rejected: the operator has no configuration plumbing today, and adding one for a single
 /// knob is out of scope for this fix.
 pub const UPGRADE_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+/// How long the backup taken before an upgrade may last. Together with `UPGRADE_DEADLINE` for
+/// the upgrade and again for its rollback, this stays under the 90 minutes after which the
+/// control plane gives up on an upgrade it has heard nothing about.
+pub const BACKUP_DEADLINE: Duration = Duration::from_secs(20 * 60);
 
 /// How long a structurally ready instance (right image, right replica counts) may fail to
 /// answer a health check before the controller concludes the product itself, not just the
@@ -122,6 +128,9 @@ enum RuntimeHealth {
 const STOPPED_REQUEUE: Duration = Duration::from_secs(30);
 
 const WAITING_FOR_START: &str = "Waiting for the instance to be started to continue the upgrade.";
+
+/// Also the marker of the stage: the clock of the upgrade itself starts when this one ends.
+const BACKING_UP: &str = "Taking a backup before the upgrade.";
 
 /// A stopped instance has no replica to be ready and none to answer a health check, so an
 /// upgrade left going would end, or roll back, for the wrong reason. It waits, with its
@@ -324,6 +333,62 @@ async fn reconcile(
         upgrade.spec.target_version.clone()
     };
 
+    let backs_up_first = !rolling_back
+        && instance.spec.version != desired_version
+        && current_status.previous_version.is_none()
+        && instance.spec.backup.is_some();
+    if backs_up_first {
+        let started_at = current_status
+            .started_at
+            .clone()
+            .unwrap_or_else(|| Time(Utc::now()));
+        let failure = match back_up(&context.client, &upgrade, &instance, &namespace).await? {
+            BackupProgress::Taken => None,
+            BackupProgress::Failed(reason) => Some(reason),
+            BackupProgress::UnderWay if elapsed_exceeds(&started_at, BACKUP_DEADLINE) => {
+                Some(format!(
+                    "the backup taken before it did not finish within {} minutes",
+                    BACKUP_DEADLINE.as_secs() / 60
+                ))
+            }
+            BackupProgress::UnderWay => {
+                let desired = IdentityInstanceUpgradeStatus {
+                    phase: Some(Phase::Updating),
+                    current_version: Some(instance.spec.version.clone()),
+                    target_version: Some(upgrade.spec.target_version.clone()),
+                    started_at: Some(started_at),
+                    message: Some(BACKING_UP.to_string()),
+                    ..current_status.clone()
+                };
+                patch_upgrade_status_if_changed(&context.client, &upgrades, &upgrade, desired)
+                    .await?;
+                return Ok(Action::requeue(Duration::from_secs(15)));
+            }
+        };
+
+        if let Some(reason) = failure {
+            warn!(upgrade = %name, instance = %instance_name, %reason, "upgrade not started");
+            // The conclusion first: Genesis reads it when it sees the instance settle.
+            patch_upgrade_status_if_changed(
+                &context.client,
+                &upgrades,
+                &upgrade,
+                refused(&upgrade, &instance, &current_status, reason),
+            )
+            .await?;
+            let touched =
+                instances
+                    .get(&instance_name)
+                    .await
+                    .map_err(|error| OperatorError::Kube {
+                        message: error.to_string(),
+                    })?;
+            patch_identity_instance_status_if_changed(&instances, &touched, Phase::Running, true)
+                .await?;
+            return Ok(Action::await_change());
+        }
+    }
+
     let mut spec_was_patched = false;
     let mut starting_version = None;
     let updated_instance = if instance.spec.version != desired_version {
@@ -385,6 +450,7 @@ async fn reconcile(
             started_at: current_status
                 .started_at
                 .clone()
+                .filter(|_| current_status.message.as_deref() != Some(BACKING_UP))
                 .or_else(|| Some(Time(Utc::now()))),
             completed_at: None,
             pending_cleanup: false,
@@ -1563,6 +1629,7 @@ mod tests {
 mod against_an_api_server {
     use std::sync::Mutex;
 
+    use autharie_crds::v1alpha::identity_instance::{BackupConfig, DatabaseMode};
     use autharie_crds::v1alpha::identity_instance_upgrade::{
         IdentityInstanceRef, IdentityInstanceUpgradeSpec,
     };
@@ -1582,13 +1649,18 @@ mod against_an_api_server {
 
     type Writes = Arc<Mutex<Vec<(String, Value)>>>;
 
-    /// Holds one instance and records what is written, except events.
-    fn api_server(instance: IdentityInstance) -> (Client, Writes) {
+    /// Holds one instance and `others`, by resource path, and records what is written,
+    /// except events.
+    fn api_server(
+        instance: IdentityInstance,
+        others: Vec<(&'static str, Value)>,
+    ) -> (Client, Writes) {
         let writes = Writes::default();
         let seen = writes.clone();
         let service = tower::service_fn(move |request: http::Request<Body>| {
             let seen = seen.clone();
             let instance = instance.clone();
+            let others = others.clone();
             async move {
                 let method = request.method().clone();
                 let path = request.uri().path().to_string();
@@ -1604,14 +1676,23 @@ mod against_an_api_server {
                         .unwrap()
                         .push((format!("{method} {resource}"), written));
                 }
-                let answer = if resource.starts_with("identityinstances/") {
-                    json!(instance)
+                let held = others.iter().find(|(path, _)| *path == resource);
+                let (code, answer) = if resource.starts_with("identityinstances/") {
+                    (200, json!(instance))
+                } else if resource.starts_with("identityinstanceupgrades/") {
+                    (200, json!(upgrade_to("0.0.0")))
+                } else if let Some((_, value)) = held {
+                    (200, value.clone())
+                } else if method == http::Method::GET {
+                    (
+                        404,
+                        json!({ "status": "Failure", "code": 404, "message": "", "reason": "NotFound" }),
+                    )
                 } else {
-                    json!(upgrade_to("0.0.0"))
+                    (201, serde_json::from_slice(&body).unwrap_or_default())
                 };
-                Ok::<_, kube::Error>(http::Response::new(Body::from(
-                    serde_json::to_vec(&answer).unwrap(),
-                )))
+                let body = Body::from(serde_json::to_vec(&answer).unwrap());
+                Ok::<_, kube::Error>(http::Response::builder().status(code).body(body).unwrap())
             }
         });
         (Client::new(service, "autharie-instances"), writes)
@@ -1659,7 +1740,7 @@ mod against_an_api_server {
 
     #[tokio::test]
     async fn an_upgrade_to_an_earlier_version_never_touches_the_instance() {
-        let (client, writes) = api_server(running("26.0.10"));
+        let (client, writes) = api_server(running("26.0.10"), Vec::new());
 
         pass(client, upgrade_to("26.0.9")).await;
 
@@ -1673,7 +1754,7 @@ mod against_an_api_server {
 
     #[tokio::test]
     async fn an_upgrade_to_a_later_version_moves_the_instance() {
-        let (client, writes) = api_server(running("26.0.9"));
+        let (client, writes) = api_server(running("26.0.9"), Vec::new());
 
         pass(client, upgrade_to("26.0.10")).await;
 
@@ -1681,6 +1762,179 @@ mod against_an_api_server {
         assert!(writes.iter().any(|(target, body)| {
             target == "PATCH identityinstances/instance-1" && body["spec"]["version"] == "26.0.10"
         }));
+    }
+
+    const DUMP: &str = "instance-1-dump-7f3c2a10";
+    const ARCHIVE: &str = "instance-1-pre-7f3c2a10";
+
+    fn backed_up(mode: DatabaseMode) -> IdentityInstance {
+        let mut instance = running("26.0.9");
+        instance.status = Some(IdentityInstanceStatus {
+            phase: Some(Phase::Upgrading),
+            ..Default::default()
+        });
+        instance.spec.database.mode = mode;
+        instance.spec.backup = Some(BackupConfig {
+            destination_path: "s3://backups/org-1/deployment-1".to_string(),
+            endpoint_url: None,
+            credentials_secret: "store".to_string(),
+            encryption: None,
+        });
+        instance
+    }
+
+    fn nightly_dump() -> (&'static str, Value) {
+        let pod = json!({ "spec": { "containers": [{ "name": "upload" }] } });
+        (
+            "cronjobs/instance-1-dump",
+            json!({
+                "metadata": { "name": "instance-1-dump" },
+                "spec": {
+                    "schedule": "0 2 * * *",
+                    "jobTemplate": { "spec": { "activeDeadlineSeconds": 3600, "template": pod } },
+                },
+            }),
+        )
+    }
+
+    fn job(status: Value) -> (&'static str, Value) {
+        (
+            "jobs/instance-1-dump-7f3c2a10",
+            json!({ "metadata": { "name": DUMP }, "status": status }),
+        )
+    }
+
+    fn archive(status: Value) -> (&'static str, Value) {
+        (
+            "identityinstancebackups/instance-1-pre-7f3c2a10",
+            json!({
+                "metadata": { "name": ARCHIVE },
+                "spec": { "identityInstanceRef": { "name": "instance-1" } },
+                "status": status,
+            }),
+        )
+    }
+
+    /// What one pass writes for an upgrade that is `minutes` into its backup.
+    async fn writes_of(
+        mode: DatabaseMode,
+        others: Vec<(&'static str, Value)>,
+        minutes: i64,
+    ) -> Vec<(String, Value)> {
+        let (client, writes) = api_server(backed_up(mode), others);
+        let mut upgrade = upgrade_to("26.0.10");
+        upgrade.status = Some(IdentityInstanceUpgradeStatus {
+            phase: Some(Phase::Updating),
+            started_at: Some(Time(
+                Utc::now() - k8s_openapi::chrono::Duration::minutes(minutes),
+            )),
+            message: Some(BACKING_UP.to_string()),
+            ..Default::default()
+        });
+        pass(client, upgrade).await;
+        let writes = writes.lock().unwrap();
+        writes.clone()
+    }
+
+    fn body_of<'a>(writes: &'a [(String, Value)], target: &str) -> Option<&'a Value> {
+        writes
+            .iter()
+            .rev()
+            .find(|(written, _)| written == target)
+            .map(|(_, body)| body)
+    }
+
+    const INSTANCE: &str = "PATCH identityinstances/instance-1";
+    const INSTANCE_STATUS: &str = "PATCH identityinstances/instance-1/status";
+    const UPGRADE_STATUS: &str = "PATCH identityinstanceupgrades/upgrade-1/status";
+
+    #[tokio::test]
+    async fn a_shared_database_is_dumped_before_the_version_moves() {
+        let writes = writes_of(DatabaseMode::Shared, vec![nightly_dump()], 0).await;
+
+        let job = body_of(&writes, "POST jobs").expect("a dump is started");
+        assert_eq!(job["metadata"]["name"], DUMP);
+        assert_eq!(job["metadata"]["ownerReferences"][0]["name"], "upgrade-1");
+        assert_eq!(job["spec"]["activeDeadlineSeconds"], 1200);
+        assert_eq!(body_of(&writes, INSTANCE), None);
+    }
+
+    #[tokio::test]
+    async fn a_database_of_its_own_is_archived_before_the_version_moves() {
+        let writes = writes_of(DatabaseMode::ManagedCluster, Vec::new(), 0).await;
+
+        let backup = body_of(&writes, "POST identityinstancebackups").expect("an archive");
+        assert_eq!(backup["metadata"]["name"], ARCHIVE);
+        assert_eq!(backup["spec"]["identityInstanceRef"]["name"], "instance-1");
+        assert_eq!(body_of(&writes, INSTANCE), None);
+    }
+
+    #[tokio::test]
+    async fn a_backup_still_running_is_neither_repeated_nor_overtaken() {
+        for (mode, held) in [
+            (DatabaseMode::Shared, job(json!({ "active": 1 }))),
+            (DatabaseMode::ManagedCluster, archive(json!({}))),
+        ] {
+            let writes = writes_of(mode, vec![held], 19).await;
+
+            assert!(writes.iter().all(|(target, _)| !target.starts_with("POST")));
+            assert_eq!(body_of(&writes, INSTANCE), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_version_moves_once_the_backup_is_taken_and_its_clock_starts_then() {
+        for (mode, held) in [
+            (DatabaseMode::Shared, job(json!({ "succeeded": 1 }))),
+            (
+                DatabaseMode::ManagedCluster,
+                archive(json!({ "stoppedAt": "2026-12-22T10:00:00Z" })),
+            ),
+        ] {
+            let writes = writes_of(mode, vec![held], 19).await;
+
+            let moved = body_of(&writes, INSTANCE).expect("the version moves");
+            assert_eq!(moved["spec"]["version"], "26.0.10");
+            let started: Time = serde_json::from_value(
+                body_of(&writes, UPGRADE_STATUS).unwrap()["status"]["startedAt"].clone(),
+            )
+            .unwrap();
+            assert!(!elapsed_exceeds(&started, Duration::from_secs(60)));
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_backup_the_version_stays_and_the_instance_goes_back_to_running() {
+        let failed = json!({ "conditions": [
+            { "type": "Failed", "status": "True", "message": "BackoffLimitExceeded" }
+        ]});
+        for (mode, held, minutes, why) in [
+            (
+                DatabaseMode::Shared,
+                vec![job(failed)],
+                5,
+                "BackoffLimitExceeded",
+            ),
+            (DatabaseMode::Shared, Vec::new(), 21, "20 minutes"),
+            (
+                DatabaseMode::ManagedCluster,
+                vec![archive(json!({ "error": "no WAL" }))],
+                5,
+                "no WAL",
+            ),
+        ] {
+            let writes = writes_of(mode, held, minutes).await;
+
+            assert_eq!(body_of(&writes, INSTANCE), None);
+            let concluded = &body_of(&writes, UPGRADE_STATUS).unwrap()["status"];
+            assert_eq!(concluded["outcome"], "rolled_back");
+            assert!(concluded["error"].as_str().unwrap().contains(why));
+            let settled = &body_of(&writes, INSTANCE_STATUS).expect("the instance settles");
+            assert_eq!(settled["status"]["phase"], "Running");
+            assert_eq!(settled["status"]["ready"], true);
+            let position = |target: &str| writes.iter().rposition(|(written, _)| written == target);
+            assert!(position(UPGRADE_STATUS) < position(INSTANCE_STATUS));
+        }
     }
 
     #[test]
