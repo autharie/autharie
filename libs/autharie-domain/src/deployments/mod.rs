@@ -7,7 +7,7 @@ pub mod power;
 pub mod reachability_history;
 use std::{fmt, str::FromStr};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -442,6 +442,14 @@ impl Deployment {
         true
     }
 
+    /// Whether a confirmed deletion has outlived its retention, so that the
+    /// purge may be emptying its archive.
+    pub fn past_retention(&self, retention: Duration, now: DateTime<Utc>) -> bool {
+        self.status == DeploymentStatus::Deleted
+            && retention > Duration::zero()
+            && self.updated_at < now - retention
+    }
+
     /// Records that the control plane could not hand the work over at all.
     ///
     /// Herald reports this when publishing failed, which is a failure the
@@ -862,6 +870,22 @@ pub(crate) mod tests {
         assert!(!subject.hand_off_to_data_plane(Utc::now()));
         assert!(!subject.fail_hand_off(Utc::now()));
         assert_eq!(subject.status, DeploymentStatus::Stopped);
+    }
+
+    #[test]
+    fn only_a_deletion_older_than_a_set_retention_is_past_it() {
+        let now = Utc::now();
+        let week = Duration::days(7);
+        let aged = |status, days| {
+            let mut subject = deployment(status);
+            subject.updated_at = now - Duration::days(days);
+            subject
+        };
+
+        assert!(aged(DeploymentStatus::Deleted, 8).past_retention(week, now));
+        assert!(!aged(DeploymentStatus::Deleted, 6).past_retention(week, now));
+        assert!(!aged(DeploymentStatus::Deleting, 8).past_retention(week, now));
+        assert!(!aged(DeploymentStatus::Deleted, 8).past_retention(Duration::zero(), now));
     }
 
     #[test]

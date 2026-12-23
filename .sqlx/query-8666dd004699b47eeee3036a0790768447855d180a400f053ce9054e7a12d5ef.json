@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM deployments d\n            WHERE d.id = $1\n              AND d.status = 'deleted'\n              AND d.updated_at < $2\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM backups b\n                  JOIN deployments restored ON restored.restored_from = b.id\n                  WHERE b.deployment_id = d.id\n                    AND restored.status IN ('pending', 'scheduling', 'in_progress')\n              )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8666dd004699b47eeee3036a0790768447855d180a400f053ce9054e7a12d5ef"
+}

@@ -773,14 +773,17 @@ async fn a_credential_used_by_a_live_deployment_is_in_use_spec_ccp_4() {
         deployments.update(stored).await?;
         let deleted = credentials.is_in_use(&credential).await?;
 
-        Ok((unused, used, deleting, deleted))
+        let removed = delete_credential(&tx, credential).await;
+        let kept = deployments.get_by_id(deployment_id).await?;
+
+        Ok((unused, used, deleting, deleted, removed, kept))
     })
     .await
     else {
         return;
     };
 
-    let (unused, used, deleting, deleted) = result.expect("the transaction ran");
+    let (unused, used, deleting, deleted, removed, kept) = result.expect("the transaction ran");
     assert!(!unused);
     assert!(used);
     assert!(
@@ -788,6 +791,53 @@ async fn a_credential_used_by_a_live_deployment_is_in_use_spec_ccp_4() {
         "a cluster being torn down still needs its credential"
     );
     assert!(!deleted);
+    assert_eq!(removed, Ok(()));
+    assert!(kept.is_some(), "the deployment is still in its retention");
+}
+
+async fn delete_credential(tx: &SharedTx<'_>, id: CloudCredentialId) -> Result<(), String> {
+    let mut guard = tx.lock().await;
+    sqlx::query("DELETE FROM cloud_credential_secrets WHERE id = $1")
+        .bind(id.0)
+        .execute(&mut ***guard)
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+#[tokio::test]
+async fn a_credential_a_live_deployment_needs_cannot_be_deleted() {
+    let Some(result) = run(async |tx| {
+        let (user, organisation) = seed_organisation(&tx).await?;
+        let credential = seed_credential(&tx, organisation).await?;
+        let deployment_id = DeploymentId(Uuid::new_v4());
+        let plane = customer_plane(organisation, deployment_id, credential);
+        PostgresDataPlaneRepository::new(&tx).save(&plane).await?;
+        PostgresDeploymentRepository::new(&tx)
+            .insert(deployment(
+                deployment_id,
+                organisation,
+                plane.id,
+                user,
+                Distribution::CustomerCloud {
+                    credential_id: credential,
+                    profile: profile(),
+                },
+            ))
+            .await?;
+
+        Ok(delete_credential(&tx, credential).await)
+    })
+    .await
+    else {
+        return;
+    };
+
+    let refused = result.expect("the transaction ran").expect_err("refused");
+    assert!(
+        refused.contains("deployments_held_credential_id_fkey"),
+        "{refused}"
+    );
 }
 
 #[tokio::test]
