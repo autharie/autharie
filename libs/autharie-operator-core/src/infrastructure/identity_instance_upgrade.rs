@@ -108,6 +108,7 @@ pub async fn run() -> Result<(), OperatorError> {
     });
 
     Controller::new(upgrades, watcher::Config::default())
+        .shutdown_on_signal()
         .run(reconcile, error_policy, context)
         .for_each(|_| async {})
         .await;

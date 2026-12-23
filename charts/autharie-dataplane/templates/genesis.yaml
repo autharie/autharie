@@ -8,6 +8,10 @@ metadata:
     app.kubernetes.io/component: genesis
 spec:
   replicas: {{ .Values.genesis.replicaCount }}
+  # Two versions of Genesis would apply two different resources for the same
+  # deployment. What the new one missed is waiting in the broker.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "autharie-dataplane.name" . }}
