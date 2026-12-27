@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use autharie_auth::Identity;
 use chrono::{DateTime, Duration, Utc};
@@ -30,7 +31,7 @@ use super::{
 const POSTMORTEM_WINDOW_DAYS: i64 = 30;
 
 fn actor_of(identity: &Identity) -> Result<OperatorSubject, CoreError> {
-    OperatorSubject::try_from(identity.id()).map_err(|_| CoreError::PermissionDenied {
+    OperatorSubject::from_str(identity.id()).map_err(|_| CoreError::PermissionDenied {
         reason: "only an operator can acknowledge a page".to_string(),
     })
 }

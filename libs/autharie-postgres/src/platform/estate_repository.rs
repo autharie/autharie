@@ -20,6 +20,7 @@ use autharie_macros::{repository, traced_queries};
 use autharie_persistence::SharedTx;
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
+use std::str::FromStr;
 use uuid::Uuid;
 
 #[derive(FromRow)]
@@ -81,9 +82,9 @@ impl EstateRow {
                 organisation_id: OrganisationId(self.organisation_id),
                 dataplane_id: DataPlaneId(self.dataplane_id),
                 name: DeploymentName(self.name),
-                kind: DeploymentKind::try_from(self.kind.as_str())?,
+                kind: DeploymentKind::from_str(self.kind.as_str())?,
                 version,
-                status: DeploymentStatus::try_from(self.status.as_str())?,
+                status: DeploymentStatus::from_str(self.status.as_str())?,
                 namespace: self.namespace,
                 environment: self.environment.parse()?,
                 offer: self.offer.as_deref().map(str::parse).transpose()?,

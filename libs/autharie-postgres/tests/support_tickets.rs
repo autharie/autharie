@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::str::FromStr;
 
 use autharie_auth::Identity;
 use autharie_domain::{
@@ -176,10 +177,10 @@ async fn a_deployment(
 fn command() -> CreateTicketCommand {
     CreateTicketCommand {
         scope: Scope::Organisation,
-        category: Category::try_from("outage").unwrap(),
+        category: Category::from_str("outage").unwrap(),
         severity: Severity::Blocked,
-        subject: Subject::try_from("It is down").unwrap(),
-        description: MessageBody::try_from("Since noon").unwrap(),
+        subject: Subject::from_str("It is down").unwrap(),
+        description: MessageBody::from_str("Since noon").unwrap(),
         application: None,
         context: BoundedJson::empty_object(),
         hints: BoundedJson::empty_array(),
@@ -187,7 +188,7 @@ fn command() -> CreateTicketCommand {
 }
 
 fn body(text: &str) -> MessageBody {
-    MessageBody::try_from(text).unwrap()
+    MessageBody::from_str(text).unwrap()
 }
 
 async fn count(tx: &SharedTx<'_>, sql: &str, id: Uuid) -> Result<i64, CoreError> {
@@ -423,7 +424,7 @@ async fn a_ticket_round_trips_with_its_scope_context_and_hints() {
         deployment.set(Some(owned));
         let mut asked = command();
         asked.scope = Scope::Deployment(owned);
-        asked.application = Some(Application::try_from("billing-ui").unwrap());
+        asked.application = Some(Application::from_str("billing-ui").unwrap());
         asked.context = BoundedJson::try_from(json!({"health": {"ok": false}})).unwrap();
         asked.hints = BoundedJson::try_from(json!(["restart"])).unwrap();
         let service = service(&tx);

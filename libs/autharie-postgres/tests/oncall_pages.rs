@@ -11,6 +11,7 @@ use autharie_persistence::with_tx;
 use autharie_postgres::oncall::PostgresOncallPageRepository;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sqlx::PgPool;
+use std::str::FromStr;
 use uuid::Uuid;
 
 mod support;
@@ -29,7 +30,7 @@ fn map_err(e: sqlx::Error) -> CoreError {
 }
 
 fn subject(name: &str) -> OperatorSubject {
-    OperatorSubject::try_from(name).expect("a subject")
+    OperatorSubject::from_str(name).expect("a subject")
 }
 
 async fn reset(pool: &PgPool) {

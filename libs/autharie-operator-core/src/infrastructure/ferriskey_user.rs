@@ -345,6 +345,7 @@ pub(super) async fn run<C: Caller>(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
     use std::sync::Mutex;
 
     use super::super::ferriskey_webhooks::ApiFailure;
@@ -388,7 +389,7 @@ mod tests {
     }
 
     fn operation(body: Value) -> IamOperation {
-        IamOperation::try_from(body.to_string().as_str()).unwrap()
+        IamOperation::from_str(body.to_string().as_str()).unwrap()
     }
 
     fn on(kind: &str) -> IamOperation {

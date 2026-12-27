@@ -17,6 +17,7 @@ use autharie_core::{
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -108,7 +109,7 @@ impl ParsedCreateDeploymentRequest {
         let unprocessable = |reason: String| ApiError::Unprocessable { reason };
 
         let kind =
-            DeploymentKind::try_from(request.kind.as_str()).map_err(|e| refused(e.to_string()))?;
+            DeploymentKind::from_str(request.kind.as_str()).map_err(|e| refused(e.to_string()))?;
 
         let version = Version::parse(&request.version).map_err(|e| refused(e.to_string()))?;
 

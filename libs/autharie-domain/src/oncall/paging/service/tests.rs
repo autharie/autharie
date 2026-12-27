@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use autharie_auth::User;
@@ -45,7 +46,7 @@ fn utc(text: &str) -> DateTime<Utc> {
 }
 
 fn sub(name: &str) -> OperatorSubject {
-    OperatorSubject::try_from(name).unwrap()
+    OperatorSubject::from_str(name).unwrap()
 }
 
 fn operator(id: &str) -> Identity {
@@ -197,7 +198,7 @@ impl ScheduleRepository for Schedule {
         Ok(subjects
             .iter()
             .filter(|subject| subject.as_str() == "alice")
-            .map(|subject| ((*subject).clone(), ChatUserId::try_from("1001").unwrap()))
+            .map(|subject| ((*subject).clone(), ChatUserId::from_str("1001").unwrap()))
             .collect())
     }
 
@@ -337,7 +338,7 @@ impl PageRepository for Pages {
 fn incident(severity: Severity, opened_at: DateTime<Utc>) -> Incident {
     NewIncident::new(
         IncidentId(Uuid::new_v4()),
-        IncidentTitle::try_from("Panne").unwrap(),
+        IncidentTitle::from_str("Panne").unwrap(),
         severity,
         opened_at,
     )
@@ -757,7 +758,7 @@ async fn the_handover_lists_the_sev3_incidents_kept_quiet_at_night() {
 async fn the_handover_lists_the_postmortems_still_due() {
     let mut done = incident(Severity::Sev1, utc("2027-03-01T10:00:00Z"));
     done.resolve(
-        IncidentText::try_from("fixed").unwrap(),
+        IncidentText::from_str("fixed").unwrap(),
         utc("2027-03-01T11:00:00Z"),
     )
     .unwrap();

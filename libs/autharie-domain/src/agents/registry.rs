@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -67,10 +68,10 @@ impl AgentClientId {
     }
 }
 
-impl TryFrom<&str> for AgentClientId {
-    type Error = AgentError;
+impl FromStr for AgentClientId {
+    type Err = AgentError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let well_formed = !value.is_empty()
             && value.chars().count() <= MAX_CLIENT_ID_CHARS
             && value
@@ -88,7 +89,7 @@ impl TryFrom<String> for AgentClientId {
     type Error = AgentError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+        Self::from_str(value.as_str())
     }
 }
 
@@ -196,7 +197,7 @@ impl ReportedClient {
             .map(|text| text.chars().take(MAX_NAME_CHARS).collect());
 
         Ok(Self {
-            client_id: AgentClientId::try_from(client_id)?,
+            client_id: AgentClientId::from_str(client_id)?,
             name,
             source,
             kind,
@@ -337,7 +338,7 @@ pub fn assemble(
         if known.contains(seen.as_str()) || access.deleted.contains(seen) {
             continue;
         }
-        let Ok(client_id) = AgentClientId::try_from(seen.as_str()) else {
+        let Ok(client_id) = AgentClientId::from_str(seen.as_str()) else {
             continue;
         };
         data.push(AgentClient {
@@ -610,7 +611,7 @@ impl ReportedCredential {
 
         Ok(Self {
             request_id,
-            client_id: AgentClientId::try_from(client_id)?,
+            client_id: AgentClientId::from_str(client_id)?,
             sealed: sealed.to_string(),
         })
     }
@@ -647,7 +648,7 @@ mod tests {
     }
 
     fn id(value: &str) -> AgentClientId {
-        AgentClientId::try_from(value).unwrap()
+        AgentClientId::from_str(value).unwrap()
     }
 
     fn at(seconds: i64) -> DateTime<Utc> {
@@ -753,9 +754,9 @@ mod tests {
     #[test]
     fn a_client_id_with_whitespace_quotes_or_nothing_is_refused() {
         for bad in ["", "a b", "a\"b", "a\nb"] {
-            assert!(AgentClientId::try_from(bad).is_err(), "{bad:?}");
+            assert!(AgentClientId::from_str(bad).is_err(), "{bad:?}");
         }
-        assert!(AgentClientId::try_from("https://app.example/client.json").is_ok());
+        assert!(AgentClientId::from_str("https://app.example/client.json").is_ok());
     }
 
     #[test]

@@ -79,10 +79,10 @@ impl Role {
     }
 }
 
-impl TryFrom<&str> for Role {
-    type Error = CoreError;
+impl FromStr for Role {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         Self::ALL
             .into_iter()
             .find(|role| role.as_str() == raw)
@@ -554,10 +554,10 @@ impl SwapState {
     }
 }
 
-impl TryFrom<&str> for SwapState {
-    type Error = CoreError;
+impl FromStr for SwapState {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         Self::ALL
             .into_iter()
             .find(|state| state.as_str() == raw)

@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -91,10 +92,10 @@ impl fmt::Display for ServerSlug {
     }
 }
 
-impl TryFrom<&str> for ServerSlug {
-    type Error = ServerError;
+impl FromStr for ServerSlug {
+    type Err = ServerError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let mut chars = value.chars();
         let well_formed = (2..=31).contains(&value.len())
             && chars.next().is_some_and(|c| c.is_ascii_lowercase())
@@ -114,7 +115,7 @@ impl TryFrom<String> for ServerSlug {
     type Error = ServerError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+        Self::from_str(value.as_str())
     }
 }
 
@@ -135,10 +136,10 @@ impl fmt::Display for CustomerServerUrl {
     }
 }
 
-impl TryFrom<&str> for CustomerServerUrl {
-    type Error = ServerError;
+impl FromStr for CustomerServerUrl {
+    type Err = ServerError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let refuse = |reason| ServerError::Url(reason);
 
         let value = value.trim();
@@ -187,7 +188,7 @@ impl TryFrom<String> for CustomerServerUrl {
     type Error = ServerError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+        Self::from_str(value.as_str())
     }
 }
 
@@ -350,9 +351,9 @@ impl ServerInput {
         enabled: Option<bool>,
     ) -> Result<Self, ServerError> {
         Ok(Self {
-            slug: Some(ServerSlug::try_from(slug)?),
+            slug: Some(ServerSlug::from_str(slug)?),
             name: parse_server_name(name)?,
-            url: CustomerServerUrl::try_from(url)?,
+            url: CustomerServerUrl::from_str(url)?,
             enabled: enabled.unwrap_or(true),
         })
     }
@@ -361,7 +362,7 @@ impl ServerInput {
         Ok(Self {
             slug: None,
             name: parse_server_name(name)?,
-            url: CustomerServerUrl::try_from(url)?,
+            url: CustomerServerUrl::from_str(url)?,
             enabled,
         })
     }
@@ -475,30 +476,30 @@ mod tests {
             "https://8.8.8.8/mcp",
             "https://[2606:4700:4700::1111]/mcp",
         ] {
-            assert_eq!(CustomerServerUrl::try_from(text).unwrap().as_str(), text);
+            assert_eq!(CustomerServerUrl::from_str(text).unwrap().as_str(), text);
         }
     }
 
     #[test]
     fn plain_http_credentials_and_fragments_are_refused() {
         assert_eq!(
-            CustomerServerUrl::try_from("http://tools.example.com/mcp"),
+            CustomerServerUrl::from_str("http://tools.example.com/mcp"),
             Err(ServerError::Url(UrlRefusal::NotHttps))
         );
         assert_eq!(
-            CustomerServerUrl::try_from("https://user:pw@x.example/"),
+            CustomerServerUrl::from_str("https://user:pw@x.example/"),
             Err(ServerError::Url(UrlRefusal::Credentials))
         );
         assert_eq!(
-            CustomerServerUrl::try_from("https://user@x.example/"),
+            CustomerServerUrl::from_str("https://user@x.example/"),
             Err(ServerError::Url(UrlRefusal::Credentials))
         );
         assert_eq!(
-            CustomerServerUrl::try_from("https://x.example/#top"),
+            CustomerServerUrl::from_str("https://x.example/#top"),
             Err(ServerError::Url(UrlRefusal::Fragment))
         );
         assert_eq!(
-            CustomerServerUrl::try_from("not a url"),
+            CustomerServerUrl::from_str("not a url"),
             Err(ServerError::Url(UrlRefusal::Unparseable))
         );
     }
@@ -518,7 +519,7 @@ mod tests {
             "https://2130706433/",
         ] {
             assert_eq!(
-                CustomerServerUrl::try_from(text),
+                CustomerServerUrl::from_str(text),
                 Err(ServerError::Url(UrlRefusal::PrivateAddress)),
                 "{text}"
             );
@@ -537,7 +538,7 @@ mod tests {
             "https://nas.home.arpa/",
             "https://printer.lan./",
         ] {
-            let refused = CustomerServerUrl::try_from(text);
+            let refused = CustomerServerUrl::from_str(text);
             assert!(
                 matches!(refused, Err(ServerError::Url(UrlRefusal::InternalHost))),
                 "{text}: {refused:?}"
@@ -550,7 +551,7 @@ mod tests {
         let long = format!("https://x.example/{}", "a".repeat(2100));
 
         assert_eq!(
-            CustomerServerUrl::try_from(long.as_str()),
+            CustomerServerUrl::from_str(long.as_str()),
             Err(ServerError::Url(UrlRefusal::TooLong))
         );
     }
@@ -558,7 +559,7 @@ mod tests {
     #[test]
     fn a_slug_is_a_short_lowercase_name_that_starts_with_a_letter() {
         for good in ["crm", "billing-v2", "ab", &"a".repeat(31)] {
-            assert_eq!(ServerSlug::try_from(good).unwrap().as_str(), good);
+            assert_eq!(ServerSlug::from_str(good).unwrap().as_str(), good);
         }
         for bad in [
             "",
@@ -573,7 +574,7 @@ mod tests {
             &"a".repeat(32),
         ] {
             assert_eq!(
-                ServerSlug::try_from(bad),
+                ServerSlug::from_str(bad),
                 Err(ServerError::SlugShape),
                 "{bad:?}"
             );
@@ -584,7 +585,7 @@ mod tests {
     fn the_names_of_the_built_in_servers_and_of_the_gateway_client_are_reserved() {
         for reserved in ["ferriskey", "autharie", "gateway"] {
             assert_eq!(
-                ServerSlug::try_from(reserved),
+                ServerSlug::from_str(reserved),
                 Err(ServerError::SlugReserved(reserved.to_string()))
             );
         }
@@ -694,9 +695,9 @@ mod tests {
         let server = CustomerServer {
             id: ServerId(Uuid::nil()),
             deployment_id: DeploymentId(Uuid::nil()),
-            slug: ServerSlug::try_from("crm").unwrap(),
+            slug: ServerSlug::from_str("crm").unwrap(),
             name: "CRM".into(),
-            url: CustomerServerUrl::try_from("https://x.example/mcp").unwrap(),
+            url: CustomerServerUrl::from_str("https://x.example/mcp").unwrap(),
             enabled: true,
             mcp_url: None,
             discovery: None,

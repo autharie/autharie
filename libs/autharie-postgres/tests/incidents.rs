@@ -19,6 +19,7 @@ use autharie_postgres::{
     oncall::PostgresOncallEventRepository, signals::PostgresSignalRepository,
 };
 use chrono::{DateTime, Duration, SubsecRound, Utc};
+use std::str::FromStr;
 use uuid::Uuid;
 
 mod support;
@@ -82,7 +83,7 @@ fn operator(id: &str) -> Identity {
 
 fn command(title: &str) -> OpenIncident {
     OpenIncident {
-        title: IncidentTitle::try_from(title).expect("a title"),
+        title: IncidentTitle::from_str(title).expect("a title"),
         severity: Severity::Sev2,
         description: None,
         subject: None,
@@ -92,7 +93,7 @@ fn command(title: &str) -> OpenIncident {
 }
 
 fn text(raw: &str) -> IncidentText {
-    IncidentText::try_from(raw).expect("a text")
+    IncidentText::from_str(raw).expect("a text")
 }
 
 fn signal(key: &str) -> Signal {
@@ -625,7 +626,7 @@ async fn publishing_a_postmortem_is_idempotent_and_refused_while_open() {
         assert!(matches!(early, Err(CoreError::IncidentRefused { .. })));
 
         resolve(&service, &view, now()).await;
-        let url = PostmortemUrl::try_from("https://wiki.example/pm")?;
+        let url = PostmortemUrl::from_str("https://wiki.example/pm")?;
         service
             .publish_postmortem(operator("alice"), id, Some(url), now())
             .await?;

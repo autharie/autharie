@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::sync::Arc;
 
 use autharie_crds::v1alpha::identity_instance::{
@@ -143,7 +144,7 @@ where
             return Ok(());
         }
         ensure_unexpired(&request.expires_at, now)?;
-        let operation = IamOperation::try_from(request.operation.as_str())?;
+        let operation = IamOperation::from_str(request.operation.as_str())?;
         let key = sealing_key(&request.sealing_key)?;
 
         let result = self

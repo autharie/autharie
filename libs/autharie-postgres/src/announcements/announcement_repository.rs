@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -45,13 +46,13 @@ impl TryFrom<StoredAction> for Action {
 
     fn try_from(stored: StoredAction) -> Result<Self, Self::Error> {
         Ok(Self {
-            label: ActionLabel::try_from(stored.label.as_str())?,
+            label: ActionLabel::from_str(stored.label.as_str())?,
             target: match stored.target {
                 StoredTarget::Url { url } => {
-                    ActionTarget::Url(AnnouncementLink::try_from(url.as_str())?)
+                    ActionTarget::Url(AnnouncementLink::from_str(url.as_str())?)
                 }
                 StoredTarget::Page { page } => {
-                    ActionTarget::Page(ConsolePage::try_from(page.as_str())?)
+                    ActionTarget::Page(ConsolePage::from_str(page.as_str())?)
                 }
             },
         })
@@ -134,7 +135,7 @@ impl AnnouncementRow {
         let image = self
             .image_key
             .as_deref()
-            .map(ImageKey::try_from)
+            .map(ImageKey::from_str)
             .transpose()
             .map_err(invalid)?;
         let audience = match self.audience.as_str() {
@@ -154,7 +155,7 @@ impl AnnouncementRow {
 
         Ok(Announcement {
             id: AnnouncementId(self.id),
-            title: AnnouncementTitle::try_from(self.title.as_str()).map_err(invalid)?,
+            title: AnnouncementTitle::from_str(self.title.as_str()).map_err(invalid)?,
             category: self.category.parse().map_err(invalid)?,
             important: self.important,
             image,
@@ -746,12 +747,12 @@ mod tests {
         .unwrap();
         let actions = [
             Action {
-                label: ActionLabel::try_from("Read").unwrap(),
-                target: ActionTarget::Url(AnnouncementLink::try_from("https://a.fr/x").unwrap()),
+                label: ActionLabel::from_str("Read").unwrap(),
+                target: ActionTarget::Url(AnnouncementLink::from_str("https://a.fr/x").unwrap()),
             },
             Action {
-                label: ActionLabel::try_from("Open").unwrap(),
-                target: ActionTarget::Page(ConsolePage::try_from("deployment.backups").unwrap()),
+                label: ActionLabel::from_str("Open").unwrap(),
+                target: ActionTarget::Page(ConsolePage::from_str("deployment.backups").unwrap()),
             },
         ];
 

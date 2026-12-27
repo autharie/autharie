@@ -86,10 +86,10 @@ impl fmt::Display for DeploymentKind {
     }
 }
 
-impl TryFrom<&str> for DeploymentKind {
-    type Error = CoreError;
+impl FromStr for DeploymentKind {
+    type Err = CoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_lowercase().as_str() {
             "ferriskey" => Ok(Self::Ferriskey),
             "keycloak" => Ok(Self::Keycloak),
@@ -143,10 +143,10 @@ impl fmt::Display for DeploymentStatus {
     }
 }
 
-impl TryFrom<&str> for DeploymentStatus {
-    type Error = CoreError;
+impl FromStr for DeploymentStatus {
+    type Err = CoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_lowercase().as_str() {
             "pending" => Ok(Self::Pending),
             "scheduling" => Ok(Self::Scheduling),
@@ -716,7 +716,7 @@ pub(crate) mod tests {
     fn deleted_round_trips_through_its_string_form() {
         assert_eq!(DeploymentStatus::Deleted.to_string(), "deleted");
         assert!(matches!(
-            DeploymentStatus::try_from("deleted"),
+            DeploymentStatus::from_str("deleted"),
             Ok(DeploymentStatus::Deleted)
         ));
     }
@@ -894,11 +894,11 @@ pub(crate) mod tests {
         assert_eq!(DeploymentKind::Keycloak.to_string(), "keycloak");
 
         assert!(matches!(
-            DeploymentKind::try_from("ferriskey"),
+            DeploymentKind::from_str("ferriskey"),
             Ok(DeploymentKind::Ferriskey)
         ));
         assert!(matches!(
-            DeploymentKind::try_from("KEYCLOAK"),
+            DeploymentKind::from_str("KEYCLOAK"),
             Ok(DeploymentKind::Keycloak)
         ));
     }
@@ -913,15 +913,15 @@ pub(crate) mod tests {
         assert_eq!(DeploymentStatus::Deleting.to_string(), "deleting");
 
         assert!(matches!(
-            DeploymentStatus::try_from("in_progress"),
+            DeploymentStatus::from_str("in_progress"),
             Ok(DeploymentStatus::InProgress)
         ));
         assert!(matches!(
-            DeploymentStatus::try_from("FAILED"),
+            DeploymentStatus::from_str("FAILED"),
             Ok(DeploymentStatus::Failed)
         ));
         assert!(matches!(
-            DeploymentStatus::try_from("DELETING"),
+            DeploymentStatus::from_str("DELETING"),
             Ok(DeploymentStatus::Deleting)
         ));
     }

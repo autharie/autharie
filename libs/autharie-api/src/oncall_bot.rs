@@ -1,6 +1,7 @@
 use autharie_auth::{Actor, Identity, OPERATOR_ROLE, User};
 use autharie_core::oncall::links::{ChatActor, OperatorSubject};
 use axum::http::{HeaderMap, Method};
+use std::str::FromStr;
 
 use crate::MiddlewareError;
 
@@ -108,7 +109,7 @@ pub fn admit_oncall_bot(
     let actor = header
         .to_str()
         .ok()
-        .and_then(|value| ChatActor::try_from(value).ok())
+        .and_then(|value| ChatActor::from_str(value).ok())
         .ok_or(MiddlewareError::MalformedActingHeader)?;
 
     if admits_acting(method, path) {
@@ -449,8 +450,8 @@ mod tests {
 
     #[test]
     fn the_acting_identity_is_the_operator_with_the_bot_as_agent() {
-        let actor = ChatActor::try_from("discord:42").unwrap();
-        let subject = OperatorSubject::try_from("op-1").unwrap();
+        let actor = ChatActor::from_str("discord:42").unwrap();
+        let subject = OperatorSubject::from_str("op-1").unwrap();
 
         let identity = acting_identity(&bot(), &actor, &subject);
 

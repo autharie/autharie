@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use std::str::FromStr;
 use uuid::Uuid;
 
 use autharie_domain::{
@@ -27,7 +28,7 @@ fn corrupt(what: &str) -> CoreError {
 }
 
 fn subject(raw: &str) -> Result<OperatorSubject, CoreError> {
-    OperatorSubject::try_from(raw).map_err(|_| corrupt("subject"))
+    OperatorSubject::from_str(raw).map_err(|_| corrupt("subject"))
 }
 
 struct PageRow {

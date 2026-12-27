@@ -1,6 +1,7 @@
 pub mod ports;
 pub mod service;
 
+use std::str::FromStr;
 use std::{fmt, net::IpAddr};
 
 use chrono::{DateTime, Duration, Utc};
@@ -213,10 +214,10 @@ impl DomainStatus {
     }
 }
 
-impl TryFrom<&str> for DomainStatus {
-    type Error = ();
+impl FromStr for DomainStatus {
+    type Err = ();
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "pending" => Ok(Self::Pending),
             "verified" => Ok(Self::Verified),

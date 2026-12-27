@@ -1,4 +1,5 @@
 use std::fmt::{self, Write};
+use std::str::FromStr;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
@@ -30,10 +31,10 @@ impl PostmortemUrl {
     }
 }
 
-impl TryFrom<&str> for PostmortemUrl {
-    type Error = CoreError;
+impl FromStr for PostmortemUrl {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let url = raw.trim();
         let web = url.starts_with("https://") || url.starts_with("http://");
         if !web || url.chars().count() > URL_MAX || url.chars().any(char::is_whitespace) {
@@ -208,7 +209,7 @@ mod tests {
     }
 
     fn who_is(name: &str) -> OperatorSubject {
-        OperatorSubject::try_from(name).unwrap()
+        OperatorSubject::from_str(name).unwrap()
     }
 
     fn signal() -> Signal {
@@ -229,7 +230,7 @@ mod tests {
     fn incident(resolved: bool) -> Incident {
         let new = NewIncident::new(
             IncidentId(Uuid::nil()),
-            IncidentTitle::try_from("Heartbeat lost").unwrap(),
+            IncidentTitle::from_str("Heartbeat lost").unwrap(),
             Severity::Sev1,
             utc("2026-12-20T14:00:00Z"),
         )
@@ -243,7 +244,7 @@ mod tests {
                 .unwrap();
             incident
                 .resolve(
-                    IncidentText::try_from("Restarted the agent, ping @everyone").unwrap(),
+                    IncidentText::from_str("Restarted the agent, ping @everyone").unwrap(),
                     utc("2026-12-20T15:05:00Z"),
                 )
                 .unwrap();
@@ -353,7 +354,7 @@ Restarted the agent, ping @\u{200B}everyone
     fn an_incident_nobody_took_has_no_acknowledgement() {
         let mut open = incident(false);
         open.resolve(
-            IncidentText::try_from("self healed").unwrap(),
+            IncidentText::from_str("self healed").unwrap(),
             utc("2026-12-20T14:10:00Z"),
         )
         .unwrap();
@@ -367,10 +368,10 @@ Restarted the agent, ping @\u{200B}everyone
 
     #[test]
     fn a_url_is_an_http_link_without_spaces() {
-        assert!(PostmortemUrl::try_from("https://wiki.example/pm-7").is_ok());
-        assert!(PostmortemUrl::try_from("ftp://wiki.example").is_err());
-        assert!(PostmortemUrl::try_from("https://wiki.example/a b").is_err());
-        assert!(PostmortemUrl::try_from(&format!("https://{}", "a".repeat(2048))[..]).is_err());
+        assert!(PostmortemUrl::from_str("https://wiki.example/pm-7").is_ok());
+        assert!(PostmortemUrl::from_str("ftp://wiki.example").is_err());
+        assert!(PostmortemUrl::from_str("https://wiki.example/a b").is_err());
+        assert!(PostmortemUrl::from_str(&format!("https://{}", "a".repeat(2048))[..]).is_err());
     }
 
     #[test]

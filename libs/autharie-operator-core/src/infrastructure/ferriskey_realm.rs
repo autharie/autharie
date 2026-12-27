@@ -58,6 +58,7 @@ pub(super) async fn create<C: Caller>(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
     use std::sync::Mutex;
 
     use serde_json::{Value, json};
@@ -107,7 +108,7 @@ mod tests {
 
     fn display() -> DisplayName {
         let raw = r#"{"type":"realms.create","name":"x","display_name":"Acme Santé"}"#;
-        match crate::domain::iam::IamOperation::try_from(raw) {
+        match crate::domain::iam::IamOperation::from_str(raw) {
             Ok(crate::domain::iam::IamOperation::RealmsCreate {
                 display_name: Some(display),
                 ..

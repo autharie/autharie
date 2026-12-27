@@ -392,6 +392,7 @@ mod tests {
     };
     use chrono::Duration;
     use serde_json::json;
+    use std::str::FromStr;
 
     use super::*;
     use crate::test_helpers::app_state;
@@ -405,7 +406,7 @@ mod tests {
     fn announcement() -> Announcement {
         Announcement::draft(
             AnnouncementId(Uuid::from_u128(1)),
-            AnnouncementTitle::try_from("Title").unwrap(),
+            AnnouncementTitle::from_str("Title").unwrap(),
             AnnouncementCategory::Improvement,
             Points::try_from(vec![
                 domain::Point::parse("rocket", "Faster", "Starts sooner.").unwrap(),
@@ -418,7 +419,7 @@ mod tests {
 
     fn action(target: domain::ActionTarget) -> domain::Action {
         domain::Action {
-            label: ActionLabel::try_from("Open").unwrap(),
+            label: ActionLabel::from_str("Open").unwrap(),
             target,
         }
     }
@@ -470,7 +471,7 @@ mod tests {
         let written = serde_json::to_value(AnnouncementView::from(Announcement {
             important: true,
             action: Some(action(domain::ActionTarget::Page(
-                ConsolePage::try_from("deployment.backups").unwrap(),
+                ConsolePage::from_str("deployment.backups").unwrap(),
             ))),
             audience: domain::Audience::Organisations(vec![OrganisationId(Uuid::from_u128(7))]),
             published_at: Some(at()),
@@ -500,7 +501,7 @@ mod tests {
 
     #[test]
     fn an_image_is_named_by_the_path_it_is_read_at() {
-        let key = domain::ImageKey::try_from("0123456789abcdef0123456789abcdef").unwrap();
+        let key = domain::ImageKey::from_str("0123456789abcdef0123456789abcdef").unwrap();
         let with_image = Announcement {
             image: Some(key),
             ..announcement()
@@ -525,13 +526,13 @@ mod tests {
     fn the_v1_panel_still_finds_a_body_and_a_link() {
         let with_url = AnnouncementView::from(Announcement {
             action: Some(action(domain::ActionTarget::Url(
-                AnnouncementLink::try_from("https://autharie.fr/docs").unwrap(),
+                AnnouncementLink::from_str("https://autharie.fr/docs").unwrap(),
             ))),
             ..announcement()
         });
         let with_page = AnnouncementView::from(Announcement {
             action: Some(action(domain::ActionTarget::Page(
-                ConsolePage::try_from("deployment.backups").unwrap(),
+                ConsolePage::from_str("deployment.backups").unwrap(),
             ))),
             ..announcement()
         });

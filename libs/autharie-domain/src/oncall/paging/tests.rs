@@ -1,4 +1,5 @@
 use chrono::Duration;
+use std::str::FromStr;
 
 use super::*;
 
@@ -9,7 +10,7 @@ fn utc(text: &str) -> DateTime<Utc> {
 }
 
 fn sub(name: &str) -> OperatorSubject {
-    OperatorSubject::try_from(name).unwrap()
+    OperatorSubject::from_str(name).unwrap()
 }
 
 const PARIS: Tz = chrono_tz::Europe::Paris;

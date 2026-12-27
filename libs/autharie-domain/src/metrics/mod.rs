@@ -1,5 +1,6 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::ToSchema;
 
 use crate::{CoreError, deployments::DeploymentId};
@@ -37,10 +38,10 @@ impl std::fmt::Display for MetricKind {
     }
 }
 
-impl TryFrom<&str> for MetricKind {
-    type Error = CoreError;
+impl FromStr for MetricKind {
+    type Err = CoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "requests" => Ok(Self::Requests),
             "token_events" => Ok(Self::TokenEvents),
@@ -194,7 +195,7 @@ mod tests {
             MetricKind::ActiveUsers,
         ] {
             let name = metric.to_string();
-            assert_eq!(MetricKind::try_from(name.as_str()).expect("known"), metric);
+            assert_eq!(MetricKind::from_str(name.as_str()).expect("known"), metric);
         }
     }
 
@@ -203,7 +204,7 @@ mod tests {
     /// plausible metric and carrying the wrong series onward.
     #[test]
     fn an_unknown_metric_name_is_reported_rather_than_guessed() {
-        assert!(MetricKind::try_from("sign_ins").is_err());
+        assert!(MetricKind::from_str("sign_ins").is_err());
     }
 
     #[test]

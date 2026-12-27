@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -103,7 +104,7 @@ async fn seeded() -> Memory {
 }
 
 fn client(value: &str) -> AgentClientId {
-    AgentClientId::try_from(value).unwrap()
+    AgentClientId::from_str(value).unwrap()
 }
 
 fn jwk() -> SealingJwk {

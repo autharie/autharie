@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::{fmt, future::Future};
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
@@ -122,10 +123,10 @@ impl DumpRestoreStatus {
     }
 }
 
-impl TryFrom<&str> for DumpRestoreStatus {
-    type Error = CoreError;
+impl FromStr for DumpRestoreStatus {
+    type Err = CoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "requested" => Ok(Self::Requested),
             "succeeded" => Ok(Self::Succeeded),
@@ -286,11 +287,11 @@ mod tests {
             DumpRestoreStatus::Failed,
         ] {
             assert_eq!(
-                DumpRestoreStatus::try_from(status.as_str()).unwrap(),
+                DumpRestoreStatus::from_str(status.as_str()).unwrap(),
                 status
             );
         }
-        assert!(DumpRestoreStatus::try_from("done").is_err());
+        assert!(DumpRestoreStatus::from_str("done").is_err());
     }
 
     #[test]

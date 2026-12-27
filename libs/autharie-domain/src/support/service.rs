@@ -279,6 +279,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
     use std::sync::{Arc, Mutex};
 
     use chrono::{DateTime, Utc};
@@ -524,18 +525,18 @@ mod tests {
     fn command() -> CreateTicketCommand {
         CreateTicketCommand {
             scope: Scope::Deployment(DeploymentId(Uuid::from_u128(5))),
-            category: Category::try_from("outage").unwrap(),
+            category: Category::from_str("outage").unwrap(),
             severity: Severity::Blocked,
-            subject: Subject::try_from("It is down").unwrap(),
-            description: MessageBody::try_from("Since noon").unwrap(),
-            application: Some(Application::try_from("billing-ui").unwrap()),
+            subject: Subject::from_str("It is down").unwrap(),
+            description: MessageBody::from_str("Since noon").unwrap(),
+            application: Some(Application::from_str("billing-ui").unwrap()),
             context: BoundedJson::empty_object(),
             hints: BoundedJson::empty_array(),
         }
     }
 
     fn body(text: &str) -> MessageBody {
-        MessageBody::try_from(text).unwrap()
+        MessageBody::from_str(text).unwrap()
     }
 
     async fn opened(

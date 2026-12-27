@@ -1,4 +1,5 @@
 use std::num::NonZeroU64;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
@@ -78,9 +79,9 @@ impl BackupRow {
             id: BackupId(self.id),
             deployment_id,
             organisation_id,
-            release: ReleaseId::new(DeploymentKind::try_from(self.kind.as_str())?, version),
+            release: ReleaseId::new(DeploymentKind::from_str(self.kind.as_str())?, version),
             postgres_major: PostgresMajor(self.postgres_major.unsigned_abs()),
-            method: BackupMethod::try_from(self.method.as_str())?,
+            method: BackupMethod::from_str(self.method.as_str())?,
             protection: protection_from_row(
                 self.id,
                 &self.protection,

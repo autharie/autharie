@@ -5,6 +5,7 @@ pub mod service;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -1662,10 +1663,10 @@ fn default_page_size() -> u32 {
     DEFAULT_PAGE_SIZE
 }
 
-impl TryFrom<&str> for IamOperation {
-    type Error = IamError;
+impl FromStr for IamOperation {
+    type Err = IamError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let parsed: RawOperation = serde_json::from_str(raw).map_err(|_| {
             IamError::rejected("the request names an operation that does not exist")
         })?;
@@ -2046,7 +2047,7 @@ mod tests {
     const ID: &str = "0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a11";
 
     fn list(page: u32, limit: u32) -> IamOperation {
-        IamOperation::try_from(
+        IamOperation::from_str(
             format!(r#"{{"type":"applications.list","page":{page},"limit":{limit}}}"#).as_str(),
         )
         .expect("parsed")
@@ -2054,7 +2055,7 @@ mod tests {
 
     #[test]
     fn a_list_without_page_or_limit_takes_the_defaults() {
-        let operation = IamOperation::try_from(r#"{"type":"applications.list"}"#).unwrap();
+        let operation = IamOperation::from_str(r#"{"type":"applications.list"}"#).unwrap();
 
         assert_eq!(
             operation,
@@ -2097,8 +2098,8 @@ mod tests {
 
     #[test]
     fn a_search_term_is_trimmed_and_a_blank_one_is_no_search() {
-        let kept = IamOperation::try_from(r#"{"type":"applications.list","search":"  web  "}"#);
-        let blank = IamOperation::try_from(r#"{"type":"applications.list","search":"   "}"#);
+        let kept = IamOperation::from_str(r#"{"type":"applications.list","search":"  web  "}"#);
+        let blank = IamOperation::from_str(r#"{"type":"applications.list","search":"   "}"#);
 
         let Ok(IamOperation::ApplicationsList { search, .. }) = kept else {
             panic!("a list");
@@ -2113,7 +2114,7 @@ mod tests {
     #[test]
     fn a_search_term_never_reaches_a_log_line() {
         let operation =
-            IamOperation::try_from(r#"{"type":"applications.list","search":"jane.doe"}"#).unwrap();
+            IamOperation::from_str(r#"{"type":"applications.list","search":"jane.doe"}"#).unwrap();
 
         assert!(!format!("{operation:?}").contains("jane.doe"));
     }
@@ -2126,14 +2127,14 @@ mod tests {
         );
 
         assert!(matches!(
-            IamOperation::try_from(raw.as_str()),
+            IamOperation::from_str(raw.as_str()),
             Err(IamError::Rejected { .. })
         ));
     }
 
     #[test]
     fn a_get_carries_the_application_uuid() {
-        let operation = IamOperation::try_from(
+        let operation = IamOperation::from_str(
             format!(r#"{{"type":"applications.get","id":"{ID}"}}"#).as_str(),
         )
         .unwrap();
@@ -2149,7 +2150,7 @@ mod tests {
     #[test]
     fn issuing_admin_access_takes_no_parameters() {
         assert_eq!(
-            IamOperation::try_from(r#"{"type":"admin_access.issue"}"#).unwrap(),
+            IamOperation::from_str(r#"{"type":"admin_access.issue"}"#).unwrap(),
             IamOperation::AdminAccessIssue
         );
     }
@@ -2157,7 +2158,7 @@ mod tests {
     #[test]
     fn issuing_an_admin_user_carries_a_valid_email() {
         assert_eq!(
-            IamOperation::try_from(r#"{"type":"admin_user.issue","email":"alice@acme.test"}"#)
+            IamOperation::from_str(r#"{"type":"admin_user.issue","email":"alice@acme.test"}"#)
                 .unwrap(),
             IamOperation::AdminUserIssue {
                 email: AdminEmail::parse("alice@acme.test").unwrap()
@@ -2169,14 +2170,14 @@ mod tests {
             r#"{"type":"admin_user.issue","email":"a b@acme.test"}"#,
             r#"{"type":"admin_user.issue","email":"@acme.test"}"#,
         ] {
-            assert!(IamOperation::try_from(raw).is_err(), "{raw}");
+            assert!(IamOperation::from_str(raw).is_err(), "{raw}");
         }
     }
 
     #[test]
     fn spec_realms_create_r7_the_operator_reads_the_name_and_the_display_name() {
         assert_eq!(
-            IamOperation::try_from(
+            IamOperation::from_str(
                 r#"{"type":"realms.create","name":"partners","display_name":" Acme "}"#
             )
             .unwrap(),
@@ -2186,7 +2187,7 @@ mod tests {
             }
         );
         assert!(matches!(
-            IamOperation::try_from(r#"{"type":"realms.create","name":"p","display_name":" "}"#),
+            IamOperation::from_str(r#"{"type":"realms.create","name":"p","display_name":" "}"#),
             Ok(IamOperation::RealmsCreate {
                 display_name: None,
                 ..
@@ -2199,13 +2200,13 @@ mod tests {
             r#"{"type":"realms.create","name":"../master"}"#,
             r#"{"type":"realms.create","name":"p","display_name":"a\nb"}"#,
         ] {
-            assert!(IamOperation::try_from(raw).is_err(), "{raw}");
+            assert!(IamOperation::from_str(raw).is_err(), "{raw}");
         }
     }
 
     #[test]
     fn a_realm_name_and_a_display_name_never_reach_a_log_line() {
-        let operation = IamOperation::try_from(
+        let operation = IamOperation::from_str(
             r#"{"type":"realms.create","name":"partners","display_name":"Acme Santé"}"#,
         )
         .unwrap();
@@ -2234,14 +2235,14 @@ mod tests {
             "",
         ] {
             assert!(
-                matches!(IamOperation::try_from(raw), Err(IamError::Rejected { .. })),
+                matches!(IamOperation::from_str(raw), Err(IamError::Rejected { .. })),
                 "{raw}"
             );
         }
     }
 
     fn user(kind: &str) -> IamOperation {
-        IamOperation::try_from(format!(r#"{{"type":"users.{kind}","id":"{ID}"}}"#).as_str())
+        IamOperation::from_str(format!(r#"{{"type":"users.{kind}","id":"{ID}"}}"#).as_str())
             .expect("parsed")
     }
 
@@ -2250,7 +2251,7 @@ mod tests {
         let id = Uuid::parse_str(ID).unwrap();
 
         assert_eq!(
-            IamOperation::try_from(r#"{"type":"users.list"}"#).unwrap(),
+            IamOperation::from_str(r#"{"type":"users.list"}"#).unwrap(),
             IamOperation::UsersList {
                 page: PageNumber::clamped(1),
                 limit: PageSize::clamped(DEFAULT_PAGE_SIZE),
@@ -2259,7 +2260,7 @@ mod tests {
         );
         assert_eq!(user("get"), IamOperation::UsersGet { id });
         assert_eq!(
-            IamOperation::try_from(
+            IamOperation::from_str(
                 r#"{"type":"users.create","email":" a@b.test ","firstname":" Ann ","lastname":" "}"#
             )
             .unwrap(),
@@ -2270,7 +2271,7 @@ mod tests {
             }
         );
         assert_eq!(
-            IamOperation::try_from(
+            IamOperation::from_str(
                 format!(r#"{{"type":"users.set_enabled","id":"{ID}","enabled":false}}"#).as_str()
             )
             .unwrap(),
@@ -2291,7 +2292,7 @@ mod tests {
     #[test]
     fn a_user_list_is_clamped_and_a_bad_user_body_is_refused() {
         let IamOperation::UsersList { page, limit, .. } =
-            IamOperation::try_from(r#"{"type":"users.list","page":0,"limit":900,"search":" jo "}"#)
+            IamOperation::from_str(r#"{"type":"users.list","page":0,"limit":900,"search":" jo "}"#)
                 .unwrap()
         else {
             panic!("a list");
@@ -2305,18 +2306,18 @@ mod tests {
             r#"{"type":"users.create","email":"a@b.test","firstname":"a\nb"}"#,
             r#"{"type":"users.set_enabled","id":"0b9ad3c4-4a5f-4c3b-8d57-0b2d6d9e1a11"}"#,
         ] {
-            assert!(IamOperation::try_from(raw).is_err(), "{raw}");
+            assert!(IamOperation::from_str(raw).is_err(), "{raw}");
         }
         let long = format!(
             r#"{{"type":"users.create","email":"a@b.test","lastname":"{}"}}"#,
             "x".repeat(MAX_DISPLAY_NAME_CHARS + 1)
         );
-        assert!(IamOperation::try_from(long.as_str()).is_err());
+        assert!(IamOperation::from_str(long.as_str()).is_err());
     }
 
     #[test]
     fn a_user_email_and_names_never_reach_a_log_line() {
-        let operation = IamOperation::try_from(
+        let operation = IamOperation::from_str(
             r#"{"type":"users.create","email":"alice@acme.test","firstname":"Alice","lastname":"Martin"}"#,
         )
         .unwrap();
@@ -2328,7 +2329,7 @@ mod tests {
     }
 
     fn app(body: Value) -> Result<IamOperation, IamError> {
-        IamOperation::try_from(body.to_string().as_str())
+        IamOperation::from_str(body.to_string().as_str())
     }
 
     #[test]
@@ -2626,7 +2627,7 @@ mod tests {
     }
 
     fn role(body: Value) -> Result<IamOperation, IamError> {
-        IamOperation::try_from(body.to_string().as_str())
+        IamOperation::from_str(body.to_string().as_str())
     }
 
     #[test]
@@ -2770,7 +2771,7 @@ mod tests {
     }
 
     fn organisation(body: Value) -> Result<IamOperation, IamError> {
-        IamOperation::try_from(body.to_string().as_str())
+        IamOperation::from_str(body.to_string().as_str())
     }
 
     #[test]
@@ -2939,7 +2940,7 @@ mod tests {
     }
 
     fn template(body: Value) -> Result<IamOperation, IamError> {
-        IamOperation::try_from(body.to_string().as_str())
+        IamOperation::from_str(body.to_string().as_str())
     }
 
     #[test]

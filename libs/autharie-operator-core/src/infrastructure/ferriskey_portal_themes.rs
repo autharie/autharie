@@ -466,6 +466,7 @@ pub(super) async fn run<C: Caller>(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
     use std::sync::Mutex;
 
     use super::*;
@@ -718,7 +719,7 @@ mod tests {
     }
 
     fn op(body: Value) -> IamOperation {
-        IamOperation::try_from(body.to_string().as_str()).unwrap()
+        IamOperation::from_str(body.to_string().as_str()).unwrap()
     }
 
     fn out(result: &IamResult) -> Value {
@@ -1143,7 +1144,7 @@ mod tests {
 
             assert!(
                 matches!(
-                    IamOperation::try_from(body.to_string().as_str()),
+                    IamOperation::from_str(body.to_string().as_str()),
                     Err(IamError::Rejected { .. })
                 ),
                 "{name}"
@@ -1303,7 +1304,7 @@ mod tests {
         });
 
         assert!(matches!(
-            IamOperation::try_from(body.to_string().as_str()),
+            IamOperation::from_str(body.to_string().as_str()),
             Err(IamError::Rejected { .. })
         ));
     }

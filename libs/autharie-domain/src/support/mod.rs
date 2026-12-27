@@ -91,10 +91,10 @@ macro_rules! bounded_text {
             }
         }
 
-        impl TryFrom<&str> for $name {
-            type Error = SupportError;
+        impl FromStr for $name {
+            type Err = SupportError;
 
-            fn try_from(value: &str) -> Result<Self, Self::Error> {
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
                 trimmed_within($field, value, $max).map(Self)
             }
         }
@@ -103,7 +103,7 @@ macro_rules! bounded_text {
             type Error = SupportError;
 
             fn try_from(value: String) -> Result<Self, Self::Error> {
-                Self::try_from(value.as_str())
+                Self::from_str(value.as_str())
             }
         }
     };
@@ -124,10 +124,10 @@ impl TicketReference {
     }
 }
 
-impl TryFrom<&str> for TicketReference {
-    type Error = SupportError;
+impl FromStr for TicketReference {
+    type Err = SupportError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let digits = value.strip_prefix("AUT-").unwrap_or_default();
 
         if digits.len() < 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -145,7 +145,7 @@ impl TryFrom<String> for TicketReference {
     type Error = SupportError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+        Self::from_str(value.as_str())
     }
 }
 
@@ -660,16 +660,16 @@ mod tests {
         let at = Utc::now();
         Ticket {
             id: TicketId(Uuid::from_u128(1)),
-            reference: TicketReference::try_from("AUT-000123").unwrap(),
+            reference: TicketReference::from_str("AUT-000123").unwrap(),
             organisation_id: OrganisationId(Uuid::from_u128(2)),
             requester: Requester {
                 id: UserId(Uuid::from_u128(3)),
                 name: "Ada".to_string(),
             },
             scope: Scope::Organisation,
-            category: Category::try_from("billing").unwrap(),
+            category: Category::from_str("billing").unwrap(),
             severity: Severity::Question,
-            subject: Subject::try_from("s").unwrap(),
+            subject: Subject::from_str("s").unwrap(),
             status,
             application: None,
             context: BoundedJson::empty_object(),
@@ -681,18 +681,18 @@ mod tests {
 
     #[test]
     fn a_subject_is_trimmed_and_bounded() {
-        assert_eq!(Subject::try_from("  hi ").unwrap().as_str(), "hi");
-        assert!(Subject::try_from("   ").is_err());
+        assert_eq!(Subject::from_str("  hi ").unwrap().as_str(), "hi");
+        assert!(Subject::from_str("   ").is_err());
         assert!(Subject::try_from("a".repeat(200)).is_ok());
         assert!(Subject::try_from("a".repeat(201)).is_err());
-        assert_eq!(invalid_field(Subject::try_from("").unwrap_err()), "subject");
+        assert_eq!(invalid_field(Subject::from_str("").unwrap_err()), "subject");
     }
 
     #[test]
     fn a_message_holds_up_to_ten_thousand_characters() {
         assert!(MessageBody::try_from("é".repeat(10_000)).is_ok());
         assert!(MessageBody::try_from("é".repeat(10_001)).is_err());
-        assert!(MessageBody::try_from("").is_err());
+        assert!(MessageBody::from_str("").is_err());
     }
 
     #[test]
@@ -701,15 +701,15 @@ mod tests {
         assert!(Category::try_from("a".repeat(61)).is_err());
         assert!(Application::try_from("a".repeat(100)).is_ok());
         assert!(Application::try_from("a".repeat(101)).is_err());
-        assert!(Application::try_from(" ").is_err());
+        assert!(Application::from_str(" ").is_err());
     }
 
     #[test]
     fn a_reference_reads_aut_then_digits() {
-        assert!(TicketReference::try_from("AUT-000123").is_ok());
-        assert!(TicketReference::try_from("AUT-1234567").is_ok());
+        assert!(TicketReference::from_str("AUT-000123").is_ok());
+        assert!(TicketReference::from_str("AUT-1234567").is_ok());
         for value in ["", "AUT-", "AUT-123", "AUT-12345a", "aut-000123", "000123"] {
-            assert!(TicketReference::try_from(value).is_err(), "{value:?}");
+            assert!(TicketReference::from_str(value).is_err(), "{value:?}");
         }
     }
 
@@ -807,7 +807,7 @@ mod tests {
             ticket_id: ticket.id,
             author_kind: AuthorKind::Customer,
             author_name: "Ada".to_string(),
-            body: MessageBody::try_from("help").unwrap(),
+            body: MessageBody::from_str("help").unwrap(),
             triage: None,
             created_at: ticket.created_at,
         };

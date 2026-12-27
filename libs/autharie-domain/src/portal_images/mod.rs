@@ -4,6 +4,7 @@ pub mod service;
 mod svg;
 
 use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -81,10 +82,10 @@ impl fmt::Display for PortalImageKey {
     }
 }
 
-impl TryFrom<&str> for PortalImageKey {
-    type Error = PortalImageError;
+impl FromStr for PortalImageKey {
+    type Err = PortalImageError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let well_formed = value.len() == KEY_LENGTH
             && value
                 .bytes()
@@ -263,7 +264,7 @@ mod tests {
     fn a_key_is_32_lowercase_hex_characters_and_never_the_same_twice() {
         let key = PortalImageKey::generate();
 
-        assert_eq!(PortalImageKey::try_from(key.as_str()), Ok(key.clone()));
+        assert_eq!(PortalImageKey::from_str(key.as_str()), Ok(key.clone()));
         assert_ne!(key, PortalImageKey::generate());
         assert_eq!(key.path(), format!("/portal-images/{key}"));
         assert_eq!(key.object_key(), format!("portal/{key}"));
@@ -277,7 +278,7 @@ mod tests {
             "../../etc/passwd/0123456789abcdef",
         ] {
             assert_eq!(
-                PortalImageKey::try_from(refused),
+                PortalImageKey::from_str(refused),
                 Err(PortalImageError::NotFound),
                 "{refused}"
             );

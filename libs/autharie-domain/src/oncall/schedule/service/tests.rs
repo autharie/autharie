@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use autharie_auth::User;
@@ -225,12 +226,12 @@ fn seeded() -> Store {
         .links
         .lock()
         .unwrap()
-        .push((sub("carol"), ChatUserId::try_from("4242").unwrap()));
+        .push((sub("carol"), ChatUserId::from_str("4242").unwrap()));
     store
         .links
         .lock()
         .unwrap()
-        .push((sub("alice"), ChatUserId::try_from("1111").unwrap()));
+        .push((sub("alice"), ChatUserId::from_str("1111").unwrap()));
     store
 }
 
@@ -295,7 +296,7 @@ async fn an_unlinked_discord_account_is_not_found() {
     let (service, _, _) = service(seeded());
     let request = OverrideRequest {
         role: Role::Primary,
-        person: PersonRef::Discord(ChatUserId::try_from("999").unwrap()),
+        person: PersonRef::Discord(ChatUserId::from_str("999").unwrap()),
         starts_at: utc("2027-03-03T00:00:00Z"),
         ends_at: utc("2027-03-04T00:00:00Z"),
         reason: None,
@@ -315,7 +316,7 @@ async fn an_override_by_discord_id_is_stored_and_audited() {
     let (service, _, audit) = service(store.clone());
     let request = OverrideRequest {
         role: Role::Primary,
-        person: PersonRef::Discord(ChatUserId::try_from("4242").unwrap()),
+        person: PersonRef::Discord(ChatUserId::from_str("4242").unwrap()),
         starts_at: utc("2027-03-03T00:00:00Z"),
         ends_at: utc("2027-03-04T00:00:00Z"),
         reason: Some("congé".to_string()),

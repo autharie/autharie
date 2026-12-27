@@ -103,10 +103,10 @@ impl fmt::Display for BackupMethod {
     }
 }
 
-impl TryFrom<&str> for BackupMethod {
-    type Error = CoreError;
+impl FromStr for BackupMethod {
+    type Err = CoreError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "logical" => Ok(Self::Logical),
             "physical" => Ok(Self::Physical),

@@ -5,6 +5,7 @@ pub mod ports;
 pub mod service;
 
 use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -97,10 +98,10 @@ impl AnnouncementTitle {
     }
 }
 
-impl TryFrom<&str> for AnnouncementTitle {
-    type Error = AnnouncementError;
+impl FromStr for AnnouncementTitle {
+    type Err = AnnouncementError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         trimmed_within("title", value, MAX_TITLE_LENGTH).map(Self)
     }
 }
@@ -319,7 +320,7 @@ mod tests {
     fn draft() -> Announcement {
         Announcement::draft(
             AnnouncementId(Uuid::from_u128(1)),
-            AnnouncementTitle::try_from("t").unwrap(),
+            AnnouncementTitle::from_str("t").unwrap(),
             AnnouncementCategory::New,
             Points::try_from(vec![Point::parse("star", "p", "t").unwrap()]).unwrap(),
             now(),
@@ -328,27 +329,27 @@ mod tests {
 
     #[test]
     fn a_title_is_trimmed() {
-        let title = AnnouncementTitle::try_from("  Hello  ").unwrap();
+        let title = AnnouncementTitle::from_str("  Hello  ").unwrap();
 
         assert_eq!(title.as_str(), "Hello");
     }
 
     #[test]
     fn an_empty_or_blank_title_is_refused() {
-        assert!(AnnouncementTitle::try_from("").is_err());
-        assert!(AnnouncementTitle::try_from("   \n\t ").is_err());
+        assert!(AnnouncementTitle::from_str("").is_err());
+        assert!(AnnouncementTitle::from_str("   \n\t ").is_err());
     }
 
     #[test]
     fn a_title_holds_120_characters_counted_after_trimming() {
-        assert!(AnnouncementTitle::try_from("a".repeat(120).as_str()).is_ok());
-        assert!(AnnouncementTitle::try_from(format!("  {}  ", "é".repeat(120)).as_str()).is_ok());
-        assert!(AnnouncementTitle::try_from("🎉".repeat(121).as_str()).is_err());
+        assert!(AnnouncementTitle::from_str("a".repeat(120).as_str()).is_ok());
+        assert!(AnnouncementTitle::from_str(format!("  {}  ", "é".repeat(120)).as_str()).is_ok());
+        assert!(AnnouncementTitle::from_str("🎉".repeat(121).as_str()).is_err());
     }
 
     #[test]
     fn a_refusal_names_the_field() {
-        let refused = AnnouncementTitle::try_from("").unwrap_err();
+        let refused = AnnouncementTitle::from_str("").unwrap_err();
 
         assert!(refused.to_string().starts_with("title:"));
         assert_eq!(invalid_field(refused), "title");

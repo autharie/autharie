@@ -316,6 +316,7 @@ impl FerriskeyIamPort for KubeFerriskeyIam {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
     use std::sync::Mutex;
 
     use serde_json::json;
@@ -395,11 +396,11 @@ mod tests {
         if let Some(term) = search {
             operation["search"] = json!(term);
         }
-        IamOperation::try_from(operation.to_string().as_str()).unwrap()
+        IamOperation::from_str(operation.to_string().as_str()).unwrap()
     }
 
     fn get_operation() -> IamOperation {
-        IamOperation::try_from(
+        IamOperation::from_str(
             json!({ "type": "applications.get", "id": APP })
                 .to_string()
                 .as_str(),

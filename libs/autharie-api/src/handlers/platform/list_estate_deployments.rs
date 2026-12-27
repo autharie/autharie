@@ -11,6 +11,7 @@ use axum::{
 };
 use axum_extra::routing::TypedPath;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -95,7 +96,7 @@ impl EstateDeploymentsQuery {
         let status = self
             .status
             .as_deref()
-            .map(DeploymentStatus::try_from)
+            .map(DeploymentStatus::from_str)
             .transpose()
             .map_err(|_| {
                 refused(format!(

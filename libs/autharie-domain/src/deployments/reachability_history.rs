@@ -162,7 +162,7 @@ pub fn availability(
     };
 
     UptimeWindow {
-        uptime_percent: (observed > 0).then(|| 100.0 * (1.0 - down as f64 / observed as f64)),
+        uptime_percent: (observed > 0).then_some(100.0 * (1.0 - down as f64 / observed as f64)),
         covers_full_window,
     }
 }

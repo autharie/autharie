@@ -1,6 +1,7 @@
 use autharie_domain::dataplane::value_objects::DeploymentResources;
 use chrono::{DateTime, Utc, Weekday};
 use sqlx::FromRow;
+use std::str::FromStr;
 use uuid::Uuid;
 
 use autharie_domain::{
@@ -68,8 +69,8 @@ struct DeploymentRow {
 
 impl DeploymentRow {
     fn into_deployment(self) -> Result<Deployment, CoreError> {
-        let kind = DeploymentKind::try_from(self.kind.as_str())?;
-        let status = DeploymentStatus::try_from(self.status.as_str())?;
+        let kind = DeploymentKind::from_str(self.kind.as_str())?;
+        let status = DeploymentStatus::from_str(self.status.as_str())?;
         // Parsed rather than wrapped: the column is NOT NULL and checked
         // since the semver migration, so a row that fails here means the
         // schema and the domain have drifted apart, and saying so beats

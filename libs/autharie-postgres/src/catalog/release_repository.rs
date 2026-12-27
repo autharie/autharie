@@ -35,7 +35,7 @@ struct ReleaseRow {
 
 impl ReleaseRow {
     fn into_release(self) -> Result<Release, CoreError> {
-        let kind = DeploymentKind::try_from(self.kind.as_str())?;
+        let kind = DeploymentKind::from_str(self.kind.as_str())?;
         let version = Version::parse(&self.version).map_err(|e| {
             CoreError::InternalError(format!(
                 "release {} {} has an unreadable version: {e}",

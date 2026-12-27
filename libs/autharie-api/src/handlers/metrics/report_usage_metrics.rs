@@ -10,6 +10,7 @@ use axum::{
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{errors::ApiError, response::Response, state::AppState};
@@ -79,7 +80,7 @@ pub async fn report_usage_metrics_handler(
         .points
         .iter()
         .map(|point| {
-            MetricKind::try_from(point.metric.as_str())
+            MetricKind::from_str(point.metric.as_str())
                 .map(|metric| {
                     RecordMetricBucketCommand::new(deployment_id, metric, point.bucket, point.value)
                 })

@@ -19,6 +19,7 @@ use axum::{
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -206,12 +207,12 @@ impl From<IncidentViewPage> for ListIncidentsResponse {
 
 fn open_command(request: OpenIncidentRequest) -> Result<OpenIncident, ApiError> {
     Ok(OpenIncident {
-        title: IncidentTitle::try_from(request.title.as_str())?,
+        title: IncidentTitle::from_str(request.title.as_str())?,
         severity: request.severity.parse::<Severity>()?,
         description: request
             .description
             .as_deref()
-            .map(IncidentText::try_from)
+            .map(IncidentText::from_str)
             .transpose()?,
         subject: request.subject.map(SignalSubject::from),
         signals: request.signal_ids.into_iter().map(SignalId).collect(),
@@ -421,7 +422,7 @@ pub async fn add_incident_note_handler(
     Extension(identity): Extension<Identity>,
     Json(request): Json<AddNoteRequest>,
 ) -> Result<Response<IncidentView>, ApiError> {
-    let text = IncidentText::try_from(request.text.as_str())?;
+    let text = IncidentText::from_str(request.text.as_str())?;
     let source = request
         .source
         .map(|source| NoteSource::new(&source.author, source.written_at))
@@ -461,7 +462,7 @@ pub async fn resolve_incident_handler(
     Extension(identity): Extension<Identity>,
     Json(request): Json<ResolveIncidentRequest>,
 ) -> Result<Response<IncidentView>, ApiError> {
-    let summary = IncidentText::try_from(request.summary.as_str())?;
+    let summary = IncidentText::from_str(request.summary.as_str())?;
 
     let view = state
         .service
@@ -532,7 +533,7 @@ pub async fn publish_incident_postmortem_handler(
     let url = request
         .url
         .as_deref()
-        .map(PostmortemUrl::try_from)
+        .map(PostmortemUrl::from_str)
         .transpose()?;
 
     let view = state
@@ -636,7 +637,7 @@ pub async fn open_incident_from_signal_handler(
     Extension(identity): Extension<Identity>,
     Json(request): Json<OpenIncidentFromSignalRequest>,
 ) -> Result<Response<IncidentView>, ApiError> {
-    let title = IncidentTitle::try_from(request.title.as_str())?;
+    let title = IncidentTitle::from_str(request.title.as_str())?;
     let severity = request.severity.parse::<Severity>()?;
 
     let view = state
