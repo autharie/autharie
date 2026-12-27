@@ -69,10 +69,10 @@ external store wins over the in-chart one, so pointing at a real bucket does
 not require disabling anything twice.
 */}}
 {{- define "autharie-control-plane.objectStoreEndpoint" -}}
-{{- if .Values.rustfs.enabled -}}
-{{- printf "http://%s-rustfs.%s.svc.cluster.local:9000" (include "autharie-control-plane.fullname" .) .Release.Namespace -}}
-{{- else -}}
+{{- if .Values.objectStore.endpoint -}}
 {{ .Values.objectStore.endpoint }}
+{{- else if .Values.rustfs.enabled -}}
+{{- printf "http://%s-rustfs.%s.svc.cluster.local:9000" (include "autharie-control-plane.fullname" .) .Release.Namespace -}}
 {{- end -}}
 {{- end }}
 

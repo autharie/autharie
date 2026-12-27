@@ -24,6 +24,7 @@ Decisions taken on 2026-12-13:
 - A cluster built for `ProvisionTarget::Platform` is installed with `objectStore.enabled: true`, the control plane's endpoint, region and credentials. [unit test on the values]
 - A customer cloud cluster never receives the object store credentials. [unit test]
 - When the control plane has archiving disabled (empty bucket), no cluster receives an object store. [unit test]
+- A platform build whose cluster could not reach the object store is refused before the provider creates anything: no endpoint, or one that only resolves inside the control plane's cluster. [unit test on the bootstrapper and on both provisioners]
 - The credentials never appear in a log line or an error. [test, as the existing bootstrap secrets]
 
 ## Design
@@ -45,6 +46,8 @@ Decisions taken on 2026-12-13:
 - `@spec-dparch-3` Scenario: archives disabled (empty bucket). Then no build gets `objectStore`.
 - `@spec-dparch-4` Scenario: `helm template` with both credentials set renders a secret named `autharie-object-store` with `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY`. Without them, no secret is rendered.
 - `@spec-dparch-5` Scenario: a bootstrap failure. Then no log line or error carries the secret access key.
+- `@spec-dparch-6` Scenario: archives configured with an internal endpoint, or none. Then a platform build is refused with a reason, and a customer cloud build is not.
+- `@spec-dparch-7` Scenario: the bootstrapper refuses a target. Then neither provisioner calls its provider.
 
 ## Operations (production, by Nathael)
 
@@ -61,7 +64,7 @@ Decisions taken on 2026-12-13:
 | Item | Owner |
 | --- | --- |
 | The instances ask for `encryption: AES256` (server side encryption). Not verified that Scaleway Object Storage accepts that header. Check with one archive before switching. | Nathael |
-| Until step 4, the control plane endpoint is the RustFS inside its own cluster: a cluster built in between gets an endpoint it cannot reach, and its archives fail (deployments start). | accepted |
+| Until step 4, the control plane endpoint is the RustFS inside its own cluster: a cluster built in between could not reach it. | the build is refused, so no Dev, Starter or Launch cluster can be created until then |
 | Every platform cluster holds a key that can read every archive in the bucket. | accepted until the per-cluster key issue |
 
 ## Verify (exit)

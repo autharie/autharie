@@ -259,6 +259,7 @@ pub(crate) struct Bootstrapped {
 pub(crate) struct FakeBootstrapper {
     inventory: FakeInventory,
     calls: Arc<Mutex<Vec<Bootstrapped>>>,
+    refusing: bool,
 }
 
 impl FakeBootstrapper {
@@ -266,6 +267,14 @@ impl FakeBootstrapper {
         Self {
             inventory,
             calls: Arc::default(),
+            refusing: false,
+        }
+    }
+
+    pub(crate) fn refusing(inventory: FakeInventory) -> Self {
+        Self {
+            refusing: true,
+            ..Self::new(inventory)
         }
     }
 
@@ -304,6 +313,13 @@ impl FakeBootstrapper {
 }
 
 impl ClusterBootstrapper for FakeBootstrapper {
+    fn check(&self, _: BootstrapTarget) -> Result<(), CoreError> {
+        if self.refusing {
+            return Err(CoreError::InternalError("refused".to_string()));
+        }
+        Ok(())
+    }
+
     async fn bootstrap(&self, request: BootstrapRequest) -> Result<HeraldBinding, CoreError> {
         let client_id = format!("herald-{}", request.data_plane_id);
         self.calls

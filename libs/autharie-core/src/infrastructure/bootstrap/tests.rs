@@ -13,6 +13,7 @@ use autharie_domain::{
         credential::SecretString,
         herald_identity::{HeraldBinding, MintedHeraldIdentity},
         ports::{HeraldBindingStore, HeraldIdentityProvisioner},
+        provisioner::ProvisionError,
         value_objects::{DataPlaneId, Region},
     },
     organisation::OrganisationId,
@@ -861,6 +862,100 @@ async fn no_build_gets_an_object_store_when_archiving_is_disabled() {
         let values = chart_values(config(), target).await;
 
         assert!(values.get("objectStore").is_none(), "{values}");
+    }
+}
+
+fn config_archiving_to(endpoint: Option<&str>) -> HelmConfig {
+    HelmConfig {
+        archives: Some(ArchiveStore {
+            endpoint: endpoint.map(str::to_string),
+            ..archives()
+        }),
+        ..config()
+    }
+}
+
+const DEV: BootstrapTarget = BootstrapTarget::Platform {
+    provider: Provider::Ovh,
+    blueprint: ClusterBlueprint::Dev,
+};
+
+/// @spec-dparch-6
+#[tokio::test]
+async fn a_platform_build_is_refused_when_its_cluster_cannot_reach_the_archives() {
+    for endpoint in [
+        Some("http://autharie-rustfs.autharie.svc.cluster.local:9000"),
+        Some("http://autharie-rustfs.autharie.svc.cluster.local.:9000"),
+        Some("http://autharie-rustfs.autharie.svc:9000"),
+        Some("https://AUTHARIE-RUSTFS.autharie.SVC"),
+        Some("http://rustfs:9000"),
+        Some("http://localhost:9800"),
+        Some("http://127.0.0.1:9800"),
+        Some("http://[::1]:9800"),
+        Some("http://0.0.0.0:9800"),
+        Some("rustfs:9000"),
+        Some("s3.fr-par.scw.cloud"),
+        Some("  "),
+        Some(""),
+        None,
+    ] {
+        let identities = Identities::new();
+        let bindings = Bindings::new();
+        let runner = FakeRunner::answering(0, "");
+        let bootstrapper = HelmBootstrapper::with_runner(
+            &identities,
+            &bindings,
+            &runner,
+            config_archiving_to(endpoint),
+        );
+
+        for refused in [
+            bootstrapper.check(DEV),
+            bootstrapper.bootstrap(request_for(DEV)).await.map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    refused,
+                    Err(CoreError::Provision(ProvisionError::ArchivesUnreachable(_)))
+                ),
+                "{endpoint:?}: {refused:?}"
+            );
+        }
+        assert!(runner.seen.lock().unwrap().is_empty(), "{endpoint:?}");
+        assert!(bindings.bound.lock().unwrap().is_empty(), "{endpoint:?}");
+    }
+}
+
+/// @spec-dparch-6
+#[test]
+fn a_build_that_can_reach_its_archives_or_has_none_is_accepted() {
+    let identities = Identities::new();
+    let bindings = Bindings::new();
+    let runner = FakeRunner::answering(0, "");
+    let internal = Some("http://autharie-rustfs.autharie.svc.cluster.local:9000");
+
+    for (config, target) in [
+        (
+            config_archiving_to(Some("https://s3.fr-par.scw.cloud")),
+            DEV,
+        ),
+        (
+            config_archiving_to(Some("https://s3.rbx.io.cloud.ovh.net")),
+            DEV,
+        ),
+        (
+            config_archiving_to(Some("https://svc.example.com:9000")),
+            DEV,
+        ),
+        (config_archiving_to(Some("http://203.0.113.7:9000")), DEV),
+        (config(), DEV),
+        (config_archiving_to(internal), BootstrapTarget::Customer),
+    ] {
+        let endpoint = config.archives.as_ref().and_then(|a| a.endpoint.clone());
+        let accepted =
+            HelmBootstrapper::with_runner(&identities, &bindings, &runner, config).check(target);
+
+        assert!(accepted.is_ok(), "{endpoint:?}: {accepted:?}");
     }
 }
 

@@ -405,10 +405,7 @@ impl<I: ClusterInventory, B: ClusterBootstrapper> OvhKubeProvisioner<I, B> {
                 owner: build.owner,
                 region: build.region.clone(),
                 kubeconfig: SecretString::new(kubeconfig.content),
-                target: BootstrapTarget::Platform {
-                    provider: Provider::Ovh,
-                    blueprint: build.blueprint,
-                },
+                target: bootstrap_target(build.blueprint),
             })
             .await?;
 
@@ -535,6 +532,13 @@ fn platform_build(
     }
 }
 
+fn bootstrap_target(blueprint: ClusterBlueprint) -> BootstrapTarget {
+    BootstrapTarget::Platform {
+        provider: Provider::Ovh,
+        blueprint,
+    }
+}
+
 fn unavailable(reason: &str) -> CoreError {
     CoreError::ProvisioningUnavailable {
         reason: reason.to_string(),
@@ -573,6 +577,7 @@ fn failure(step: &str, error: OvhError) -> CoreError {
 impl<I: ClusterInventory, B: ClusterBootstrapper> ClusterProvisioner for OvhKubeProvisioner<I, B> {
     async fn provision(&self, request: ProvisionRequest) -> Result<ProvisionedCluster, CoreError> {
         let (blueprint, shape) = platform_build(&request.target)?;
+        self.bootstrapper.check(bootstrap_target(blueprint))?;
         let build = Build {
             id: &request.data_plane_id,
             owner: request.owner,

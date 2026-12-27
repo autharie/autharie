@@ -29,6 +29,10 @@ pub struct BootstrapRequest {
 
 #[cfg_attr(test, mockall::automock)]
 pub trait ClusterBootstrapper: Send + Sync {
+    /// Refuses a target `bootstrap` would refuse. A provisioner asks before it
+    /// creates anything the provider bills.
+    fn check(&self, target: BootstrapTarget) -> Result<(), CoreError>;
+
     fn bootstrap(
         &self,
         request: BootstrapRequest,
