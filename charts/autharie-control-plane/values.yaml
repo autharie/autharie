@@ -122,6 +122,27 @@ postgresql:
   # equal to the limit: without them Postgres is the first pod evicted when its
   # node runs short of memory. Changing them restarts the database.
   resources: {}
+  # Continuous archiving of this database and a base backup on a schedule, to
+  # a bucket outside the cluster. Not `objectStore` below: its key is copied
+  # into every cluster the control plane builds, and must not open this one.
+  #
+  # Watch the first archive: while archiving fails, Postgres keeps its WAL and
+  # fills its volume.
+  backup:
+    enabled: false
+    # s3://<bucket>/<path>
+    destinationPath: ""
+    endpoint: ""
+    # The folder under destinationPath, the cluster's name when empty. A
+    # database created anew refuses to archive into a folder that already
+    # holds one: give it another name.
+    serverName: ""
+    # Six fields, seconds first, in UTC.
+    schedule: "0 0 2 * * *"
+    retentionPolicy: 30d
+    existingSecret: ""
+    existingSecretAccessKeyKey: access-key
+    existingSecretSecretKeyKey: secret-key
 
 # Where backup archives are written.
 #
