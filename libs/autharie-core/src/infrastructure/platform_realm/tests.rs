@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -201,7 +202,7 @@ fn directory(base_url: String) -> FerrisKeyOperatorDirectory {
 }
 
 fn subject() -> OperatorSubject {
-    OperatorSubject::try_from("u-7").unwrap()
+    OperatorSubject::from_str("u-7").unwrap()
 }
 
 fn roles(status: u16, body: &str) -> Script {

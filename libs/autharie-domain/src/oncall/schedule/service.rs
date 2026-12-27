@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use autharie_auth::Identity;
 use chrono::{DateTime, Duration, Utc};
@@ -35,7 +36,7 @@ fn no_rotation() -> CoreError {
 }
 
 fn actor_of(identity: &Identity) -> Result<OperatorSubject, CoreError> {
-    OperatorSubject::try_from(identity.id()).map_err(|_| CoreError::PermissionDenied {
+    OperatorSubject::from_str(identity.id()).map_err(|_| CoreError::PermissionDenied {
         reason: "only an operator can change the on-call schedule".to_string(),
     })
 }

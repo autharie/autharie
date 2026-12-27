@@ -13,6 +13,7 @@ use axum::{
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::Deserialize;
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -80,9 +81,9 @@ impl TryFrom<PersonRefRequest> for PersonRef {
     fn try_from(request: PersonRefRequest) -> Result<Self, Self::Error> {
         match (request.subject, request.discord_user_id) {
             (Some(subject), None) => {
-                Ok(Self::Subject(OperatorSubject::try_from(subject.as_str())?))
+                Ok(Self::Subject(OperatorSubject::from_str(subject.as_str())?))
             }
-            (None, Some(user)) => Ok(Self::Discord(ChatUserId::try_from(user.as_str())?)),
+            (None, Some(user)) => Ok(Self::Discord(ChatUserId::from_str(user.as_str())?)),
             _ => Err(ApiError::BadRequest {
                 reason: "a person is named by exactly one of subject and discord_user_id"
                     .to_string(),
@@ -116,7 +117,7 @@ impl TryFrom<SaveRotationRequest> for Rotation {
         let members = request
             .members
             .iter()
-            .map(|raw| OperatorSubject::try_from(raw.as_str()))
+            .map(|raw| OperatorSubject::from_str(raw.as_str()))
             .collect::<Result<Vec<_>, _>>()?;
         let handover = Handover::parse(
             &request.handover.weekday,
@@ -298,7 +299,7 @@ pub async fn create_oncall_override_handler(
     Json(request): Json<CreateOverrideRequest>,
 ) -> Result<Response<OverrideView>, ApiError> {
     let command = OverrideRequest {
-        role: Role::try_from(request.role.as_str())?,
+        role: Role::from_str(request.role.as_str())?,
         person: PersonRef::try_from(request.person)?,
         starts_at: request.starts_at,
         ends_at: request.ends_at,
@@ -369,7 +370,7 @@ pub async fn request_oncall_swap_handler(
     Extension(identity): Extension<Identity>,
     Json(request): Json<RequestSwapRequest>,
 ) -> Result<Response<SwapView>, ApiError> {
-    let role = Role::try_from(request.role.as_str())?;
+    let role = Role::from_str(request.role.as_str())?;
     let target = PersonRef::try_from(request.target)?;
 
     let view = state

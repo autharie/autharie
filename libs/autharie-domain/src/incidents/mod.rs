@@ -128,10 +128,10 @@ impl IncidentTitle {
     }
 }
 
-impl TryFrom<&str> for IncidentTitle {
-    type Error = CoreError;
+impl FromStr for IncidentTitle {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         bounded(raw, TITLE_MAX, "a title").map(Self)
     }
 }
@@ -151,10 +151,10 @@ impl IncidentText {
     }
 }
 
-impl TryFrom<&str> for IncidentText {
-    type Error = CoreError;
+impl FromStr for IncidentText {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         bounded(raw, TEXT_MAX, "a text").map(Self)
     }
 }
@@ -523,17 +523,17 @@ mod tests {
     }
 
     fn who(name: &str) -> OperatorSubject {
-        OperatorSubject::try_from(name).unwrap()
+        OperatorSubject::from_str(name).unwrap()
     }
 
     fn text(raw: &str) -> IncidentText {
-        IncidentText::try_from(raw).unwrap()
+        IncidentText::from_str(raw).unwrap()
     }
 
     fn new_incident() -> NewIncident {
         NewIncident::new(
             IncidentId(Uuid::new_v4()),
-            IncidentTitle::try_from("Heartbeat lost").unwrap(),
+            IncidentTitle::from_str("Heartbeat lost").unwrap(),
             Severity::Sev2,
             at(),
         )
@@ -552,19 +552,19 @@ mod tests {
     #[test]
     fn a_title_is_trimmed_and_one_to_a_hundred_characters() {
         assert_eq!(
-            IncidentTitle::try_from("  db down ").unwrap().as_str(),
+            IncidentTitle::from_str("  db down ").unwrap().as_str(),
             "db down"
         );
-        assert!(IncidentTitle::try_from("   ").is_err());
-        assert!(IncidentTitle::try_from(&"a".repeat(100)[..]).is_ok());
-        assert!(IncidentTitle::try_from(&"a".repeat(101)[..]).is_err());
+        assert!(IncidentTitle::from_str("   ").is_err());
+        assert!(IncidentTitle::from_str(&"a".repeat(100)[..]).is_ok());
+        assert!(IncidentTitle::from_str(&"a".repeat(101)[..]).is_err());
     }
 
     #[test]
     fn a_text_is_one_to_two_thousand_characters() {
-        assert!(IncidentText::try_from("").is_err());
-        assert!(IncidentText::try_from(&"é".repeat(2000)[..]).is_ok());
-        assert!(IncidentText::try_from(&"é".repeat(2001)[..]).is_err());
+        assert!(IncidentText::from_str("").is_err());
+        assert!(IncidentText::from_str(&"é".repeat(2000)[..]).is_ok());
+        assert!(IncidentText::from_str(&"é".repeat(2001)[..]).is_err());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
+use std::str::FromStr;
 use uuid::Uuid;
 
 use autharie_domain::{
@@ -27,7 +28,7 @@ impl DumpRestoreRow {
         Ok(DumpRestore {
             id: self.id,
             dump: DumpName::new(&self.dump)?,
-            status: DumpRestoreStatus::try_from(self.status.as_str())?,
+            status: DumpRestoreStatus::from_str(self.status.as_str())?,
             requested_at: self.requested_at,
             finished_at: self.finished_at,
             reason: self.reason,

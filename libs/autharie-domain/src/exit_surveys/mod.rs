@@ -3,6 +3,7 @@ pub mod ports;
 pub mod service;
 
 use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -84,10 +85,10 @@ impl fmt::Display for ExitReason {
     }
 }
 
-impl TryFrom<&str> for ExitReason {
-    type Error = ExitSurveyError;
+impl FromStr for ExitReason {
+    type Err = ExitSurveyError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::ALL
             .into_iter()
             .find(|reason| reason.as_str() == value)
@@ -188,7 +189,7 @@ impl ExitSurvey {
             id,
             organisation_id,
             deployment_id: command.deployment_id,
-            reason: ExitReason::try_from(command.reason.as_str())?,
+            reason: ExitReason::from_str(command.reason.as_str())?,
             score: command.score.map(ExitScore::try_from).transpose()?,
             comment: command
                 .comment
@@ -284,7 +285,7 @@ mod tests {
     #[test]
     fn every_reason_round_trips_through_its_code() {
         for reason in ExitReason::ALL {
-            assert_eq!(ExitReason::try_from(reason.as_str()), Ok(reason));
+            assert_eq!(ExitReason::from_str(reason.as_str()), Ok(reason));
         }
     }
 
@@ -316,7 +317,7 @@ mod tests {
         for refused in ["Too expensive", "", "OTHER", "price"] {
             assert!(
                 matches!(
-                    ExitReason::try_from(refused),
+                    ExitReason::from_str(refused),
                     Err(ExitSurveyError::Invalid {
                         field: "reason",
                         ..

@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::time::Duration;
 
 use autharie_domain::{
@@ -71,9 +72,9 @@ fn server(deployment_id: DeploymentId, slug: &str) -> CustomerServer {
     CustomerServer {
         id: ServerId(Uuid::new_v4()),
         deployment_id,
-        slug: ServerSlug::try_from(slug).unwrap(),
+        slug: ServerSlug::from_str(slug).unwrap(),
         name: slug.to_uppercase(),
-        url: CustomerServerUrl::try_from("https://tools.example.com/mcp").unwrap(),
+        url: CustomerServerUrl::from_str("https://tools.example.com/mcp").unwrap(),
         enabled: true,
         mcp_url: None,
         discovery: None,

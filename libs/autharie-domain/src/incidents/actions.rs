@@ -141,6 +141,7 @@ pub fn signal_actions(
 mod tests {
     use chrono::{DateTime, Duration, Utc};
     use serde_json::json;
+    use std::str::FromStr;
     use uuid::Uuid;
 
     use crate::{
@@ -161,7 +162,7 @@ mod tests {
     fn incident(number: i64, title: &str, minutes: i64) -> Incident {
         NewIncident::new(
             IncidentId(Uuid::new_v4()),
-            IncidentTitle::try_from(title).unwrap(),
+            IncidentTitle::from_str(title).unwrap(),
             Severity::Sev2,
             at() + Duration::minutes(minutes),
         )
@@ -211,7 +212,7 @@ mod tests {
     fn an_acknowledged_incident_still_offers_the_same_actions() {
         let mut incident = incident(7, "db", 0);
         incident
-            .take(OperatorSubject::try_from("alice").unwrap(), at())
+            .take(OperatorSubject::from_str("alice").unwrap(), at())
             .unwrap();
 
         assert_eq!(incident_actions(&incident).unwrap().len(), 4);
@@ -221,7 +222,7 @@ mod tests {
     fn a_resolved_incident_offers_nothing() {
         let mut incident = incident(7, "db", 0);
         incident
-            .resolve(IncidentText::try_from("fixed").unwrap(), at())
+            .resolve(IncidentText::from_str("fixed").unwrap(), at())
             .unwrap();
 
         assert!(incident_actions(&incident).unwrap().is_empty());
@@ -332,7 +333,7 @@ mod tests {
     #[test]
     fn a_resolved_incident_is_never_offered_as_a_target() {
         let mut done = incident(1, "db", 0);
-        done.resolve(IncidentText::try_from("ok").unwrap(), at())
+        done.resolve(IncidentText::from_str("ok").unwrap(), at())
             .unwrap();
 
         let actions = signal_actions(&signal(), &[done]).unwrap();

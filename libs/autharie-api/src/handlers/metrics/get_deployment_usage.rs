@@ -11,6 +11,7 @@ use axum::{
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -73,7 +74,7 @@ pub async fn get_deployment_usage_handler(
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
 ) -> Result<Response<GetDeploymentUsageResponse>, ApiError> {
-    let metric = MetricKind::try_from(metric.as_str()).map_err(|_| ApiError::BadRequest {
+    let metric = MetricKind::from_str(metric.as_str()).map_err(|_| ApiError::BadRequest {
         reason: format!("unknown metric '{metric}'"),
     })?;
 

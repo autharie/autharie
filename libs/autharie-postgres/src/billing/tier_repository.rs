@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::str::FromStr;
 
 use autharie_domain::{
     CoreError,
@@ -61,7 +62,7 @@ impl TryFrom<TierRow> for Tier {
             .engines
             .iter()
             .map(|engine| {
-                DeploymentKind::try_from(engine.as_str())
+                DeploymentKind::from_str(engine.as_str())
                     .map_err(|reason| invalid("billing_tiers.engines", engine, reason))
             })
             .collect::<Result<Vec<_>, _>>()?;

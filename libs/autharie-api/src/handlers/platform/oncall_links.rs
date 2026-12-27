@@ -4,6 +4,7 @@ use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use url::Url;
 use utoipa::{IntoParams, ToSchema};
 
@@ -85,7 +86,7 @@ pub async fn start_oncall_link_handler(
     Json(request): Json<StartOncallLinkRequest>,
 ) -> Result<Response<OncallLinkResponse>, ApiError> {
     let base = configured_base(&state)?;
-    let chat_user = ChatUserId::try_from(request.chat_user_id.as_str())?;
+    let chat_user = ChatUserId::from_str(request.chat_user_id.as_str())?;
 
     let (code, expires_at) = state
         .service
@@ -152,7 +153,7 @@ pub async fn unlink_oncall_discord_handler(
     State(state): State<AppState>,
     Extension(identity): Extension<Identity>,
 ) -> Result<Response<()>, ApiError> {
-    let chat_user = ChatUserId::try_from(chat_user_id.as_str())?;
+    let chat_user = ChatUserId::from_str(chat_user_id.as_str())?;
 
     state
         .service

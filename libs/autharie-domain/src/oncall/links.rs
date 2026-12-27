@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::{fmt, future::Future};
 
 use autharie_auth::{Identity, OPERATOR_ROLE};
@@ -38,10 +39,10 @@ impl ChatSystem {
     }
 }
 
-impl TryFrom<&str> for ChatSystem {
-    type Error = CoreError;
+impl FromStr for ChatSystem {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         match raw {
             "discord" => Ok(Self::Discord),
             other => Err(invalid(format!("unknown chat system '{other}'"))),
@@ -65,10 +66,10 @@ impl ChatUserId {
     }
 }
 
-impl TryFrom<&str> for ChatUserId {
-    type Error = CoreError;
+impl FromStr for ChatUserId {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         if raw.is_empty()
             || raw.len() > MAX_CHAT_USER_DIGITS
             || !raw.bytes().all(|b| b.is_ascii_digit())
@@ -97,10 +98,10 @@ impl OperatorSubject {
     }
 }
 
-impl TryFrom<&str> for OperatorSubject {
-    type Error = CoreError;
+impl FromStr for OperatorSubject {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
         if raw.is_empty() || raw.len() > MAX_SUBJECT_CHARS || !raw.bytes().all(plain) {
             return Err(invalid("an operator subject is a plain identifier"));
@@ -123,16 +124,16 @@ pub struct ChatActor {
     pub user: ChatUserId,
 }
 
-impl TryFrom<&str> for ChatActor {
-    type Error = CoreError;
+impl FromStr for ChatActor {
+    type Err = CoreError;
 
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let user = raw
             .strip_prefix(ACTING_USERNAME_PREFIX)
             .ok_or_else(|| invalid("expected discord:<id>"))?;
         Ok(Self {
             system: ChatSystem::Discord,
-            user: ChatUserId::try_from(user)?,
+            user: ChatUserId::from_str(user)?,
         })
     }
 }
@@ -274,7 +275,7 @@ fn acting_chat_user(identity: &Identity) -> Option<ChatActor> {
         return None;
     };
     user.act.as_ref()?.client_id.as_ref()?;
-    ChatActor::try_from(user.username.as_str()).ok()
+    ChatActor::from_str(user.username.as_str()).ok()
 }
 
 pub struct ChatLinkServiceImpl<R>
@@ -320,7 +321,7 @@ where
                 "only an operator signed in themselves confirms a link",
             ));
         }
-        let subject = OperatorSubject::try_from(identity.id())?;
+        let subject = OperatorSubject::from_str(identity.id())?;
         let Some((system, chat_user)) = self.links.consume_code(code.hash(), now).await? else {
             return Err(invalid("the link code is unknown, expired or already used"));
         };
@@ -501,7 +502,7 @@ mod tests {
     }
 
     fn chat(id: &str) -> ChatUserId {
-        ChatUserId::try_from(id).unwrap()
+        ChatUserId::from_str(id).unwrap()
     }
 
     fn now() -> DateTime<Utc> {
@@ -512,25 +513,25 @@ mod tests {
 
     #[test]
     fn a_snowflake_is_one_to_twenty_digits() {
-        assert!(ChatUserId::try_from("1").is_ok());
-        assert!(ChatUserId::try_from("12345678901234567890").is_ok());
-        assert!(ChatUserId::try_from("").is_err());
-        assert!(ChatUserId::try_from("123456789012345678901").is_err());
-        assert!(ChatUserId::try_from("12a").is_err());
-        assert!(ChatUserId::try_from("-1").is_err());
-        assert!(ChatUserId::try_from("１２").is_err());
+        assert!(ChatUserId::from_str("1").is_ok());
+        assert!(ChatUserId::from_str("12345678901234567890").is_ok());
+        assert!(ChatUserId::from_str("").is_err());
+        assert!(ChatUserId::from_str("123456789012345678901").is_err());
+        assert!(ChatUserId::from_str("12a").is_err());
+        assert!(ChatUserId::from_str("-1").is_err());
+        assert!(ChatUserId::from_str("１２").is_err());
     }
 
     #[test]
     fn an_acting_header_is_discord_and_a_snowflake() {
-        let actor = ChatActor::try_from("discord:42").unwrap();
+        let actor = ChatActor::from_str("discord:42").unwrap();
 
         assert_eq!(actor.system, ChatSystem::Discord);
         assert_eq!(actor.to_string(), "discord:42");
-        assert!(ChatActor::try_from("slack:42").is_err());
-        assert!(ChatActor::try_from("discord:").is_err());
-        assert!(ChatActor::try_from("discord:4 2").is_err());
-        assert!(ChatActor::try_from("42").is_err());
+        assert!(ChatActor::from_str("slack:42").is_err());
+        assert!(ChatActor::from_str("discord:").is_err());
+        assert!(ChatActor::from_str("discord:4 2").is_err());
+        assert!(ChatActor::from_str("42").is_err());
     }
 
     #[test]
@@ -540,18 +541,18 @@ mod tests {
             "\"discord\""
         );
         assert_eq!(
-            ChatSystem::try_from("discord").unwrap(),
+            ChatSystem::from_str("discord").unwrap(),
             ChatSystem::Discord
         );
-        assert!(ChatSystem::try_from("Discord").is_err());
+        assert!(ChatSystem::from_str("Discord").is_err());
     }
 
     #[test]
     fn a_subject_is_a_plain_identifier() {
-        assert!(OperatorSubject::try_from("0c1f-AB_9").is_ok());
-        assert!(OperatorSubject::try_from("").is_err());
-        assert!(OperatorSubject::try_from("a/b").is_err());
-        assert!(OperatorSubject::try_from("a b").is_err());
+        assert!(OperatorSubject::from_str("0c1f-AB_9").is_ok());
+        assert!(OperatorSubject::from_str("").is_err());
+        assert!(OperatorSubject::from_str("a/b").is_err());
+        assert!(OperatorSubject::from_str("a b").is_err());
     }
 
     #[test]

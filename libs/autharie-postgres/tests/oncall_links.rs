@@ -6,6 +6,7 @@ use autharie_persistence::with_tx;
 use autharie_postgres::oncall::PostgresChatLinkRepository;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sqlx::PgPool;
+use std::str::FromStr;
 use uuid::Uuid;
 
 mod support;
@@ -23,11 +24,11 @@ fn map_err(e: sqlx::Error) -> CoreError {
 
 fn chat_user() -> ChatUserId {
     let digits = Uuid::new_v4().as_u128().to_string();
-    ChatUserId::try_from(&digits[..18]).expect("a snowflake")
+    ChatUserId::from_str(&digits[..18]).expect("a snowflake")
 }
 
 fn subject() -> OperatorSubject {
-    OperatorSubject::try_from(Uuid::new_v4().to_string().as_str()).expect("a subject")
+    OperatorSubject::from_str(Uuid::new_v4().to_string().as_str()).expect("a subject")
 }
 
 async fn store_code(pool: &PgPool, user: &ChatUserId, expires_at: DateTime<Utc>) -> LinkCode {

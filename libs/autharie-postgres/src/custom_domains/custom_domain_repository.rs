@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use std::str::FromStr;
 use uuid::Uuid;
 
 use autharie_domain::{
@@ -28,7 +29,7 @@ struct CustomDomainRow {
 
 impl CustomDomainRow {
     fn into_domain(self) -> Result<CustomDomain, CoreError> {
-        let status = DomainStatus::try_from(self.status.as_str()).map_err(|_| {
+        let status = DomainStatus::from_str(self.status.as_str()).map_err(|_| {
             CoreError::InternalError(format!("unknown custom domain status '{}'", self.status))
         })?;
 

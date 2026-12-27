@@ -28,7 +28,7 @@ fn corrupt(what: &str) -> CoreError {
 }
 
 fn subject(raw: &str) -> Result<OperatorSubject, CoreError> {
-    OperatorSubject::try_from(raw).map_err(|_| corrupt("subject"))
+    OperatorSubject::from_str(raw).map_err(|_| corrupt("subject"))
 }
 
 struct RotationRow {
@@ -74,7 +74,7 @@ impl OverrideRow {
     fn into_override(self) -> Result<Override, CoreError> {
         Override::new(
             OverrideId(self.id),
-            Role::try_from(self.role.as_str())?,
+            Role::from_str(self.role.as_str())?,
             subject(&self.subject)?,
             self.starts_at,
             self.ends_at,
@@ -99,11 +99,11 @@ impl SwapRow {
     fn into_swap(self) -> Result<Swap, CoreError> {
         Ok(Swap {
             id: SwapId(self.id),
-            role: Role::try_from(self.role.as_str())?,
+            role: Role::from_str(self.role.as_str())?,
             shift_starts_at: self.shift_starts_at,
             requester: subject(&self.requester)?,
             target: subject(&self.target)?,
-            state: SwapState::try_from(self.state.as_str())?,
+            state: SwapState::from_str(self.state.as_str())?,
             created_at: self.created_at,
             decided_at: self.decided_at,
         })
@@ -358,7 +358,7 @@ impl ScheduleRepository for PostgresOncallScheduleRepository<'_> {
         .map(|row| {
             Ok((
                 subject(&row.subject)?,
-                ChatUserId::try_from(row.chat_user_id.as_str())?,
+                ChatUserId::from_str(row.chat_user_id.as_str())?,
             ))
         })
         .collect()

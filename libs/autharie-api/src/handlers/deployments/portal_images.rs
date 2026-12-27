@@ -277,6 +277,7 @@ pub async fn delete_portal_image_handler(
 #[cfg(test)]
 mod tests {
     use axum::http::HeaderValue;
+    use std::str::FromStr;
 
     use super::*;
 
@@ -344,7 +345,7 @@ mod tests {
         let image = StoredImage {
             id: PortalImageId(Uuid::from_u128(1)),
             deployment_id: DeploymentId(Uuid::from_u128(2)),
-            key: PortalImageKey::try_from("0123456789abcdef0123456789abcdef").unwrap(),
+            key: PortalImageKey::from_str("0123456789abcdef0123456789abcdef").unwrap(),
             format: webp,
             size_bytes: 12,
             created_at: DateTime::parse_from_rfc3339("2026-12-14T10:00:00Z")

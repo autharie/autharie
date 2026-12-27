@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 
 use crate::{
     announcements::AnnouncementError,
@@ -30,10 +31,10 @@ impl fmt::Display for ImageKey {
     }
 }
 
-impl TryFrom<&str> for ImageKey {
-    type Error = AnnouncementError;
+impl FromStr for ImageKey {
+    type Err = AnnouncementError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let well_formed = value.len() == KEY_LENGTH
             && value
                 .bytes()
@@ -133,7 +134,7 @@ mod tests {
     fn a_key_is_32_lowercase_hex_characters_and_never_the_same_twice() {
         let key = ImageKey::generate();
 
-        assert_eq!(ImageKey::try_from(key.as_str()), Ok(key.clone()));
+        assert_eq!(ImageKey::from_str(key.as_str()), Ok(key.clone()));
         assert_ne!(key, ImageKey::generate());
         assert_eq!(key.path(), format!("/announcement-images/{key}"));
 
@@ -146,7 +147,7 @@ mod tests {
             "../../etc/passwd/0123456789abcdef",
         ] {
             assert_eq!(
-                ImageKey::try_from(refused),
+                ImageKey::from_str(refused),
                 Err(AnnouncementError::ImageNotFound),
                 "{refused}"
             );

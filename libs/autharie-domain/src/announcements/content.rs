@@ -149,10 +149,10 @@ macro_rules! bounded_text {
             }
         }
 
-        impl TryFrom<&str> for $name {
-            type Error = AnnouncementError;
+        impl FromStr for $name {
+            type Err = AnnouncementError;
 
-            fn try_from(value: &str) -> Result<Self, Self::Error> {
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
                 trimmed_within($field, value, $max).map(Self)
             }
         }
@@ -174,8 +174,8 @@ impl Point {
     pub fn parse(icon: &str, title: &str, text: &str) -> Result<Self, AnnouncementError> {
         Ok(Self {
             icon: icon.parse()?,
-            title: PointTitle::try_from(title)?,
-            text: PointText::try_from(text)?,
+            title: PointTitle::from_str(title)?,
+            text: PointText::from_str(text)?,
         })
     }
 }
@@ -213,10 +213,10 @@ impl AnnouncementLink {
     }
 }
 
-impl TryFrom<&str> for AnnouncementLink {
-    type Error = AnnouncementError;
+impl FromStr for AnnouncementLink {
+    type Err = AnnouncementError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let refused = || AnnouncementError::invalid("action.url", "must be an absolute https URL");
         let value = trimmed_within("action.url", value, MAX_LINK_LENGTH)?;
         let parsed = Url::parse(&value).map_err(|_| refused())?;
@@ -241,10 +241,10 @@ impl ConsolePage {
     }
 }
 
-impl TryFrom<&str> for ConsolePage {
-    type Error = AnnouncementError;
+impl FromStr for ConsolePage {
+    type Err = AnnouncementError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let value = trimmed_within("action.page", value, MAX_PAGE_LENGTH)?;
         let lowercase = |segment: &str| {
             !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_lowercase())
@@ -424,17 +424,17 @@ mod tests {
 
     #[test]
     fn an_action_label_holds_one_to_thirty_characters() {
-        assert!(ActionLabel::try_from("a".repeat(30).as_str()).is_ok());
+        assert!(ActionLabel::from_str("a".repeat(30).as_str()).is_ok());
         assert_eq!(
-            invalid_field(ActionLabel::try_from("a".repeat(31).as_str()).unwrap_err()),
+            invalid_field(ActionLabel::from_str("a".repeat(31).as_str()).unwrap_err()),
             "action.label"
         );
-        assert!(ActionLabel::try_from(" ").is_err());
+        assert!(ActionLabel::from_str(" ").is_err());
     }
 
     #[test]
     fn an_https_link_is_accepted() {
-        let link = AnnouncementLink::try_from("https://autharie.fr/docs?a=1#b").unwrap();
+        let link = AnnouncementLink::from_str("https://autharie.fr/docs?a=1#b").unwrap();
 
         assert_eq!(link.as_str(), "https://autharie.fr/docs?a=1#b");
     }
@@ -455,7 +455,7 @@ mod tests {
             "https://exa mple.com",
         ] {
             assert_eq!(
-                invalid_field(AnnouncementLink::try_from(value).unwrap_err()),
+                invalid_field(AnnouncementLink::from_str(value).unwrap_err()),
                 "action.url",
                 "{value:?}"
             );
@@ -469,8 +469,8 @@ mod tests {
         let over = format!("{at_limit}é");
 
         assert!(at_limit.len() > 500);
-        assert!(AnnouncementLink::try_from(at_limit.as_str()).is_ok());
-        assert!(AnnouncementLink::try_from(over.as_str()).is_err());
+        assert!(AnnouncementLink::from_str(at_limit.as_str()).is_ok());
+        assert!(AnnouncementLink::from_str(over.as_str()).is_err());
     }
 
     #[test]
@@ -481,7 +481,7 @@ mod tests {
             "identity.agents.policies",
             "identity.sign-in.themes.editor",
         ] {
-            assert!(ConsolePage::try_from(value).is_ok(), "{value:?}");
+            assert!(ConsolePage::from_str(value).is_ok(), "{value:?}");
         }
         for value in [
             "",
@@ -499,7 +499,7 @@ mod tests {
             "deployment.backups?x=1",
         ] {
             assert_eq!(
-                invalid_field(ConsolePage::try_from(value).unwrap_err()),
+                invalid_field(ConsolePage::from_str(value).unwrap_err()),
                 "action.page",
                 "{value:?}"
             );
@@ -512,8 +512,8 @@ mod tests {
         let over = format!("{at_limit}a");
 
         assert_eq!(at_limit.len(), 60);
-        assert!(ConsolePage::try_from(at_limit.as_str()).is_ok());
-        assert!(ConsolePage::try_from(over.as_str()).is_err());
+        assert!(ConsolePage::from_str(at_limit.as_str()).is_ok());
+        assert!(ConsolePage::from_str(over.as_str()).is_err());
     }
 
     #[test]

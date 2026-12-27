@@ -13,6 +13,7 @@ use autharie_core::{
 use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -172,7 +173,7 @@ pub enum AgentCredentialResponse {
 pub struct AgentChanged {}
 
 fn client_id(raw: &str) -> Result<AgentClientId, ApiError> {
-    Ok(AgentClientId::try_from(raw)?)
+    Ok(AgentClientId::from_str(raw)?)
 }
 
 #[utoipa::path(

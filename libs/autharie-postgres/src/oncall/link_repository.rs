@@ -1,4 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
+use std::str::FromStr;
 
 use autharie_domain::{
     CoreError,
@@ -88,8 +89,8 @@ impl ChatLinkRepository for PostgresChatLinkRepository<'_> {
 
         row.map(|row| {
             Ok((
-                ChatSystem::try_from(row.system.as_str())?,
-                ChatUserId::try_from(row.chat_user_id.as_str())?,
+                ChatSystem::from_str(row.system.as_str())?,
+                ChatUserId::from_str(row.chat_user_id.as_str())?,
             ))
         })
         .transpose()
@@ -149,7 +150,7 @@ impl ChatLinkRepository for PostgresChatLinkRepository<'_> {
         .fetch_optional(&mut ***tx)
         .await
         .map_err(|e| failed("read a chat link", e))?
-        .map(|subject| OperatorSubject::try_from(subject.as_str()))
+        .map(|subject| OperatorSubject::from_str(subject.as_str()))
         .transpose()
     }
 

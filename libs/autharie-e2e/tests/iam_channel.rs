@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use autharie_crds::v1alpha::identity_instance::SealingKeySpec;
 use autharie_domain::iam::{
     AskedOperation, IamActionPayload, IamOperation as ControlPlaneOperation,
@@ -68,7 +70,7 @@ fn a_listing_asked_by_the_control_plane_is_read_by_genesis_and_then_by_the_opera
         request_id.hyphenated().to_string()
     );
     assert_eq!(payload.entry.realm, "retail-fr");
-    let read = OperatorOperation::try_from(payload.entry.operation.as_str())
+    let read = OperatorOperation::from_str(payload.entry.operation.as_str())
         .expect("the operator reads what genesis wrote");
     let OperatorOperation::ApplicationsList {
         page,
@@ -91,7 +93,7 @@ fn an_admin_user_asked_by_the_control_plane_reaches_the_operator_with_the_reques
     );
 
     let payload = IamRequestPayloadV1::from_value(&action).expect("genesis reads the action");
-    let read = OperatorOperation::try_from(payload.entry.operation.as_str())
+    let read = OperatorOperation::from_str(payload.entry.operation.as_str())
         .expect("the operator reads what genesis wrote");
 
     let OperatorOperation::AdminUserIssue { email } = read else {
@@ -109,7 +111,7 @@ fn spec_realms_create_r10_a_realm_asked_by_the_control_plane_reaches_genesis_and
     );
 
     let payload = IamRequestPayloadV1::from_value(&action).expect("genesis reads the action");
-    let read = OperatorOperation::try_from(payload.entry.operation.as_str())
+    let read = OperatorOperation::from_str(payload.entry.operation.as_str())
         .expect("the operator reads what genesis wrote");
 
     assert_eq!(
@@ -138,7 +140,7 @@ fn a_single_application_asked_by_the_control_plane_reaches_the_operator() {
     let payload = IamRequestPayloadV1::from_value(&action).expect("genesis reads the action");
 
     assert_eq!(
-        OperatorOperation::try_from(payload.entry.operation.as_str())
+        OperatorOperation::from_str(payload.entry.operation.as_str())
             .expect("the operator reads it"),
         OperatorOperation::ApplicationsGet { id }
     );

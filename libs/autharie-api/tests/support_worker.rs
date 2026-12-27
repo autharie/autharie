@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::{
     sync::{
         Arc, Mutex,
@@ -239,10 +240,10 @@ impl Member {
                 self.org(),
                 CreateTicketCommand {
                     scope: Scope::Organisation,
-                    category: Category::try_from("outage").unwrap(),
+                    category: Category::from_str("outage").unwrap(),
                     severity: Severity::Blocked,
-                    subject: Subject::try_from("It is down").unwrap(),
-                    description: MessageBody::try_from("Since noon").unwrap(),
+                    subject: Subject::from_str("It is down").unwrap(),
+                    description: MessageBody::from_str("Since noon").unwrap(),
                     application: None,
                     context: BoundedJson::empty_object(),
                     hints: BoundedJson::empty_array(),
@@ -261,7 +262,7 @@ impl Member {
                 self.identity(),
                 self.org(),
                 ticket,
-                MessageBody::try_from("any news").unwrap(),
+                MessageBody::from_str("any news").unwrap(),
             )
             .await
             .expect("a reply");

@@ -693,6 +693,7 @@ pub(super) async fn run<C: Caller>(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
     use std::sync::Mutex;
 
     use super::*;
@@ -1009,7 +1010,7 @@ mod tests {
     }
 
     fn operation(body: Value) -> IamOperation {
-        IamOperation::try_from(body.to_string().as_str()).unwrap()
+        IamOperation::from_str(body.to_string().as_str()).unwrap()
     }
 
     fn create_op(kind: &str, redirects: &[&str], origins: &[&str]) -> IamOperation {

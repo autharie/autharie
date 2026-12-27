@@ -312,6 +312,7 @@ pub(super) async fn run<C: Caller>(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
     use std::sync::Mutex;
 
     use serde_json::{Value, json};
@@ -455,7 +456,7 @@ mod tests {
     }
 
     fn op(body: Value) -> IamOperation {
-        IamOperation::try_from(body.to_string().as_str()).unwrap()
+        IamOperation::from_str(body.to_string().as_str()).unwrap()
     }
 
     fn out(result: &IamResult) -> Value {

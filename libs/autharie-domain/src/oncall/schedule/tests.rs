@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
 use serde_json::json;
+use std::str::FromStr;
 
 use super::*;
 
@@ -10,7 +11,7 @@ pub fn utc(text: &str) -> DateTime<Utc> {
 }
 
 pub fn sub(name: &str) -> OperatorSubject {
-    OperatorSubject::try_from(name).unwrap()
+    OperatorSubject::from_str(name).unwrap()
 }
 
 pub fn rotation_of(names: &[&str], starts_on: &str) -> Rotation {
@@ -534,9 +535,9 @@ fn a_pending_swap_offers_accept_and_refuse_to_everybody() {
 #[test]
 fn swap_states_round_trip_through_their_names() {
     for state in SwapState::ALL {
-        assert_eq!(SwapState::try_from(state.as_str()).unwrap(), state);
+        assert_eq!(SwapState::from_str(state.as_str()).unwrap(), state);
     }
     for role in Role::ALL {
-        assert_eq!(Role::try_from(role.as_str()).unwrap(), role);
+        assert_eq!(Role::from_str(role.as_str()).unwrap(), role);
     }
 }

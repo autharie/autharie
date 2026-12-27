@@ -18,6 +18,7 @@ use autharie_postgres::{
 };
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sqlx::{Connection, PgConnection};
+use std::str::FromStr;
 use uuid::Uuid;
 
 mod support;
@@ -63,7 +64,7 @@ fn id(n: u128) -> AnnouncementId {
 fn draft(n: u128, title: &str, created_at: DateTime<Utc>) -> Announcement {
     Announcement::draft(
         id(n),
-        AnnouncementTitle::try_from(title).unwrap(),
+        AnnouncementTitle::from_str(title).unwrap(),
         AnnouncementCategory::New,
         Points::try_from(vec![
             Point::parse("rocket", "A point", "a text\nover two lines").unwrap(),
@@ -198,9 +199,9 @@ async fn an_announcement_round_trips_with_everything_it_holds() {
                 ])
                 .unwrap(),
                 action: Some(Action {
-                    label: ActionLabel::try_from("Open backups").unwrap(),
+                    label: ActionLabel::from_str("Open backups").unwrap(),
                     target: ActionTarget::Page(
-                        ConsolePage::try_from("deployment.backups").unwrap(),
+                        ConsolePage::from_str("deployment.backups").unwrap(),
                     ),
                 }),
                 audience: Audience::organisations([organisation]).unwrap(),
@@ -280,7 +281,7 @@ async fn an_update_rewrites_the_content_the_dates_and_the_audience() {
             announcements.insert(&written).await?;
 
             let edited = Announcement {
-                title: AnnouncementTitle::try_from("after").unwrap(),
+                title: AnnouncementTitle::from_str("after").unwrap(),
                 category: AnnouncementCategory::Fix,
                 audience: Audience::organisations([second]).unwrap(),
                 published_at: Some(now()),
@@ -501,7 +502,7 @@ async fn spec_ann2_5_a_read_survives_unpublishing_editing_and_republishing() {
             let while_unpublished = reaching(&announcements, reader, at).await?;
             announcements
                 .update(&Announcement {
-                    title: AnnouncementTitle::try_from("news, corrected").unwrap(),
+                    title: AnnouncementTitle::from_str("news, corrected").unwrap(),
                     published_at: Some(at),
                     ..unpublished
                 })

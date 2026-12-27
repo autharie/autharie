@@ -2,6 +2,7 @@ use autharie_auth::Identity;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
+use std::str::FromStr;
 
 use crate::{
     CoreError,
@@ -130,7 +131,7 @@ pub async fn announce_all_signals_closed<I: IncidentRepository, E: OncallEventRe
 }
 
 fn actor_of(identity: &Identity) -> Result<OperatorSubject, CoreError> {
-    OperatorSubject::try_from(identity.id()).map_err(|_| CoreError::PermissionDenied {
+    OperatorSubject::from_str(identity.id()).map_err(|_| CoreError::PermissionDenied {
         reason: "only an operator can act on an incident".to_string(),
     })
 }
@@ -943,11 +944,11 @@ mod tests {
     }
 
     fn title() -> IncidentTitle {
-        IncidentTitle::try_from("Heartbeat lost").unwrap()
+        IncidentTitle::from_str("Heartbeat lost").unwrap()
     }
 
     fn text(raw: &str) -> IncidentText {
-        IncidentText::try_from(raw).unwrap()
+        IncidentText::from_str(raw).unwrap()
     }
 
     fn stored_open() -> Incident {
@@ -1210,7 +1211,7 @@ mod tests {
         let incident = stored_resolved();
         let id = incident.id;
         let (service, store, feed, audit) = build(Store::holding(incident), signals_knowing(None));
-        let url = PostmortemUrl::try_from("https://wiki.example/pm-1").unwrap();
+        let url = PostmortemUrl::from_str("https://wiki.example/pm-1").unwrap();
 
         service
             .publish_postmortem(operator("alice"), id, Some(url.clone()), at())

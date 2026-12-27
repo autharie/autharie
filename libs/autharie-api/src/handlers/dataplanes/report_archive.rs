@@ -13,6 +13,7 @@ use axum::{Extension, Json, extract::State};
 use axum_extra::routing::TypedPath;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{errors::ApiError, response::Response, state::AppState};
@@ -156,7 +157,7 @@ impl ReportArchiveRequest {
             dataplane_id,
             deployment_id,
             object_key: self.object_key.ok_or_else(|| required("object_key"))?,
-            method: BackupMethod::try_from(self.method.ok_or_else(|| required("method"))?.as_str())
+            method: BackupMethod::from_str(self.method.ok_or_else(|| required("method"))?.as_str())
                 .map_err(|error| error.to_string())?,
             postgres_major: PostgresMajor(
                 self.postgres_major

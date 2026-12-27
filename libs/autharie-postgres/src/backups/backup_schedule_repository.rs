@@ -59,7 +59,7 @@ impl ScheduleRow {
             cadence,
             zone,
             retention: Retention::new(keep_last, self.keep_for_days)?,
-            method: BackupMethod::try_from(self.method.as_str())?,
+            method: BackupMethod::from_str(self.method.as_str())?,
             enabled: self.enabled,
             created_at: self.created_at,
             updated_at: self.updated_at,

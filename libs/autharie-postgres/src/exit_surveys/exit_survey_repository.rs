@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use std::str::FromStr;
 use uuid::Uuid;
 
 use autharie_domain::{
@@ -24,7 +25,7 @@ struct ExitSurveyRow {
 }
 
 fn reason_of(code: &str) -> Result<ExitReason, CoreError> {
-    ExitReason::try_from(code)
+    ExitReason::from_str(code)
         .map_err(|_| CoreError::InternalError(format!("unknown exit survey reason '{code}'")))
 }
 

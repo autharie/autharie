@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use std::str::FromStr;
 
 use super::{
     Action, ActionLabel, ActionTarget, AnnouncementCursor, AnnouncementError, AnnouncementLink,
@@ -62,13 +63,13 @@ impl TryFrom<ActionInput> for Action {
 
     fn try_from(action: ActionInput) -> Result<Self, Self::Error> {
         Ok(Self {
-            label: ActionLabel::try_from(action.label.as_str())?,
+            label: ActionLabel::from_str(action.label.as_str())?,
             target: match action.target {
                 ActionTargetInput::Url(url) => {
-                    ActionTarget::Url(AnnouncementLink::try_from(url.as_str())?)
+                    ActionTarget::Url(AnnouncementLink::from_str(url.as_str())?)
                 }
                 ActionTargetInput::Page(page) => {
-                    ActionTarget::Page(ConsolePage::try_from(page.as_str())?)
+                    ActionTarget::Page(ConsolePage::from_str(page.as_str())?)
                 }
             },
         })

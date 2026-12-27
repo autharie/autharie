@@ -1,5 +1,6 @@
 use autharie_auth::Identity;
 use chrono::{DateTime, Utc};
+use std::str::FromStr;
 
 use super::{
     MAX_PORTAL_IMAGES_PER_DEPLOYMENT, PortalImage, PortalImageBytes, PortalImageError,
@@ -23,7 +24,7 @@ pub async fn read_portal_image<S: PortalImageStore>(
     store: &S,
     key: &str,
 ) -> Result<PortalImageBytes, CoreError> {
-    let key = PortalImageKey::try_from(key)?;
+    let key = PortalImageKey::from_str(key)?;
     let bytes = store.get(&key).await?.ok_or(PortalImageError::NotFound)?;
 
     PortalImageBytes::try_from(bytes).map_err(|error| {

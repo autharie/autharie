@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
@@ -102,18 +103,18 @@ impl IncidentRow {
         Ok(Incident {
             id: IncidentId(self.id),
             number: IncidentNumber(self.number),
-            title: IncidentTitle::try_from(self.title.as_str())?,
+            title: IncidentTitle::from_str(self.title.as_str())?,
             description: self
                 .description
                 .as_deref()
-                .map(IncidentText::try_from)
+                .map(IncidentText::from_str)
                 .transpose()?,
             severity: self.severity.parse::<Severity>()?,
             state: self.state.parse::<IncidentState>()?,
             responsible: self
                 .responsible
                 .as_deref()
-                .map(OperatorSubject::try_from)
+                .map(OperatorSubject::from_str)
                 .transpose()?,
             subject,
             signals,
@@ -123,7 +124,7 @@ impl IncidentRow {
             resolution: self
                 .resolution
                 .as_deref()
-                .map(IncidentText::try_from)
+                .map(IncidentText::from_str)
                 .transpose()?,
             follows: self.follows.map(IncidentId),
         })
@@ -144,7 +145,7 @@ impl TimelineRow {
             actor: self
                 .actor
                 .as_deref()
-                .map(OperatorSubject::try_from)
+                .map(OperatorSubject::from_str)
                 .transpose()?,
             kind: self.kind.parse::<TimelineKind>()?,
             text: self.text,

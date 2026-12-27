@@ -26,6 +26,7 @@ use autharie_postgres::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{Duration, Utc};
+use std::str::FromStr;
 use uuid::Uuid;
 
 mod support;
@@ -156,7 +157,7 @@ fn key() -> SealingKey {
 }
 
 fn id(value: &str) -> AgentClientId {
-    AgentClientId::try_from(value).unwrap()
+    AgentClientId::from_str(value).unwrap()
 }
 
 fn request(client: &str, expires_in: Duration) -> CredentialRequest {

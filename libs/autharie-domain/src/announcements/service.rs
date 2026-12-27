@@ -1,6 +1,7 @@
 use autharie_auth::Identity;
 use chrono::{DateTime, Utc};
 use serde_json::json;
+use std::str::FromStr;
 
 use crate::{
     CoreError,
@@ -40,7 +41,7 @@ pub async fn read_image<I: AnnouncementImageStore>(
     images: &I,
     key: &str,
 ) -> Result<ImageBytes, CoreError> {
-    let key = ImageKey::try_from(key)?;
+    let key = ImageKey::from_str(key)?;
     let bytes = images
         .get(&key)
         .await?
@@ -356,7 +357,7 @@ where
         let now = Utc::now();
         let mut announcement = Announcement::draft(
             AnnouncementId(generate_uuid_v7()),
-            AnnouncementTitle::try_from(command.title.as_str())?,
+            AnnouncementTitle::from_str(command.title.as_str())?,
             command.category.parse()?,
             Points::try_from(command.points)?,
             now,
@@ -397,7 +398,7 @@ where
         let mut fields = Vec::new();
 
         if let Some(title) = command.title {
-            announcement.title = AnnouncementTitle::try_from(title.as_str())?;
+            announcement.title = AnnouncementTitle::from_str(title.as_str())?;
             fields.push("title");
         }
         if let Some(category) = command.category {
