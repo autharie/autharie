@@ -4,6 +4,7 @@ description = "Cross-crate tests of flows that only share JSON and the CRD types
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

@@ -4,6 +4,7 @@ description = "Attribute macros for repository registration and transactional us
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 proc-macro = true

@@ -4,6 +4,7 @@ description = "DNS lookup adapter for Autharie, reading public DNS with hickory-
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 autharie-domain = { path = "../autharie-domain" }
