@@ -17,14 +17,14 @@ The team hears about a broken deployment in Discord within minutes, and hears ab
 Decisions taken on 2026-12-20:
 
 - Two pull requests. Part 1: Discord notification of signals. Part 2: four health checks from the data plane, reported as new signal kinds.
-- Every signal kind posts on open and on close. Only `deployment.unreachable` and `dataplane.heartbeat_stale` ping `@here`.
+- Every signal kind posts on open and on close. Only `deployment.unreachable` and `dataplane.heartbeat_stale` ping: the role `DISCORD_SIGNALS_ROLE_ID` when set, `@here` otherwise.
 - A plain text channel, one message on open, one on close. No forum thread.
 - First checks: WAL archiving failing, database disk above 80 %, pods in CrashLoopBackOff, TLS certificate close to expiry.
 
 ## Glossary
 
 - **Signal notification**: one Discord message for one signal transition (opened or closed). Rejected: alert (FerrisTrace term), incident (signals are not incidents, see the migration comment).
-- **Paging kind**: a signal kind whose notification pings `@here`.
+- **Paging kind**: a signal kind whose notification pings the role, or `@here`.
 - **Health finding**: one problem the data plane observes on a deployment at a point in time. Rejected: check result.
 
 ## Part 1: Discord notification of signals
@@ -53,9 +53,9 @@ Decisions taken on 2026-12-20:
 - Adapter `signal_repository.rs`: `write` becomes a CTE that inserts the event only when the upsert inserted (`RETURNING (xmax = 0)`). `close` inserts the `closed` event from `UPDATE … RETURNING id`. The `SignalRepository` port does not change.
 - Domain: `SignalKind::pages() -> bool`. `SignalNotification` and a `SignalNotificationRepository` port (`expire_older_than`, `claim_due`, `mark_sent`, `reschedule`), generic like the other ports. `claim_due` takes `FOR UPDATE SKIP LOCKED` and skips a close whose open is still pending. There is no `failed` state: retries stop when the event expires.
 - Delivery: `libs/autharie-api/src/signal_notifier.rs`, `DiscordNotifier` on a `GuardedClient` (HTTPS only). It sends with a plain `send()`, not `send_traced`: the traced span records `url.path`, and a Discord webhook path holds the token. Body: `content` (at most 2000 characters, truncated), `username` = `DISCORD_SIGNALS_USERNAME` (default `Autharie`, set to `Autharie staging` on staging), `allowed_mentions`.
-- Message on open: `@here` if paging, then `🔴 OPEN · <kind> · <signal message> · since <opened_at UTC>`. On close: `✅ CLOSED · <kind> · <signal message> · open for <duration>`. Every `@` from the signal message gets a zero-width space after it.
+- Message on open: the role or `@here` if paging, then `🔴 OPEN · <kind> · <signal message> · since <opened_at UTC>`. On close: `✅ CLOSED · <kind> · <signal message> · open for <duration>`. Every `@` from the signal message gets a zero-width space after it.
 - Worker `signal_notifier_worker.rs`, every 15 s, spawned from `main.rs` next to the other probes. The notifier is built in `main.rs` and handed to the worker, not stored in `AppState`. 2xx marks `sent`. 429 reschedules after `retry_after`. Another failure reschedules after 15 s × 2^attempts, capped at 5 min. An event reaching one hour of age is expired.
-- Args: `DiscordSignalsArgs { webhook_url: Option<String>, username }` with a redacted `Debug`, flattened into the root `Args` like `SupportArgs`.
+- Args: `DiscordSignalsArgs { webhook_url: Option<String>, username, role_id: Option<String> }` with a redacted `Debug`, flattened into the root `Args` like `SupportArgs`.
 - Chart `autharie-control-plane`: `discordSignals.existingSecret`, `existingSecretWebhookUrlKey` (default `webhook-url`) and `username`. The secret is created by a human on each environment.
 
 ### Acceptance
@@ -70,6 +70,7 @@ Decisions taken on 2026-12-20:
 - `@spec-dhalert-8` Scenario: an event created 61 minutes ago comes up. Then it is `expired`, nothing is posted, and its close is expired too.
 - `@spec-dhalert-9` Scenario: the webhook rejects the call with an error. Then neither the log line nor `last_error` contains the webhook URL.
 - `@spec-dhalert-10` Scenario: the migration runs on a database with an open signal. Then no event exists for it.
+- `@spec-dhalert-17` Scenario: `DISCORD_SIGNALS_ROLE_ID` is set and an `opened` event for `dataplane.heartbeat_stale` is delivered. Then the body starts with that role's mention and `allowed_mentions` holds that role only.
 
 ## Part 2: health findings from the data plane
 

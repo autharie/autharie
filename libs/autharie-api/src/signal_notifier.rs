@@ -22,9 +22,45 @@ const DEFAULT_USERNAME: &str = "Autharie";
 const DEFAULT_RETRY: Duration = Duration::from_secs(5);
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 
+/// Who a paging signal mentions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mention {
+    Here,
+    Role(String),
+}
+
+impl Mention {
+    fn from_role(role_id: Option<&str>) -> Result<Self, ApiError> {
+        match role_id.map(str::trim).filter(|id| !id.is_empty()) {
+            None => Ok(Self::Here),
+            Some(id) if id.bytes().all(|byte| byte.is_ascii_digit()) => {
+                Ok(Self::Role(id.to_string()))
+            }
+            Some(_) => Err(misconfigured(
+                "DISCORD_SIGNALS_ROLE_ID must be the numeric id of a Discord role",
+            )),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Here => "@here ".to_string(),
+            Self::Role(id) => format!("<@&{id}> "),
+        }
+    }
+
+    fn allowed(&self) -> Value {
+        match self {
+            Self::Here => json!({ "parse": ["everyone"] }),
+            Self::Role(id) => json!({ "parse": [], "roles": [id] }),
+        }
+    }
+}
+
 pub struct DiscordNotifier {
     url: String,
     username: String,
+    mention: Mention,
     client: GuardedClient,
 }
 
@@ -33,6 +69,7 @@ impl std::fmt::Debug for DiscordNotifier {
         f.debug_struct("DiscordNotifier")
             .field("url", &format_args!("[redacted]"))
             .field("username", &self.username)
+            .field("mention", &self.mention)
             .finish()
     }
 }
@@ -62,10 +99,11 @@ impl DiscordNotifier {
             timeout: Some(REQUEST_TIMEOUT),
         })
         .map_err(|_| misconfigured("the Discord client could not be built"))?;
-        Ok(Some(Self::with(client, url, &args.username)))
+        let mention = Mention::from_role(args.role_id.as_deref())?;
+        Ok(Some(Self::with(client, url, &args.username, mention)))
     }
 
-    pub fn with(client: GuardedClient, url: &str, username: &str) -> Self {
+    pub fn with(client: GuardedClient, url: &str, username: &str, mention: Mention) -> Self {
         let username = match username.trim() {
             "" => DEFAULT_USERNAME,
             name => name,
@@ -73,20 +111,21 @@ impl DiscordNotifier {
         Self {
             url: url.to_string(),
             username: username.to_string(),
+            mention,
             client,
         }
     }
 
     pub fn body(&self, notification: &SignalNotification) -> Value {
-        let parse: &[&str] = if notification.pages() {
-            &["everyone"]
+        let allowed = if notification.pages() {
+            self.mention.allowed()
         } else {
-            &[]
+            json!({ "parse": [] })
         };
         json!({
             "username": self.username,
-            "content": content(notification),
-            "allowed_mentions": { "parse": parse },
+            "content": content(notification, &self.mention),
+            "allowed_mentions": allowed,
         })
     }
 
@@ -148,12 +187,16 @@ fn seconds(value: &str) -> Option<Duration> {
 /// The message text. Everything that comes from the signal goes through
 /// [`neutralise`]: a deployment name is chosen by a customer, and `@everyone`
 /// in it must not reach the channel as a mention.
-pub fn content(notification: &SignalNotification) -> String {
+pub fn content(notification: &SignalNotification, mention: &Mention) -> String {
     let kind = notification.kind.as_str();
     let message = neutralise(&notification.message);
     let text = match (notification.transition, notification.closed_at) {
         (Transition::Opened, _) => {
-            let ping = if notification.pages() { "@here " } else { "" };
+            let ping = if notification.pages() {
+                mention.text()
+            } else {
+                String::new()
+            };
             format!(
                 "{ping}🔴 OPEN · {kind} · {message} · since {}",
                 notification.opened_at.format("%Y-%m-%d %H:%M UTC")
@@ -240,13 +283,14 @@ mod tests {
             Settings::default(),
         )
         .unwrap();
-        DiscordNotifier::with(client, url, "Autharie staging")
+        DiscordNotifier::with(client, url, "Autharie staging", Mention::Here)
     }
 
     fn args(url: Option<&str>) -> DiscordSignalsArgs {
         DiscordSignalsArgs {
             webhook_url: url.map(str::to_string),
             username: String::new(),
+            role_id: None,
         }
     }
 
@@ -345,6 +389,52 @@ mod tests {
         assert_eq!(body["username"], "Autharie staging");
     }
 
+    /// @spec-dhalert-17
+    #[test]
+    fn an_outage_opening_pings_the_configured_role_and_no_other() {
+        let mut notifier = notifier("https://discord.test/hook");
+        notifier.mention = Mention::from_role(Some(" 1234567890123456789 ")).unwrap();
+
+        let body = notifier.body(&notification(
+            SignalKind::DataplaneHeartbeatStale,
+            Transition::Opened,
+            "Data plane <@&42> is silent",
+        ));
+
+        let content = body["content"].as_str().unwrap();
+        assert!(content.starts_with("<@&1234567890123456789> 🔴 OPEN"));
+        assert!(!content.contains("@here"));
+        assert!(!content.contains("<@&42>"));
+        assert_eq!(
+            body["allowed_mentions"],
+            json!({ "parse": [], "roles": ["1234567890123456789"] })
+        );
+    }
+
+    #[test]
+    fn a_configured_role_is_not_pinged_by_a_close() {
+        let mut notifier = notifier("https://discord.test/hook");
+        notifier.mention = Mention::Role("1".to_string());
+
+        let body = notifier.body(&notification(
+            SignalKind::DataplaneHeartbeatStale,
+            Transition::Closed,
+            "Data plane is back",
+        ));
+
+        assert!(!body["content"].as_str().unwrap().contains("<@&1>"));
+        assert_eq!(body["allowed_mentions"], json!({ "parse": [] }));
+    }
+
+    #[test]
+    fn the_role_is_a_numeric_id_or_nothing() {
+        assert_eq!(Mention::from_role(None).unwrap(), Mention::Here);
+        assert_eq!(Mention::from_role(Some(" ")).unwrap(), Mention::Here);
+        for role in ["@astreinte", "<@&123>", "1.0e18"] {
+            assert!(Mention::from_role(Some(role)).is_err(), "{role}");
+        }
+    }
+
     /// @spec-dhalert-4
     #[test]
     fn a_failed_backup_pings_nobody() {
@@ -376,11 +466,14 @@ mod tests {
     /// @spec-dhalert-5
     #[test]
     fn customer_text_cannot_mention_anyone() {
-        let content = content(&notification(
-            SignalKind::DeploymentUnreachable,
-            Transition::Opened,
-            "Deployment @everyone at @here.example did not respond",
-        ));
+        let content = content(
+            &notification(
+                SignalKind::DeploymentUnreachable,
+                Transition::Opened,
+                "Deployment @everyone at @here.example did not respond",
+            ),
+            &Mention::Here,
+        );
 
         assert!(content.starts_with("@here "));
         assert!(!content["@here ".len()..].contains("@everyone"));
@@ -389,11 +482,14 @@ mod tests {
 
     #[test]
     fn a_long_message_fits_in_one_discord_message() {
-        let content = content(&notification(
-            SignalKind::ActionStuck,
-            Transition::Opened,
-            &"x".repeat(5000),
-        ));
+        let content = content(
+            &notification(
+                SignalKind::ActionStuck,
+                Transition::Opened,
+                &"x".repeat(5000),
+            ),
+            &Mention::Here,
+        );
 
         assert_eq!(content.chars().count(), CONTENT_LIMIT);
         assert!(content.ends_with('…'));
