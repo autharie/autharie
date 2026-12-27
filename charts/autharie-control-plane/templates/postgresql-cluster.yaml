@@ -10,6 +10,9 @@ metadata:
     # Applied before the migration job (wave -1) and the app (wave 0), so
     # both find it already created.
     argocd.argoproj.io/sync-wave: "-2"
+    # A rename or a values change that drops this object from the render must
+    # not take the database with it.
+    argocd.argoproj.io/sync-options: Prune=false
 spec:
   instances: {{ .Values.postgresql.instances }}
   {{- if eq (int .Values.postgresql.instances) 1 }}
@@ -34,4 +37,45 @@ spec:
     {{- with .Values.postgresql.storage.storageClass }}
     storageClass: {{ . }}
     {{- end }}
+  {{- with .Values.postgresql.backup }}
+  {{- if .enabled }}
+  backup:
+    retentionPolicy: {{ .retentionPolicy | quote }}
+    barmanObjectStore:
+      destinationPath: {{ .destinationPath | quote }}
+      endpointURL: {{ .endpoint | quote }}
+      {{- with .serverName }}
+      serverName: {{ . | quote }}
+      {{- end }}
+      s3Credentials:
+        accessKeyId:
+          name: {{ .existingSecret }}
+          key: {{ .existingSecretAccessKeyKey }}
+        secretAccessKey:
+          name: {{ .existingSecret }}
+          key: {{ .existingSecretSecretKeyKey }}
+      data:
+        compression: gzip
+      wal:
+        compression: gzip
+  {{- end }}
+  {{- end }}
+{{- if .Values.postgresql.backup.enabled }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ include "autharie-control-plane.fullname" . }}
+  labels:
+    {{- include "autharie-control-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: database
+spec:
+  cluster:
+    name: {{ include "autharie-control-plane.fullname" . }}
+  schedule: {{ .Values.postgresql.backup.schedule | quote }}
+  method: barmanObjectStore
+  # WAL alone restores nothing: take the first base backup now rather than
+  # at the first tick of the schedule.
+  immediate: true
+{{- end }}
 {{- end }}

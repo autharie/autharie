@@ -91,4 +91,11 @@ request, which looks like a bug rather than a missing value.
 {{- if and (not .Values.rustfs.enabled) (not .Values.objectStore.endpoint) -}}
 {{- fail "objectStore.endpoint is required when rustfs.enabled is false" -}}
 {{- end -}}
+{{- if and .Values.postgresql.enabled .Values.postgresql.backup.enabled -}}
+{{- range $key := list "destinationPath" "endpoint" "existingSecret" -}}
+{{- if not (index $.Values.postgresql.backup $key) -}}
+{{- fail (printf "postgresql.backup.%s is required when postgresql.backup.enabled is true" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
