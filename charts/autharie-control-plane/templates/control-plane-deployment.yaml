@@ -264,6 +264,10 @@ spec:
                   key: {{ .Values.discordSignals.existingSecretWebhookUrlKey }}
             - name: DISCORD_SIGNALS_USERNAME
               value: {{ .Values.discordSignals.username | quote }}
+            {{- with .Values.discordSignals.roleId }}
+            - name: DISCORD_SIGNALS_ROLE_ID
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             # OVH DNS
             - name: OVH_ENDPOINT

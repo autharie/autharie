@@ -109,6 +109,9 @@ discordSignals:
   existingSecret: ""
   existingSecretWebhookUrlKey: webhook-url
   username: Autharie
+  # The role an outage mentions, instead of @here, which skips members who are
+  # offline. Quote it: YAML rounds a number this long.
+  roleId: ""
 
 postgresql:
   enabled: true

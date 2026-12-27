@@ -86,6 +86,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::signal_notifier::Mention;
 
     #[derive(Default)]
     struct Recorder {
@@ -151,7 +152,7 @@ mod tests {
             Settings::default(),
         )
         .unwrap();
-        DiscordNotifier::with(client, &url, "Autharie")
+        DiscordNotifier::with(client, &url, "Autharie", Mention::Here)
     }
 
     #[tokio::test]

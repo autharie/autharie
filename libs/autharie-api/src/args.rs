@@ -958,6 +958,14 @@ pub struct DiscordSignalsArgs {
         long_help = "The name the messages are posted under, which tells the environments apart in a shared channel"
     )]
     pub username: String,
+
+    #[arg(
+        long = "discord-signals-role-id",
+        env = "DISCORD_SIGNALS_ROLE_ID",
+        name = "DISCORD_SIGNALS_ROLE_ID",
+        long_help = "The id of the Discord role an outage mentions. Empty means @here, which skips members who are offline"
+    )]
+    pub role_id: Option<String>,
 }
 
 impl fmt::Debug for DiscordSignalsArgs {
@@ -965,6 +973,7 @@ impl fmt::Debug for DiscordSignalsArgs {
         f.debug_struct("DiscordSignalsArgs")
             .field("webhook_url", &format_args!("[redacted]"))
             .field("username", &self.username)
+            .field("role_id", &self.role_id)
             .finish()
     }
 }
