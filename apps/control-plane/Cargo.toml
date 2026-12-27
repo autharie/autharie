@@ -4,6 +4,7 @@ description = "Autharie Control Plane"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 # The provider rustls uses, chosen rather than guessed. See `main.rs`.

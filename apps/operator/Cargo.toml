@@ -4,6 +4,7 @@ description = "Autharie Operator"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }

@@ -3,6 +3,7 @@ name = "autharie-operator-core"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 # The operator probes an instance over HTTP to tell "ready" from "serving".
